@@ -2715,6 +2715,89 @@ class DecodeSpec :
                     boxOvLeft[b2] shouldBe "second"
                     boxTree.size shouldBe 2
                 }
+
+                it(
+                        "terminates cleanly when cyclic structured inputs meet during merge (D6 / 6b64e77 safety guard)"
+                    )
+                    .config(timeout = 5.seconds) {
+                        // Two cyclic maps meeting on the same path
+                        val c1 = mutableMapOf<String, Any?>("x" to "1")
+                        c1["self"] = c1
+                        val c2 = mutableMapOf<String, Any?>("y" to "2")
+                        c2["self"] = c2
+
+                        val mergedMaps = decode(linkedMapOf("a" to c1, "[a]" to c2))
+                        val aMap = mergedMaps["a"].shouldBeInstanceOf<Map<*, *>>()
+                        aMap shouldNotBeSameInstanceAs c1
+                        aMap shouldNotBeSameInstanceAs c2
+                        aMap["x"] shouldBe "1"
+                        aMap["y"] shouldBe "2"
+                        aMap.containsKey("self") shouldBe true
+                        c1.containsKey("y") shouldBe false
+                        c2.containsKey("x") shouldBe false
+
+                        // Two cyclic lists meeting on the same path
+                        val l1 = mutableListOf<Any?>()
+                        l1.add(l1)
+                        val l2 = mutableListOf<Any?>()
+                        l2.add(l2)
+                        val mergedLists = decode(linkedMapOf("a" to l1, "[a]" to l2))
+                        val aList = mergedLists["a"].shouldBeInstanceOf<List<*>>()
+                        aList shouldNotBeSameInstanceAs l1
+                        aList shouldNotBeSameInstanceAs l2
+                        l1.size shouldBe 1
+                        l2.size shouldBe 1
+
+                        // Cross-type cyclic list + cyclic map meeting on the same path
+                        val lc = mutableListOf<Any?>()
+                        lc.add(lc)
+                        val mc = mutableMapOf<String, Any?>("extra" to "z")
+                        mc["0"] = mc
+                        val mergedCross = decode(linkedMapOf("a" to lc, "[a]" to mc))
+                        val aCross = mergedCross["a"].shouldBeInstanceOf<Map<*, *>>()
+                        aCross["extra"] shouldBe "z"
+                        aCross.containsKey("0") shouldBe true
+
+                        // Mutual 2-cycles meeting
+                        val a1 = mutableMapOf<String, Any?>("k1" to "v1")
+                        val a2 = mutableMapOf<String, Any?>("k2" to "v2")
+                        a1["next"] = a2
+                        a2["next"] = a1
+                        val b1 = mutableMapOf<String, Any?>("m1" to "w1")
+                        val b2 = mutableMapOf<String, Any?>("m2" to "w2")
+                        b1["next"] = b2
+                        b2["next"] = b1
+                        val mergedMutual = decode(linkedMapOf("a" to a1, "[a]" to b1))
+                        val aMut = mergedMutual["a"].shouldBeInstanceOf<Map<*, *>>()
+                        aMut["k1"] shouldBe "v1"
+                        aMut["m1"] shouldBe "w1"
+                        val nextMut = aMut["next"].shouldBeInstanceOf<Map<*, *>>()
+                        nextMut["k2"] shouldBe "v2"
+                        nextMut["m2"] shouldBe "w2"
+
+                        // Shared non-cyclic diamond references still merge BOTH branches cleanly
+                        val shared = mutableMapOf<String, Any?>("x" to "1")
+                        val diamond =
+                            decode(
+                                linkedMapOf(
+                                    "a" to mapOf("p" to shared, "q" to shared),
+                                    "[a]" to
+                                        mapOf(
+                                            "p" to mapOf("y" to "2"),
+                                            "q" to mapOf("y" to "3"),
+                                        ),
+                                )
+                            )
+                        diamond shouldBe
+                            mapOf(
+                                "a" to
+                                    mapOf(
+                                        "p" to mapOf("x" to "1", "y" to "2"),
+                                        "q" to mapOf("x" to "1", "y" to "3"),
+                                    )
+                            )
+                        shared shouldBe mapOf("x" to "1")
+                    }
             }
         }
     })

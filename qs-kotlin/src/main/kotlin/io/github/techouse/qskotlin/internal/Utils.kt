@@ -935,6 +935,24 @@ internal object Utils {
         return resultMap
     }
 
+    /**
+     * Reference-identity key for active `(target, source)` container pairs during structured-input
+     * merges (post-`v6.17.1` safety exception derived from upstream `6b64e77`, Decision D6). Never
+     * invokes `equals` or `hashCode` on the merged containers.
+     */
+    internal class MergePairKey(val target: Any, val source: Any) {
+        private val hash: Int =
+            31 * System.identityHashCode(target) + System.identityHashCode(source)
+
+        override fun hashCode(): Int = hash
+
+        override fun equals(other: Any?): Boolean =
+            other is MergePairKey && other.target === target && other.source === source
+    }
+
+    private fun isContainerForCycleGuard(value: Any?): Boolean =
+        value is Map<*, *> || value is Iterable<*>
+
     private enum class MergePhase {
         START,
         LIST_ITER,
@@ -947,6 +965,7 @@ internal object Utils {
         val options: DecodeOptions,
         val onResult: (Any?) -> Unit,
         var phase: MergePhase = MergePhase.START,
+        var activePairKey: MergePairKey? = null,
         var targetList: MutableList<Any?>? = null,
         var sourceList: List<Any?>? = null,
         var listIndex: Int = 0,
@@ -1002,6 +1021,8 @@ internal object Utils {
      * @param source The source object to merge from.
      * @param options Optional decode options for merging behavior.
      * @param copyState Optional structured-input copy memo for copy-on-unpack and copy-on-write.
+     * @param activePairs Optional active-pair identity guard for structured-input merges (null on
+     *   query-string decodes; post-`v6.17.1` safety exception derived from `6b64e77`, Decision D6).
      * @return The merged object.
      */
     fun merge(
@@ -1009,9 +1030,16 @@ internal object Utils {
         source: Any?,
         options: DecodeOptions = DecodeOptions(),
         copyState: CopyState? = null,
+        activePairs: MutableSet<MergePairKey>? = null,
     ): Any? {
         var result: Any? = null
         val stack = ArrayDeque<MergeFrame>()
+
+        fun finishFrame(frame: MergeFrame, value: Any?) {
+            stack.removeLast()
+            frame.activePairKey?.let { activePairs?.remove(it) }
+            frame.onResult(value)
+        }
 
         stack.add(
             MergeFrame(
@@ -1085,9 +1113,22 @@ internal object Utils {
                     val currentSource = frame.source
 
                     if (isFalsyPrimitiveForMerge(currentSource)) {
-                        stack.removeLast()
-                        frame.onResult(currentTarget)
+                        finishFrame(frame, currentTarget)
                         continue
+                    }
+
+                    if (
+                        activePairs != null &&
+                            frame.activePairKey == null &&
+                            isContainerForCycleGuard(currentTarget) &&
+                            isContainerForCycleGuard(currentSource)
+                    ) {
+                        val pairKey = MergePairKey(currentTarget!!, currentSource!!)
+                        if (!activePairs.add(pairKey)) {
+                            finishFrame(frame, currentTarget)
+                            continue
+                        }
+                        frame.activePairKey = pairKey
                     }
 
                     if (currentSource !is Map<*, *>) {
@@ -1139,8 +1180,7 @@ internal object Utils {
                                         targetList.add(currentSource)
                                         targetList
                                     }
-                                stack.removeLast()
-                                frame.onResult(merged)
+                                finishFrame(frame, merged)
                                 continue
                             }
 
@@ -1197,8 +1237,7 @@ internal object Utils {
                                                     options,
                                                 )
                                         }
-                                    stack.removeLast()
-                                    frame.onResult(merged)
+                                    finishFrame(frame, merged)
                                     continue
                                 }
 
@@ -1219,8 +1258,7 @@ internal object Utils {
 
                                         else -> limitedPair(currentTarget, currentSource, options)
                                     }
-                                stack.removeLast()
-                                frame.onResult(merged)
+                                finishFrame(frame, merged)
                                 continue
                             }
 
@@ -1258,8 +1296,7 @@ internal object Utils {
                                     if (next > MAX_SAFE_ARRAY_INDEX) {
                                         recordGeneratedOverflowKey(targetMap, next, nextStr)
                                     }
-                                    stack.removeLast()
-                                    frame.onResult(targetMap)
+                                    finishFrame(frame, targetMap)
                                     continue
                                 }
                                 if (frame.options.strictMerge && isConflict(currentTarget)) {
@@ -1286,8 +1323,7 @@ internal object Utils {
                                             isConflict = true,
                                         )
                                     setConflictMaxIndex(targetMap, next)
-                                    stack.removeLast()
-                                    frame.onResult(targetMap)
+                                    finishFrame(frame, targetMap)
                                     continue
                                 }
                                 if (frame.options.strictMerge) {
@@ -1307,8 +1343,7 @@ internal object Utils {
                                                 add(currentSource)
                                             }
                                         }
-                                    stack.removeLast()
-                                    frame.onResult(conflict)
+                                    finishFrame(frame, conflict)
                                     continue
                                 }
 
@@ -1325,8 +1360,7 @@ internal object Utils {
                                         currentSource.toString(),
                                         true,
                                     )
-                                stack.removeLast()
-                                frame.onResult(mutableTarget)
+                                finishFrame(frame, mutableTarget)
                                 continue
                             }
 
@@ -1346,8 +1380,7 @@ internal object Utils {
 
                                         else -> limitedPair(currentTarget, currentSource, options)
                                     }
-                                stack.removeLast()
-                                frame.onResult(merged)
+                                finishFrame(frame, merged)
                                 continue
                             }
                         }
@@ -1379,8 +1412,7 @@ internal object Utils {
 
                         if (isOverflow(currentSource)) {
                             val resultMap = shiftOverflowMap(currentTarget, currentSource)
-                            stack.removeLast()
-                            frame.onResult(resultMap)
+                            finishFrame(frame, resultMap)
                             continue
                         }
 
@@ -1397,8 +1429,7 @@ internal object Utils {
 
                             else -> mutableTarget.add(currentSource)
                         }
-                        stack.removeLast()
-                        frame.onResult(enforceListLimit(mutableTarget, options))
+                        finishFrame(frame, enforceListLimit(mutableTarget, options))
                         continue
                     }
 
@@ -1694,8 +1725,7 @@ internal object Utils {
                         setConflictMaxIndex(finalTarget, frame.conflictMax!!)
                     }
 
-                    stack.removeLast()
-                    frame.onResult(finalTarget)
+                    finishFrame(frame, finalTarget)
                     continue
                 }
 
@@ -1712,8 +1742,7 @@ internal object Utils {
                                     normalized[i.toString()] = v
                                 }
                             }
-                            stack.removeLast()
-                            frame.onResult(normalized)
+                            finishFrame(frame, normalized)
                             continue
                         }
 
@@ -1731,8 +1760,7 @@ internal object Utils {
                             } else {
                                 targetList
                             }
-                        stack.removeLast()
-                        frame.onResult(merged)
+                        finishFrame(frame, merged)
                         continue
                     }
 

@@ -139,8 +139,13 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 continue
             }
 
+            // Structured-input active-pair cycle guard (post-v6.17.1 safety exception from
+            // 6b64e77, Decision D6); disabled (null) on query-string decodes.
+            val activePairs = if (!decodeFromString) HashSet<Utils.MergePairKey>() else null
             @Suppress("UNCHECKED_CAST")
-            obj = Utils.merge(obj, parsed, options, copyState) as MutableMap<String, Any?>
+            obj =
+                Utils.merge(obj, parsed, options, copyState, activePairs)
+                    as MutableMap<String, Any?>
         }
     }
 
