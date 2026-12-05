@@ -11,14 +11,20 @@ import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Decoder
 import io.github.techouse.qskotlin.models.Delimiter
 import io.github.techouse.qskotlin.models.RegexDelimiter
+import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.assertions.throwables.shouldNotThrow
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.collections.shouldContainAll
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.TreeMap
 import kotlin.time.Duration.Companion.seconds
 
 class DecodeSpec :
@@ -743,8 +749,10 @@ class DecodeSpec :
                 (parsed["foo"] as Map<*, *>).containsKey("bar") shouldBe true
                 (parsed["foo"] as Map<*, *>).containsKey("baz") shouldBe true
                 (parsed["foo"] as Map<*, *>)["bar"] shouldBe "baz"
-                val baz = (parsed["foo"] as Map<*, *>)["baz"]
-                baz shouldBeSameInstanceAs a // identity check avoids deep recursive Eq on cycles
+                val baz = (parsed["foo"] as Map<*, *>)["baz"] as Map<*, *>
+                // Detached copy preserves self-cycle without aliasing the caller's map (U11 / D5)
+                (baz !== a) shouldBe true
+                baz["b"] shouldBeSameInstanceAs baz
             }
 
             it("does not crash or time out when parsing deep maps").config(timeout = 5.seconds) {
@@ -1321,7 +1329,7 @@ class DecodeSpec :
                 decode("a[0]=x&a[1]=y&a=z", options) shouldBe
                     mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z"))
                 decode("a[0]=x&a[1]=y&a[]=z", options) shouldBe
-                    mapOf("a" to mapOf("0" to listOf("x", "z"), "1" to "y"))
+                    mapOf("a" to mapOf("0" to mapOf("0" to "x", "1" to "z"), "1" to "y"))
 
                 decode("a=1,2,3&a=4,5,6", DecodeOptions(comma = true, listLimit = 5)) shouldBe
                     mapOf(
@@ -2144,6 +2152,568 @@ class DecodeSpec :
                         mapOf("a" to String(Character.toChars(0x10FFFF)))
                     decode("a=%26%231114112%3B", opt) shouldBe mapOf("a" to "&#1114112;")
                     decode("a=%26%234294967361%3B", opt) shouldBe mapOf("a" to "&#4294967361;")
+                }
+            }
+
+            describe(
+                "qs v6.17.1 conflict tracking, limited pairs, sparse merge, boundaries, and copyInput"
+            ) {
+                it(
+                    "bounds alternating strictMerge conflicts and preserves overflow precedence (U1)"
+                ) {
+                    decode("a[z]=o&a=p&a[y]=q&[a]=r") shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf("0" to mapOf("z" to "o"), "1" to "p", "y" to "q", "2" to "r")
+                        )
+                    decode("a[z]=o&a=p&a[y]=q&a[5]=v&[a]=r") shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "0" to mapOf("z" to "o"),
+                                    "1" to "p",
+                                    "y" to "q",
+                                    "5" to "v",
+                                    "6" to "r",
+                                )
+                        )
+                    // Leading-zero numeric keys do not update conflictMax
+                    decode("a[z]=o&a=p&a[y]=q&a[05]=v&[a]=r") shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "0" to mapOf("z" to "o"),
+                                    "1" to "p",
+                                    "y" to "q",
+                                    "05" to "v",
+                                    "2" to "r",
+                                )
+                        )
+                    // Strict conflict limit throws when nextConflict >= listLimit
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "a[z]=o&a=p&a[y]=q&[a]=r",
+                            DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                        )
+                    }
+                    decode(
+                        "a[z]=o&a=p&a[y]=q&[a]=r",
+                        DecodeOptions(listLimit = 2, throwOnLimitExceeded = false),
+                    ) shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf("0" to mapOf("z" to "o"), "1" to "p", "y" to "q", "2" to "r")
+                        )
+                    // Overflow runs before conflict
+                    decode("a[z]=o&a=p&a[21]=v&[a]=r") shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "0" to mapOf("z" to "o"),
+                                    "1" to "p",
+                                    "21" to "v",
+                                    "22" to "r",
+                                )
+                        )
+                    // Overflow seeding from target max numeric key (0d415f3)
+                    decode("a[5]=v&a[21]=x&a=y") shouldBe
+                        mapOf("a" to mapOf("5" to "v", "21" to "x", "22" to "y"))
+                    decode("a[100]=v&a[21]=x&a=y") shouldBe
+                        mapOf("a" to mapOf("100" to "v", "21" to "x", "101" to "y"))
+                    // Primitive-first strictMerge is NOT marked as conflict in v6.17.1
+                    decode("a=p&a[z]=o&a[y]=q&[a]=r") shouldBe
+                        mapOf(
+                            "a" to
+                                listOf(mapOf("0" to "p", "1" to mapOf("z" to "o"), "y" to "q"), "r")
+                        )
+                }
+
+                it("enforces listLimit on 2-element colliding pairs (U2)") {
+                    for (limit in listOf(0, 1)) {
+                        val soft = DecodeOptions(listLimit = limit)
+                        val strict = DecodeOptions(listLimit = limit, throwOnLimitExceeded = true)
+
+                        decode("[a]=x&a=y", soft) shouldBe
+                            mapOf("a" to mapOf("0" to "x", "1" to "y"))
+                        shouldThrow<IndexOutOfBoundsException> { decode("[a]=x&a=y", strict) }
+
+                        decode("a[b]=x&a=y", soft) shouldBe
+                            mapOf("a" to mapOf("0" to mapOf("b" to "x"), "1" to "y"))
+                        shouldThrow<IndexOutOfBoundsException> { decode("a[b]=x&a=y", strict) }
+
+                        // Overflowed object-first pair continues appending as overflow
+                        decode("a[b]=x&a=y&[a]=z", soft) shouldBe
+                            mapOf("a" to mapOf("0" to mapOf("b" to "x"), "1" to "y", "2" to "z"))
+                    }
+                }
+
+                it("merges sparse and dense lists by occupied element count and placement (U21)") {
+                    decode("a[]=x&a[2]=z&a[1]=y") shouldBe mapOf("a" to listOf("x", "y", "z"))
+                    decode("a[]=new&a[19]=19&a[0]=0") shouldBe
+                        mapOf("a" to listOf("new", "19", "0"))
+                    decode("a[19]=x&a=y") shouldBe mapOf("a" to listOf("x", "y"))
+
+                    decode("a[1]=x&a[]=y&a[]=z", DecodeOptions(listLimit = 2)) shouldBe
+                        mapOf("a" to mapOf("0" to "y", "1" to "x", "2" to "z"))
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "a[1]=x&a[]=y&a[]=z",
+                            DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                        )
+                    }
+
+                    // Documented pre-existing Kotlin scalar-first behavior (F02): scalar + sparse
+                    // list
+                    // filters Undefined holes prior to listLimit check.
+                    decode(
+                        "a=s&a[1]=x",
+                        DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                    ) shouldBe mapOf("a" to listOf("s", "x"))
+                }
+
+                it(
+                    "enforces complete canonical index boundary matrix across all 8 boundaries (D9 / F01)"
+                ) {
+                    val hugeDigits = "9".repeat(4301)
+                    data class BoundaryCase(
+                        val n: String,
+                        val isOverflow: Boolean,
+                        val next1: String? = null,
+                        val next2: String? = null,
+                    )
+
+                    val cases =
+                        listOf(
+                            BoundaryCase("2147483647", true, "2147483648", "2147483649"),
+                            BoundaryCase("2147483648", true, "2147483649", "2147483650"),
+                            BoundaryCase("4294967295", true, "4294967296", "4294967297"),
+                            BoundaryCase(
+                                "9007199254740991",
+                                true,
+                                "9007199254740992",
+                                "9007199254740993",
+                            ),
+                            BoundaryCase("9007199254740992", false),
+                            BoundaryCase("9007199254740993", false),
+                            BoundaryCase("18446744073709551615", false),
+                            BoundaryCase(hugeDigits, false),
+                        )
+
+                    for (c in cases) {
+                        // Duplicate-combine produces exact v6.17.1 parity at EVERY boundary
+                        decode("a[${c.n}]=x&a=y&a=z") shouldBe
+                            mapOf("a" to mapOf("0" to "y", "1" to "z", c.n to "x"))
+
+                        if (c.isOverflow) {
+                            decode("a[${c.n}]=x&a=y") shouldBe
+                                mapOf("a" to mapOf(c.n to "x", c.next1!! to "y"))
+                            decode("a=y&a[${c.n}]=x") shouldBe
+                                mapOf("a" to mapOf("0" to "y", c.next1 to "x"))
+                            decode("a[${c.n}]=x&a=y&[a]=z") shouldBe
+                                mapOf("a" to mapOf(c.n to "x", c.next1 to "y", c.next2!! to "z"))
+                        } else {
+                            decode("a[${c.n}]=x&a=y") shouldBe
+                                mapOf("a" to listOf(mapOf(c.n to "x"), "y"))
+                            decode("a=y&a[${c.n}]=x") shouldBe
+                                mapOf("a" to listOf("y", mapOf(c.n to "x")))
+                            decode("a[${c.n}]=x&a=y&[a]=z") shouldBe
+                                mapOf("a" to listOf(mapOf(c.n to "x"), "y", "z"))
+                        }
+                    }
+
+                    // Occupied explicit key before/after append and shift at 2^53 boundary
+                    decode("a[9007199254740991]=x&a[9007199254740992]=kept&a=y") shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "9007199254740991" to "x",
+                                    "9007199254740992" to "kept",
+                                    "9007199254740993" to "y",
+                                )
+                        )
+                    decode("a[9007199254740991]=x&a=y&a[9007199254740992]=kept") shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "9007199254740991" to "x",
+                                    "9007199254740992" to listOf("y", "kept"),
+                                )
+                        )
+                    decode("a=y&a[9007199254740991]=x&a[9007199254740992]=kept") shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "0" to "y",
+                                    "9007199254740992" to listOf("x", "kept"),
+                                )
+                        )
+                }
+
+                it(
+                    "does not mutate caller-owned structured inputs and preserves special collections (U11 / F03)"
+                ) {
+                    // Plain Map & List non-mutation on merge and Undefined compaction
+                    val innerMap = mutableMapOf<String, Any?>("keep" to "1", "drop" to Undefined())
+                    val innerList = mutableListOf<Any?>(Undefined(), "item")
+                    val input =
+                        linkedMapOf<String, Any?>(
+                            "a" to innerMap,
+                            "a[added]" to "2",
+                            "b" to innerList,
+                        )
+                    val decoded = decode(input)
+                    decoded shouldBe
+                        mapOf(
+                            "a" to mapOf("keep" to "1", "added" to "2"),
+                            "b" to listOf("item"),
+                        )
+                    innerMap.containsKey("added") shouldBe false
+                    innerMap.containsKey("drop") shouldBe true
+                    innerList.size shouldBe 2
+                    innerList[0].shouldBeInstanceOf<Undefined>()
+                    decoded["a"] shouldNotBeSameInstanceAs innerMap
+                    decoded["b"] shouldNotBeSameInstanceAs innerList
+
+                    // F03 Fixture 1: Generic non-List/non-Set Iterable retained as element 0
+                    val customIter =
+                        object : Iterable<String> {
+                            override fun iterator(): Iterator<String> = listOf("x").iterator()
+                        }
+                    val iterMerged = decode(linkedMapOf("a" to customIter, "[a]" to "y"))
+                    val iterList = iterMerged["a"].shouldBeInstanceOf<List<*>>()
+                    iterList.size shouldBe 2
+                    iterList[0] shouldBeSameInstanceAs customIter
+                    iterList[1] shouldBe "y"
+
+                    // F03 Fixture 2: Identity-backed Set preserves equal-but-distinct instances
+                    val idSet = Collections.newSetFromMap(IdentityHashMap<String, Boolean>())
+                    idSet.add(String(charArrayOf('k')))
+                    idSet.add(String(charArrayOf('k')))
+                    val setRes = decode(mapOf("a" to idSet))
+                    val keptSet = setRes["a"].shouldBeInstanceOf<Set<*>>()
+                    keptSet shouldBeSameInstanceAs idSet
+                    keptSet.size shouldBe 2
+
+                    // F03 Fixture 3: Single-entry bracket folding copies unpacked Set / Iterable
+                    // elements
+                    val dSet = mutableMapOf<String, Any?>("keep" to "v", "drop" to Undefined())
+                    val foldedSet = decode(mapOf("a[]" to setOf(dSet)))
+                    foldedSet shouldBe mapOf("a" to listOf(mapOf("keep" to "v")))
+                    dSet.containsKey("drop") shouldBe true
+
+                    val dIter = mutableMapOf<String, Any?>("keep" to "v", "drop" to Undefined())
+                    val customIterOfD =
+                        object : Iterable<Any?> {
+                            override fun iterator(): Iterator<Any?> = listOf(dIter).iterator()
+                        }
+                    val foldedIter = decode(mapOf("a[]" to customIterOfD))
+                    foldedIter shouldBe mapOf("a" to listOf(mapOf("keep" to "v")))
+                    dIter.containsKey("drop") shouldBe true
+
+                    // F03 Fixture 4: Multi-entry merge unpacking leaves original map inside
+                    // Set/Iterable untouched
+                    for (wrap in
+                        listOf<(Any?) -> Iterable<Any?>>(
+                            { el -> setOf(el) },
+                            { el ->
+                                object : Iterable<Any?> {
+                                    override fun iterator(): Iterator<Any?> = listOf(el).iterator()
+                                }
+                            },
+                        )) {
+                        val d1 = mutableMapOf<String, Any?>("old" to "v", "drop" to Undefined())
+                        val resMap =
+                            decode(linkedMapOf("a" to wrap(d1), "[a]" to mapOf("1" to "y")))
+                        resMap shouldBe mapOf("a" to mapOf("0" to mapOf("old" to "v"), "1" to "y"))
+                        d1.containsKey("drop") shouldBe true
+
+                        val d2 = mutableMapOf<String, Any?>("old" to "v", "drop" to Undefined())
+                        val resList =
+                            decode(
+                                linkedMapOf("a" to wrap(d2), "[a]" to listOf(mapOf("new" to "x")))
+                            )
+                        val aVal = resList["a"]
+                        if (aVal is Set<*>) {
+                            // compact does not descend into Set (mutating Set elements would break
+                            // hashing), so the detached merged copy keeps "drop" while original d2
+                            // remains untouched
+                            aVal.size shouldBe 1
+                            val elem = aVal.first().shouldBeInstanceOf<Map<*, *>>()
+                            elem shouldNotBeSameInstanceAs d2
+                            elem["old"] shouldBe "v"
+                            elem["new"] shouldBe "x"
+                        } else {
+                            aVal shouldBe listOf(mapOf("old" to "v", "new" to "x"))
+                        }
+                        d2.containsKey("new") shouldBe false
+                        d2.containsKey("drop") shouldBe true
+                    }
+                }
+
+                it(
+                    "preserves singleton and two-entry IdentityHashMap semantics across copy, merge, overflow, and conflict (F03)"
+                ) {
+                    // F03 Fixture 5: Singleton IdentityHashMap
+                    val k1 = String(charArrayOf('k'))
+                    val k2 = String(charArrayOf('k'))
+                    val singletonId = IdentityHashMap<Any?, Any?>().apply { put(k1, 1) }
+
+                    val copiedOnly =
+                        decode(mapOf("a" to singletonId))["a"].shouldBeInstanceOf<
+                            IdentityHashMap<*, *>
+                        >()
+                    copiedOnly shouldNotBeSameInstanceAs singletonId
+                    copiedOnly[k1] shouldBe 1
+                    copiedOnly[k2] shouldBe null
+
+                    val mergedSingleton =
+                        decode(linkedMapOf("a" to singletonId, "[a]" to mapOf("extra" to "z")))["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    mergedSingleton shouldNotBeSameInstanceAs singletonId
+                    mergedSingleton[k1] shouldBe 1
+                    mergedSingleton[k2] shouldBe null
+                    mergedSingleton["extra"] shouldBe "z"
+                    singletonId.containsKey("extra") shouldBe false
+
+                    // F03 Fixture 6: Two-entry IdentityHashMap
+                    val twoId =
+                        IdentityHashMap<Any?, Any?>().apply {
+                            put(k1, "first")
+                            put(k2, "second")
+                        }
+
+                    val twoCopied =
+                        decode(mapOf("a" to twoId))["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    twoCopied shouldNotBeSameInstanceAs twoId
+                    twoCopied.size shouldBe 2
+                    twoCopied[k1] shouldBe "first"
+                    twoCopied[k2] shouldBe "second"
+
+                    val leftMerged =
+                        decode(linkedMapOf("a" to twoId, "[a]" to mapOf("extra" to "z")))["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    leftMerged.size shouldBe 3
+                    leftMerged[k1] shouldBe "first"
+                    leftMerged[k2] shouldBe "second"
+
+                    val rightMerged =
+                        decode(linkedMapOf("a" to mapOf("extra" to "z"), "[a]" to twoId))["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    rightMerged.size shouldBe 3
+                    rightMerged[k1] shouldBe "first"
+                    rightMerged[k2] shouldBe "second"
+
+                    // Overflow-left + append
+                    val ovLeftRaw =
+                        decode(linkedMapOf("a[21]" to "x", "[a]" to twoId, "a" to "y"))["a"]
+                    (ovLeftRaw is Utils.OverflowMap) shouldBe false
+                    val ovLeft = ovLeftRaw.shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    Utils.isOverflow(ovLeft) shouldBe true
+                    ovLeft.size shouldBe 4
+                    ovLeft[k1] shouldBe "first"
+                    ovLeft[k2] shouldBe "second"
+                    ovLeft.entries.first { it.key == "21" }.value shouldBe "x"
+                    ovLeft.entries.first { it.key == "22" }.value shouldBe "y"
+
+                    // Overflow-left with two distinct "555" identity keys + shift
+                    val s555a = String(charArrayOf('5', '5', '5'))
+                    val s555b = String(charArrayOf('5', '5', '5'))
+                    val two555 =
+                        IdentityHashMap<Any?, Any?>().apply {
+                            put(s555a, "first555")
+                            put(s555b, "second555")
+                        }
+                    val ov555 =
+                        decode(linkedMapOf("a[21]" to "x", "[a]" to two555))["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    ov555.size shouldBe 3
+                    ov555[s555a] shouldBe "first555"
+                    ov555[s555b] shouldBe "second555"
+
+                    val shifted555 =
+                        Utils.merge("s", ov555).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    shifted555.size shouldBe 4
+                    val shifted555ByKey =
+                        shifted555.entries.associate { it.key.toString() to it.value }
+                    shifted555ByKey.keys shouldBe setOf("0", "22", "556", "557")
+                    shifted555ByKey["0"] shouldBe "s"
+                    shifted555ByKey["22"] shouldBe "x"
+                    setOf(shifted555ByKey["556"], shifted555ByKey["557"]) shouldBe
+                        setOf("first555", "second555")
+
+                    // Overflow-right + append
+                    val ovRight =
+                        decode(linkedMapOf("a" to twoId, "a[21]" to "x", "[a]" to "y"))["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    Utils.isOverflow(ovRight) shouldBe true
+                    ovRight.size shouldBe 4
+                    ovRight[k1] shouldBe "first"
+                    ovRight[k2] shouldBe "second"
+
+                    // Conflict-list conversion with IdentityHashMap
+                    val confId =
+                        decode(linkedMapOf("a[b]" to "x", "a" to "y", "[a]" to twoId))["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    confId.size shouldBe 4
+                    confId[k1] shouldBe "first"
+                    confId[k2] shouldBe "second"
+
+                    // Occupied numeric-slot skip on pure identity map
+                    val id9007 =
+                        IdentityHashMap<Any?, Any?>().apply {
+                            put(String("9007199254740992".toCharArray()), "kept")
+                        }
+                    val skipped =
+                        decode(
+                                linkedMapOf(
+                                    "a[9007199254740991]" to "x",
+                                    "[a]" to id9007,
+                                    "a" to "y",
+                                )
+                            )["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    skipped.size shouldBe 3
+                    skipped.entries.count { it.key == "9007199254740992" } shouldBe 1
+                    skipped.entries.first { it.key == "9007199254740992" }.value shouldBe "kept"
+                    skipped.entries.first { it.key == "9007199254740993" }.value shouldBe "y"
+
+                    // Later explicit synthesized numeric key merges into ONE entry
+                    val mergedSynth =
+                        decode(
+                                linkedMapOf(
+                                    "a[9007199254740991]" to "x",
+                                    "[a]" to twoId,
+                                    "a" to "y",
+                                    "a[9007199254740992]" to "kept",
+                                )
+                            )["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    mergedSynth.entries.count { it.key == "9007199254740992" } shouldBe 1
+                    mergedSynth.entries.first { it.key == "9007199254740992" }.value shouldBe
+                        listOf("y", "kept")
+
+                    // Merging exact reference k1 updates ONLY k1, leaving k2 untouched
+                    val updatedK1 =
+                        decode(linkedMapOf("a" to twoId, "[a]" to mapOf(k1 to "updated")))["a"]
+                            .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    updatedK1.size shouldBe 2
+                    updatedK1[k1] shouldBe listOf("first", "updated")
+                    updatedK1[k2] shouldBe "second"
+                }
+
+                it(
+                    "preserves TreeMap comparators, collision-checked right priming, and HybridIdentityMap widening (F03)"
+                ) {
+                    // Case-insensitive TreeMap
+                    val ciTree =
+                        TreeMap<String, Any?>(String.CASE_INSENSITIVE_ORDER).apply { put("A", "1") }
+
+                    val ciCopied =
+                        decode(mapOf("a" to ciTree))["a"].shouldBeInstanceOf<TreeMap<*, *>>()
+                    ciCopied shouldNotBeSameInstanceAs ciTree
+                    ciCopied["a"] shouldBe "1"
+
+                    val ciExtra =
+                        decode(linkedMapOf("a" to ciTree, "[a]" to mapOf("extra" to "z")))["a"]
+                            .shouldBeInstanceOf<TreeMap<*, *>>()
+                    ciExtra["a"] shouldBe "1"
+                    ciExtra["EXTRA"] shouldBe "z"
+                    ciTree.containsKey("extra") shouldBe false
+
+                    val ciMerged =
+                        decode(linkedMapOf("a" to ciTree, "[a]" to mapOf("a" to "2")))["a"]
+                            .shouldBeInstanceOf<TreeMap<*, *>>()
+                    ciMerged["A"] shouldBe listOf("1", "2")
+                    ciMerged["a"] shouldBe listOf("1", "2")
+
+                    // Null key triggers NPE widening to LinkedHashMap
+                    val ciNullWidened =
+                        decode(linkedMapOf("a" to ciTree, "[a]" to mapOf<Any?, Any?>(null to "z")))[
+                                "a"]
+                            .shouldBeInstanceOf<LinkedHashMap<*, *>>()
+                    ciNullWidened["A"] shouldBe "1"
+                    ciNullWidened[null] shouldBe "z"
+
+                    // Right-hand compatible TreeMap under overflow stays unwrapped TreeMap
+                    val ciRightOvRaw = decode(linkedMapOf("a[21]" to "x", "[a]" to ciTree))["a"]
+                    (ciRightOvRaw is Utils.OverflowMap) shouldBe false
+                    val ciRightOv = ciRightOvRaw.shouldBeInstanceOf<TreeMap<*, *>>()
+                    Utils.isOverflow(ciRightOv) shouldBe true
+                    ciRightOv["a"] shouldBe "1"
+                    ciRightOv["21"] shouldBe "x"
+
+                    // Right-hand TreeMap priming collision abort preserves BOTH "A" and "a"
+                    val ciB =
+                        TreeMap<String, Any?>(String.CASE_INSENSITIVE_ORDER).apply { put("B", "3") }
+                    val ciAborted =
+                        decode(
+                                linkedMapOf(
+                                    "a" to linkedMapOf("A" to "1", "a" to "2"),
+                                    "[a]" to ciB,
+                                )
+                            )["a"]
+                            .shouldBeInstanceOf<LinkedHashMap<*, *>>()
+                    ciAborted shouldBe mapOf("A" to "1", "a" to "2", "B" to "3")
+
+                    // Comparator-distinct equals-equal Box keys in TreeMap
+                    class Box(val label: String, val order: Int) {
+                        override fun equals(other: Any?): Boolean =
+                            other is Box && other.label == label
+
+                        override fun hashCode(): Int = label.hashCode()
+                    }
+                    val b1 = Box("k", 1)
+                    val b2 = Box("k", 2)
+                    val boxTree =
+                        TreeMap<Box, Any?>(compareBy { it.order }).apply {
+                            put(b1, "first")
+                            put(b2, "second")
+                        }
+
+                    // Left-operand CCE widening -> unwrapped HybridIdentityMap
+                    val boxLeftExtra =
+                        decode(linkedMapOf("a" to boxTree, "[a]" to mapOf("extra" to "z")))["a"]
+                            .shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                    boxLeftExtra.size shouldBe 3
+                    boxLeftExtra[b1] shouldBe "first"
+                    boxLeftExtra[b2] shouldBe "second"
+                    boxLeftExtra[Box("k", 99)] shouldBe null
+                    boxLeftExtra["extra"] shouldBe "z"
+                    boxTree.size shouldBe 2
+
+                    // Left-operand NPE widening -> unwrapped HybridIdentityMap
+                    val boxLeftNull =
+                        decode(
+                                linkedMapOf("a" to boxTree, "[a]" to mapOf<Any?, Any?>(null to "z"))
+                            )["a"]
+                            .shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                    boxLeftNull.size shouldBe 3
+                    boxLeftNull[b1] shouldBe "first"
+                    boxLeftNull[b2] shouldBe "second"
+                    boxLeftNull[null] shouldBe "z"
+
+                    // Right-operand plain merge -> unwrapped HybridIdentityMap
+                    val boxRightPlain =
+                        decode(linkedMapOf("a" to mapOf("extra" to "z"), "[a]" to boxTree))["a"]
+                            .shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                    boxRightPlain.size shouldBe 3
+                    boxRightPlain[b1] shouldBe "first"
+                    boxRightPlain[b2] shouldBe "second"
+                    boxRightPlain["extra"] shouldBe "z"
+
+                    // Overflow-left + append -> unwrapped HybridIdentityMap tracked in
+                    // WeakIdentityTable
+                    val boxOvLeftRaw =
+                        decode(linkedMapOf("a[21]" to "x", "[a]" to boxTree, "a" to "y"))["a"]
+                    (boxOvLeftRaw is Utils.OverflowMap) shouldBe false
+                    val boxOvLeft = boxOvLeftRaw.shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                    Utils.isOverflow(boxOvLeft) shouldBe true
+                    boxOvLeft.size shouldBe 4
+                    boxOvLeft["21"] shouldBe "x"
+                    boxOvLeft["22"] shouldBe "y"
+                    boxOvLeft[b1] shouldBe "first"
+                    boxOvLeft[b2] shouldBe "second"
+                    boxTree.size shouldBe 2
                 }
             }
         }

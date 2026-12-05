@@ -308,6 +308,7 @@ internal object Decoder {
         value: Any?,
         options: DecodeOptions,
         valuesParsed: Boolean,
+        copyState: Utils.CopyState? = null,
     ): Any? {
         val currentListLength =
             if (chain.isNotEmpty() && chain.last() == "[]") {
@@ -331,13 +332,20 @@ internal object Decoder {
                             mutableListOf<Any?>()
 
                         Utils.isOverflow(leaf) -> leaf
-                        else ->
+                        else -> {
+                            val unpackedLeaf =
+                                if (copyState != null && leaf is Iterable<*> && leaf !is List<*>) {
+                                    leaf.map { Utils.copyInputValue(it, copyState) }
+                                } else {
+                                    leaf
+                                }
                             Utils.combine(
                                 emptyList<Any?>(),
-                                leaf,
+                                unpackedLeaf,
                                 options.listLimit,
                                 options.throwOnLimitExceeded,
                             )
+                        }
                     }
             } else {
                 // Always build *string-keyed* maps here
@@ -350,10 +358,8 @@ internal object Decoder {
                         cleanRoot.replace("%2E", ".", ignoreCase = true)
                     else cleanRoot
 
-                val isPureNumeric = decodedRoot.isNotEmpty() && decodedRoot.all { it.isDigit() }
-                val idx: Int? = if (isPureNumeric) decodedRoot.toInt() else null
-                val isBracketedNumeric =
-                    idx != null && root != decodedRoot && idx.toString() == decodedRoot
+                val idx: Long? = Utils.parseCanonicalIndex(decodedRoot)
+                val isBracketedNumeric = idx != null && root != decodedRoot
 
                 when {
                     // If list parsing is disabled, always make a map with string key.
@@ -364,17 +370,18 @@ internal object Decoder {
                     }
 
                     // Proper list index (e.g., "[3]") and allowed by listLimit -> build a list.
-                    isBracketedNumeric && idx >= 0 && idx < options.listLimit -> {
-                        val list = MutableList<Any?>(idx + 1) { Undefined.Companion() }
-                        list[idx] = leaf
+                    isBracketedNumeric && idx < options.listLimit.toLong() -> {
+                        val intIdx = idx.toInt()
+                        val list = MutableList<Any?>(intIdx + 1) { Undefined.Companion() }
+                        list[intIdx] = leaf
                         obj = list
                     }
 
-                    isBracketedNumeric && idx >= 0 && options.throwOnLimitExceeded -> {
+                    isBracketedNumeric && options.throwOnLimitExceeded -> {
                         Utils.throwListLimitExceeded(options.listLimit)
                     }
 
-                    isBracketedNumeric && idx >= 0 -> {
+                    isBracketedNumeric -> {
                         val overflow = Utils.OverflowMap()
                         overflow[decodedRoot] = leaf
                         overflow.maxIndex = idx
@@ -416,6 +423,7 @@ internal object Decoder {
         value: Any?,
         options: DecodeOptions,
         valuesParsed: Boolean,
+        copyState: Utils.CopyState? = null,
     ): Any? {
         if (givenKey.isNullOrEmpty()) return null
 
@@ -427,7 +435,7 @@ internal object Decoder {
                 strictDepth = options.strictDepth,
             )
 
-        return parseObject(segments, value, options, valuesParsed)
+        return parseObject(segments, value, options, valuesParsed, copyState)
     }
 
     /**

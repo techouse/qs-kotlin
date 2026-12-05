@@ -48,14 +48,16 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         return emptyMap()
     }
 
+    val decodeFromString = input is String
+    val copyState: Utils.CopyState? = if (!decodeFromString) Utils.CopyState() else null
+
     val tempObj: MutableMap<String, Any?>? =
         when (input) {
             is String -> Decoder.parseQueryStringValues(input, options)
-            is Map<*, *> -> input.mapKeys { it.key.toString() }.toMutableMap()
+            is Map<*, *> -> Utils.copyTopLevelInput(input, copyState!!)
             else -> null
         }
 
-    val decodeFromString = input is String
     if (decodeFromString && tempObj?.isNotEmpty() == true) {
         val allowDots = options.getAllowDots
         val hasAnyStructuredSyntax = tempObj.keys.any { key -> hasStructuredSyntax(key, allowDots) }
@@ -129,7 +131,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 }
             }
 
-            val parsed = Decoder.parseKeys(key, value, options, decodeFromString)
+            val parsed = Decoder.parseKeys(key, value, options, decodeFromString, copyState)
 
             if (obj.isEmpty() && parsed is MutableMap<*, *>) {
                 @Suppress("UNCHECKED_CAST")
@@ -138,7 +140,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             }
 
             @Suppress("UNCHECKED_CAST")
-            obj = Utils.merge(obj, parsed, options) as MutableMap<String, Any?>
+            obj = Utils.merge(obj, parsed, options, copyState) as MutableMap<String, Any?>
         }
     }
 

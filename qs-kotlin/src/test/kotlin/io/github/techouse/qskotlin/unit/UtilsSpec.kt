@@ -15,6 +15,8 @@ import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.IdentityHashMap
+import java.util.TreeMap
 
 class UtilsSpec :
     FunSpec({
@@ -537,19 +539,19 @@ class UtilsSpec :
                         Utils.merge(listOf("a"), "b", softOne)
                             .shouldBeInstanceOf<Utils.OverflowMap>()
                     listScalar shouldBe mapOf("0" to "a", "1" to "b")
-                    listScalar.maxIndex shouldBe 1
+                    listScalar.maxIndex shouldBe 1L
 
                     val scalarList =
                         Utils.merge("a", listOf("b", "c"), softOne)
                             .shouldBeInstanceOf<Utils.OverflowMap>()
                     scalarList shouldBe mapOf("0" to "a", "1" to "b", "2" to "c")
-                    scalarList.maxIndex shouldBe 2
+                    scalarList.maxIndex shouldBe 2L
 
                     val listList =
                         Utils.merge(listOf("a"), listOf("b"), softOne)
                             .shouldBeInstanceOf<Utils.OverflowMap>()
                     listList shouldBe mapOf("0" to "a", "1" to "b")
-                    listList.maxIndex shouldBe 1
+                    listList.maxIndex shouldBe 1L
                 }
 
                 test("throws for every list growth path") {
@@ -694,24 +696,24 @@ class UtilsSpec :
                 val result = Utils.merge(overflow, listOf("d", Undefined(), "e"))
                 val map = result.shouldBeInstanceOf<Utils.OverflowMap>()
                 map shouldBe mapOf("0" to listOf("a", "d"), "1" to "b", "2" to listOf("c", "e"))
-                map.maxIndex shouldBe 2
+                map.maxIndex shouldBe 2L
             }
 
             test("merge preserves overflow metadata across iterable and map targets") {
                 val overflow =
                     Utils.OverflowMap().apply {
                         this["1"] = "y"
-                        maxIndex = 1
+                        maxIndex = 1L
                     }
 
                 val merged =
                     Utils.merge(listOf("x"), overflow).shouldBeInstanceOf<Utils.OverflowMap>()
                 merged shouldBe mapOf("0" to "x", "1" to "y")
-                merged.maxIndex shouldBe 1
+                merged.maxIndex shouldBe 1L
 
                 val next = Utils.merge(merged, listOf("z")).shouldBeInstanceOf<Utils.OverflowMap>()
                 next shouldBe mapOf("0" to listOf("x", "z"), "1" to "y")
-                next.maxIndex shouldBe 1
+                next.maxIndex shouldBe 1L
             }
 
             test("merge appending only Undefined iterable to overflow map keeps maxIndex") {
@@ -723,7 +725,7 @@ class UtilsSpec :
                 map["0"] shouldBe "a"
                 map["1"] shouldBe "b"
                 map["2"] shouldBe "c"
-                map.maxIndex shouldBe 2
+                map.maxIndex shouldBe 2L
             }
 
             test("merge scalar with overflow map shifts indices") {
@@ -736,7 +738,7 @@ class UtilsSpec :
                 map["1"] shouldBe "a"
                 map["2"] shouldBe "b"
                 map["3"] shouldBe "c"
-                map.maxIndex shouldBe 3
+                map.maxIndex shouldBe 3L
             }
 
             test("merge null with overflow map preserves indices") {
@@ -748,7 +750,7 @@ class UtilsSpec :
                 map["0"] shouldBe "a"
                 map["1"] shouldBe "b"
                 map["2"] shouldBe "c"
-                map.maxIndex shouldBe 2
+                map.maxIndex shouldBe 2L
             }
 
             test("merge null with mixed-key overflow map preserves numeric and string keys") {
@@ -756,14 +758,14 @@ class UtilsSpec :
                     Utils.OverflowMap().apply {
                         this["0"] = "a"
                         this["meta"] = "m"
-                        maxIndex = 0
+                        maxIndex = 0L
                     }
 
                 val result = Utils.merge(null, overflow)
                 val map = result.shouldBeInstanceOf<Utils.OverflowMap>()
                 map["0"] shouldBe "a"
                 map["meta"] shouldBe "m"
-                map.maxIndex shouldBe 0
+                map.maxIndex shouldBe 0L
             }
 
             test("merge map into overflow map preserves maxIndex") {
@@ -773,7 +775,7 @@ class UtilsSpec :
                 val result = Utils.merge(overflow, mapOf("extra" to "x"))
                 val map = result.shouldBeInstanceOf<Utils.OverflowMap>()
                 map["extra"] shouldBe "x"
-                map.maxIndex shouldBe 2
+                map.maxIndex shouldBe 2L
             }
 
             test("merge scalar with mixed-key overflow map shifts numeric keys only") {
@@ -781,7 +783,7 @@ class UtilsSpec :
                     Utils.OverflowMap().apply {
                         this["0"] = "a"
                         this["meta"] = "m"
-                        maxIndex = 0
+                        maxIndex = 0L
                     }
 
                 val result = Utils.merge("root", overflow)
@@ -789,10 +791,10 @@ class UtilsSpec :
                 map["0"] shouldBe "root"
                 map["1"] shouldBe "a"
                 map["meta"] shouldBe "m"
-                map.maxIndex shouldBe 1
+                map.maxIndex shouldBe 1L
             }
 
-            test("merge overflow map updates maxIndex for supported key types only") {
+            test("merge overflow map updates maxIndex for canonical String numeric keys only") {
                 val overflow = Utils.combine(listOf("a", "b"), "c", limit = 2)
                 overflow.shouldBeInstanceOf<Utils.OverflowMap>()
                 val marker = Any()
@@ -804,6 +806,9 @@ class UtilsSpec :
                             -1 to "neg",
                             5 to "int",
                             7L to "long",
+                            100 to "non-string-int",
+                            "050" to "leading-zero",
+                            "9007199254740992" to "above-safe",
                             Long.MAX_VALUE to "too-big",
                             "9" to "string-int",
                             "meta" to "meta",
@@ -814,7 +819,7 @@ class UtilsSpec :
                 val map = merged.shouldBeInstanceOf<Utils.OverflowMap>()
                 map["9"] shouldBe "string-int"
                 map["meta"] shouldBe "meta"
-                map.maxIndex shouldBe 9
+                map.maxIndex shouldBe 9L
             }
 
             test("merge list-of-maps normalizes undefined tail when parseLists is false") {
@@ -1114,7 +1119,7 @@ class UtilsSpec :
                     )
                 }
                 overflow shouldBe mapOf("0" to "a", "1" to "b")
-                overflow.maxIndex shouldBe 1
+                overflow.maxIndex shouldBe 1L
             }
 
             test("keeps concatenation within the limit") {
@@ -1128,7 +1133,7 @@ class UtilsSpec :
                         .shouldBeInstanceOf<Utils.OverflowMap>()
                 Utils.combine(overflow, emptyList<Any?>(), limit = 2)
                 overflow shouldBe mapOf("0" to "a", "1" to "b", "2" to "c")
-                overflow.maxIndex shouldBe 2
+                overflow.maxIndex shouldBe 2L
 
                 val undefined = Undefined()
                 Utils.combine(overflow, listOf("d", undefined, "e"), limit = 2)
@@ -1143,7 +1148,7 @@ class UtilsSpec :
                         "5" to "e",
                         "6" to "f",
                     )
-                overflow.maxIndex shouldBe 6
+                overflow.maxIndex shouldBe 6L
             }
 
             test("combine overflows when listLimit is negative") {
@@ -1386,7 +1391,363 @@ class UtilsSpec :
                 nested shouldBe mutableListOf("v")
             }
         }
+
+        context("qs v6.17.1 overflow provenance, map equality, and hostile comparator hardening") {
+            test(
+                "OverflowMap, ConflictMap, and HybridIdentityMap support symmetric equality and hashCode"
+            ) {
+                val ov =
+                    Utils.OverflowMap().apply {
+                        this["0"] = "a"
+                        this["1"] = "b"
+                        maxIndex = 1L
+                    }
+                val plain = linkedMapOf<Any?, Any?>("0" to "a", "1" to "b")
+                (ov == plain) shouldBe true
+                (plain == ov) shouldBe true
+                ov.hashCode() shouldBe plain.hashCode()
+
+                val conf =
+                    Utils.ConflictMap().apply {
+                        this["0"] = "a"
+                        this["1"] = "b"
+                        maxIndex = 1L
+                    }
+                (conf == plain) shouldBe true
+                (plain == conf) shouldBe true
+                conf.hashCode() shouldBe plain.hashCode()
+
+                val b1 = EqualBox("k", 1)
+                val valA = String(charArrayOf('h', 'i'))
+                val valB = String(charArrayOf('h', 'i'))
+                val hybrid =
+                    Utils.HybridIdentityMap().apply {
+                        this["21"] = valA
+                        this[b1] = "first"
+                    }
+                val plainSameRef =
+                    linkedMapOf<Any?, Any?>(
+                        String(charArrayOf('2', '1')) to valB,
+                        b1 to "first",
+                    )
+                (hybrid == plainSameRef) shouldBe true
+                (plainSameRef == hybrid) shouldBe true
+                hybrid.hashCode() shouldBe plainSameRef.hashCode()
+
+                val hybrid2 =
+                    Utils.HybridIdentityMap().apply {
+                        this["21"] = valB
+                        this[b1] = "first"
+                    }
+                (hybrid == hybrid2) shouldBe true
+                (hybrid2 == hybrid) shouldBe true
+                hybrid.hashCode() shouldBe hybrid2.hashCode()
+            }
+
+            test(
+                "direct combine, explicit-key shift, append-then-shift, and mixed 4301-digit overflow at 2^53 boundary"
+            ) {
+                // Direct occupied-key combine
+                val occupied =
+                    Utils.OverflowMap().apply {
+                        this["9007199254740991"] = "x"
+                        this["9007199254740992"] = "kept"
+                        maxIndex = 9_007_199_254_740_991L
+                    }
+                val combined =
+                    Utils.combine(occupied, "y", limit = 20).shouldBeInstanceOf<Utils.OverflowMap>()
+                combined shouldBe
+                    mapOf(
+                        "9007199254740991" to "x",
+                        "9007199254740992" to "kept",
+                        "9007199254740993" to "y",
+                    )
+                combined.maxIndex shouldBe 9_007_199_254_740_993L
+                (9_007_199_254_740_993L in (combined.generatedIndices ?: emptySet())) shouldBe true
+
+                // Direct explicit-key-before-shift
+                val beforeShift =
+                    Utils.OverflowMap().apply {
+                        this["9007199254740991"] = "x"
+                        this["9007199254740992"] = "kept"
+                        maxIndex = 9_007_199_254_740_991L
+                    }
+                val shiftedExplicit =
+                    Utils.merge("s", beforeShift).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedExplicit shouldBe
+                    mapOf(
+                        "0" to "s",
+                        "9007199254740992" to "kept",
+                        "9007199254740993" to "x",
+                    )
+                shiftedExplicit.maxIndex shouldBe 9_007_199_254_740_993L
+
+                // Direct append-then-shift (exact order, zero swaps)
+                val baseOv =
+                    Utils.OverflowMap().apply {
+                        this["9007199254740991"] = "x"
+                        maxIndex = 9_007_199_254_740_991L
+                    }
+                val appended = Utils.merge(baseOv, "y").shouldBeInstanceOf<Utils.OverflowMap>()
+                appended shouldBe mapOf("9007199254740991" to "x", "9007199254740992" to "y")
+                appended.generatedIndices shouldBe setOf(9_007_199_254_740_992L)
+
+                val shiftedAppend =
+                    Utils.merge("s", appended).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedAppend shouldBe
+                    mapOf("0" to "s", "9007199254740992" to "x", "9007199254740993" to "y")
+                shiftedAppend.maxIndex shouldBe 9_007_199_254_740_993L
+                shiftedAppend.generatedIndices shouldBe
+                    setOf(9_007_199_254_740_992L, 9_007_199_254_740_993L)
+
+                // Direct explicit-key + append + shift
+                val explicitAndAppended =
+                    Utils.merge(
+                            Utils.OverflowMap().apply {
+                                this["9007199254740991"] = "x"
+                                this["9007199254740992"] = "kept"
+                                maxIndex = 9_007_199_254_740_991L
+                            },
+                            "y",
+                        )
+                        .shouldBeInstanceOf<Utils.OverflowMap>()
+                val shiftedCombo =
+                    Utils.merge("s", explicitAndAppended).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedCombo shouldBe
+                    mapOf(
+                        "0" to "s",
+                        "9007199254740992" to "kept",
+                        "9007199254740993" to "x",
+                        "9007199254740994" to "y",
+                    )
+
+                // Direct mixed overflow map with 4,301-digit explicit key + append + shift
+                val hugeKey = "9".repeat(4301)
+                val hugeOv =
+                    Utils.OverflowMap().apply {
+                        this["9007199254740991"] = "x"
+                        this[hugeKey] = "big"
+                        maxIndex = 9_007_199_254_740_991L
+                    }
+                val hugeAppended = Utils.merge(hugeOv, "y").shouldBeInstanceOf<Utils.OverflowMap>()
+                val hugeShifted =
+                    Utils.merge("s", hugeAppended).shouldBeInstanceOf<Utils.OverflowMap>()
+                hugeShifted shouldBe
+                    mapOf(
+                        "0" to "s",
+                        "9007199254740992" to "x",
+                        "9007199254740993" to "y",
+                        hugeKey to "big",
+                    )
+
+                // Lazy lastAssignedDest cursor accepts final destination at Long.MAX_VALUE
+                val nearLongMax =
+                    Utils.OverflowMap().apply {
+                        val penult = Long.MAX_VALUE - 1L
+                        this[penult.toString()] = "edge"
+                        maxIndex = penult
+                        addGeneratedIndex(penult)
+                    }
+                val shiftedMax =
+                    Utils.merge("s", nearLongMax).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedMax shouldBe mapOf("0" to "s", Long.MAX_VALUE.toString() to "edge")
+                shiftedMax.maxIndex shouldBe Long.MAX_VALUE
+            }
+
+            test("compact invalidates generated provenance before explicit reinsert and shift") {
+                val ov =
+                    Utils.OverflowMap().apply {
+                        this["9007199254740991"] = "x"
+                        maxIndex = 9_007_199_254_740_991L
+                    }
+                Utils.combine(ov, Undefined(), limit = 20)
+
+                // Explicit BEFORE-compact assertions
+                ov.containsKey("9007199254740992") shouldBe true
+                (9_007_199_254_740_992L in (ov.generatedIndices ?: emptySet())) shouldBe true
+
+                Utils.compact(mutableMapOf("a" to ov))
+
+                // Explicit AFTER-compact assertions
+                ov.containsKey("9007199254740992") shouldBe false
+                (9_007_199_254_740_992L in (ov.generatedIndices ?: emptySet())) shouldBe false
+
+                val reinserted =
+                    Utils.merge(ov, mapOf("9007199254740992" to "explicit"))
+                        .shouldBeInstanceOf<Utils.OverflowMap>()
+                val shifted = Utils.merge("s", reinserted).shouldBeInstanceOf<Utils.OverflowMap>()
+                shifted shouldBe
+                    mapOf(
+                        "0" to "s",
+                        "9007199254740992" to "explicit",
+                        "9007199254740993" to "x",
+                    )
+            }
+
+            test(
+                "per-reference generated provenance on pure IdentityHashMap survives two consecutive shifts"
+            ) {
+                val baseOv =
+                    Utils.OverflowMap().apply {
+                        this["9007199254740991"] = "x"
+                        maxIndex = 9_007_199_254_740_991L
+                    }
+                val appended = Utils.merge(baseOv, "y").shouldBeInstanceOf<Utils.OverflowMap>()
+
+                val explicitKeyRef = String("9007199254740992".toCharArray())
+                val idExplicit = IdentityHashMap<Any?, Any?>().apply { put(explicitKeyRef, "kept") }
+
+                val mergedId =
+                    Utils.merge(appended, idExplicit).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                mergedId.size shouldBe 3
+                mergedId[explicitKeyRef] shouldBe "kept"
+
+                // Shift 1 with "s1"
+                val shift1 = Utils.merge("s1", mergedId).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                shift1.size shouldBe 4
+                shift1[explicitKeyRef] shouldBe "kept"
+                shift1.entries.first { it.key == "0" }.value shouldBe "s1"
+                shift1.entries.first { it.key == "9007199254740993" }.value shouldBe "x"
+                shift1.entries.first { it.key == "9007199254740994" }.value shouldBe "y"
+
+                // Shift 2 with "s2" (proves destKeyByEntryPos ref was reused in
+                // resultGeneratedKeyRefs)
+                val shift2 = Utils.merge("s2", shift1).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                shift2.size shouldBe 5
+                shift2[explicitKeyRef] shouldBe "kept"
+                shift2.entries.first { it.key == "0" }.value shouldBe "s2"
+                shift2.entries.first { it.key == "1" }.value shouldBe "s1"
+                shift2.entries.first { it.key == "9007199254740994" }.value shouldBe "x"
+                shift2.entries.first { it.key == "9007199254740995" }.value shouldBe "y"
+            }
+
+            test(
+                "hostile comparators widen safely on append and shift without infinite loops or overwrites"
+            ) {
+                // Constant-0 comparator TreeMap terminates in 1 probe and widens to OverflowMap
+                val zeroTree = TreeMap<Any?, Any?> { _, _ -> 0 }.apply { put("21", "x") }
+                Utils.setOverflowMeta(zeroTree, 21L)
+                val appendedZero =
+                    Utils.merge(zeroTree, "y").shouldBeInstanceOf<Utils.OverflowMap>()
+                appendedZero shouldBe mapOf("21" to "x", "22" to "y")
+                appendedZero.maxIndex shouldBe 22L
+
+                // Numeric-equivalence comparator TreeMap ("022" == "22" under comparator)
+                val numCmp =
+                    Comparator<Any?> { a, b ->
+                        val sa = a.toString()
+                        val sb = b.toString()
+                        val na = sa.toLongOrNull()
+                        val nb = sb.toLongOrNull()
+                        if (na != null && nb != null) na.compareTo(nb) else sa.compareTo(sb)
+                    }
+                val numTree = TreeMap<Any?, Any?>(numCmp).apply { put("022", "kept") }
+                val ov21 =
+                    Utils.OverflowMap().apply {
+                        this["21"] = "x"
+                        maxIndex = 21L
+                    }
+                val mergedNumTree = Utils.merge(ov21, numTree).shouldBeInstanceOf<TreeMap<*, *>>()
+                Utils.isOverflow(mergedNumTree) shouldBe true
+                val appendedNum =
+                    Utils.merge(mergedNumTree, "y").shouldBeInstanceOf<Utils.OverflowMap>()
+                appendedNum shouldBe mapOf("21" to "x", "022" to "kept", "22" to "y")
+                appendedNum.maxIndex shouldBe 22L
+
+                // Shift on numeric-equivalence overflow TreeMap widens cleanly without overwriting
+                // "022"
+                val numShiftSrc =
+                    TreeMap<Any?, Any?>(numCmp).apply {
+                        put("21", "x")
+                        put("022", "kept")
+                    }
+                Utils.setOverflowMeta(numShiftSrc, 21L)
+                val shiftedNum =
+                    Utils.merge("s", numShiftSrc).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedNum shouldBe mapOf("0" to "s", "22" to "x", "022" to "kept")
+                shiftedNum.maxIndex shouldBe 22L
+
+                // Empty TreeMap with strict Box-only comparator throws CCE on first put("0") and
+                // widens
+                val strictBoxCmp =
+                    Comparator<Any?> { a, b ->
+                        (a as EqualBox).order.compareTo((b as EqualBox).order)
+                    }
+                val emptyBoxTree = TreeMap<Any?, Any?>(strictBoxCmp)
+                Utils.setOverflowMeta(emptyBoxTree, 20L)
+                val shiftedEmptyBox =
+                    Utils.merge("s", emptyBoxTree).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedEmptyBox shouldBe mapOf("0" to "s")
+                shiftedEmptyBox.maxIndex shouldBe 21L
+
+                // Mixed numeric-comparator + two comparator-distinct equals-equal Box keys shift
+                // widening
+                val b1 = EqualBox("k", 1)
+                val b2 = EqualBox("k", 2)
+                val mixedCmp =
+                    Comparator<Any?> { a, b ->
+                        when {
+                            a is String && b is String -> {
+                                val na = a.toLongOrNull()
+                                val nb = b.toLongOrNull()
+                                if (na != null && nb != null) na.compareTo(nb) else a.compareTo(b)
+                            }
+                            a is EqualBox && b is EqualBox -> a.order.compareTo(b.order)
+                            a is String && b is EqualBox -> -1
+                            a is EqualBox && b is String -> 1
+                            else -> throw ClassCastException()
+                        }
+                    }
+                val mixedTree =
+                    TreeMap<Any?, Any?>(mixedCmp).apply {
+                        put("21", "x")
+                        put("022", "kept")
+                        put(b1, "first")
+                        put(b2, "second")
+                    }
+                Utils.setOverflowMeta(mixedTree, 21L)
+                val shiftedMixed =
+                    Utils.merge("s", mixedTree).shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                Utils.isOverflow(shiftedMixed) shouldBe true
+                shiftedMixed.size shouldBe 5
+                shiftedMixed["0"] shouldBe "s"
+                shiftedMixed["22"] shouldBe "x"
+                shiftedMixed["022"] shouldBe "kept"
+                shiftedMixed[b1] shouldBe "first"
+                shiftedMixed[b2] shouldBe "second"
+                Utils.getOverflowMaxIndex(shiftedMixed) shouldBe 22L
+            }
+
+            test(
+                "U21 sparse overflow omits Undefined holes and colliding nested lists merge recursively"
+            ) {
+                val listScalarOv =
+                    Utils.merge(listOf(Undefined(), "x"), "y", DecodeOptions(listLimit = 1))
+                        .shouldBeInstanceOf<Utils.OverflowMap>()
+                listScalarOv shouldBe mapOf("1" to "x", "2" to "y")
+                listScalarOv.maxIndex shouldBe 2L
+
+                val listListOv =
+                    Utils.merge(
+                            listOf(Undefined(), "x", Undefined(), "y"),
+                            listOf("z"),
+                            DecodeOptions(listLimit = 2),
+                        )
+                        .shouldBeInstanceOf<Utils.OverflowMap>()
+                listListOv shouldBe mapOf("0" to "z", "1" to "x", "3" to "y")
+                listListOv.maxIndex shouldBe 3L
+
+                Utils.merge(listOf(listOf("a")), listOf(listOf("b"))) shouldBe
+                    listOf(listOf("a", "b"))
+            }
+        }
     })
+
+private class EqualBox(val label: String, val order: Int) {
+    override fun equals(other: Any?): Boolean = other is EqualBox && other.label == label
+
+    override fun hashCode(): Int = label.hashCode()
+}
 
 private class BoxIterable<T>(private val items: List<T>) : Iterable<T> {
     override fun iterator(): Iterator<T> = items.iterator()
