@@ -549,6 +549,71 @@ internal object Utils {
         return if (tail.isEmpty()) null else tail.firstKey()
     }
 
+    /**
+     * Checks whether mutating a copied [SortedMap] in place can accept every key from [source]
+     * without throwing `CCE`/`NPE` or triggering a D9 overflow comparator collision, avoiding
+     * partial mutation of a shared `SortedMap` before widening.
+     */
+    private fun sortedMapCanReuseInPlace(
+        target: SortedMap<*, *>,
+        source: Map<*, *>,
+        resultIsOverflow: Boolean,
+        sourceIsOverflow: Boolean,
+    ): Boolean {
+        val srcGen = if (sourceIsOverflow) getOverflowGeneratedIndices(source) else null
+        val srcRefs = if (sourceIsOverflow) getOverflowGeneratedKeyRefs(source) else null
+        val srcGenMaxDigits =
+            if (!srcGen.isNullOrEmpty()) getOverflowMaxIndex(source)!!.toString().length else 0
+        @Suppress("UNCHECKED_CAST") val cmp = target.comparator() as Comparator<Any?>?
+        val firstExisting = if (target.isEmpty()) null else target.firstKey()
+
+        for (rawKey in source.keys) {
+            try {
+                if (target.isEmpty()) {
+                    if (cmp != null) {
+                        cmp.compare(rawKey, rawKey)
+                    } else {
+                        @Suppress("UNCHECKED_CAST") (rawKey as Comparable<Any?>).compareTo(rawKey)
+                    }
+                    continue
+                }
+                if (cmp != null) {
+                    cmp.compare(rawKey, firstExisting)
+                }
+                if (target.containsKey(rawKey) && resultIsOverflow) {
+                    val matchedKey = findSortedMapMatchedKey(target, rawKey)
+                    if (matchedKey != rawKey) {
+                        val sourceIsGenerated =
+                            srcGen != null &&
+                                rawKey is String &&
+                                run {
+                                    val parsedGen = parseGeneratedIndex(rawKey, srcGenMaxDigits)
+                                    parsedGen != null &&
+                                        parsedGen in srcGen &&
+                                        (source !is IdentityHashMap<*, *> ||
+                                            (srcRefs != null && rawKey in srcRefs))
+                                }
+                        val targetIsGenerated =
+                            matchedKey is String && isKeyInGeneratedIndices(target, matchedKey)
+                        if (
+                            sourceIsGenerated ||
+                                targetIsGenerated ||
+                                parseCanonicalIndex(rawKey) != null ||
+                                parseCanonicalIndex(matchedKey) != null
+                        ) {
+                            return false
+                        }
+                    }
+                }
+            } catch (_: ClassCastException) {
+                return false
+            } catch (_: NullPointerException) {
+                return false
+            }
+        }
+        return true
+    }
+
     private fun allocateEmptyTargetForShift(source: Map<*, *>): MutableMap<Any?, Any?> =
         when {
             source is IdentityHashMap<*, *> || hasEqualDistinctStringKeys(source.keys) ->
@@ -1541,7 +1606,14 @@ internal object Utils {
                             currentTarget is MutableMap<*, *> &&
                             currentTarget === normalizedTarget &&
                             currentTarget in copyState.copiedContainers &&
-                            canReuseMapInPlace(currentTarget, currentSource)
+                            canReuseMapInPlace(currentTarget, currentSource) &&
+                            (currentTarget !is SortedMap<*, *> ||
+                                sortedMapCanReuseInPlace(
+                                    target = currentTarget,
+                                    source = currentSource,
+                                    resultIsOverflow = resultIsOverflow,
+                                    sourceIsOverflow = sourceIsOverflow,
+                                ))
 
                     @Suppress("UNCHECKED_CAST")
                     val mergeTarget: MutableMap<Any?, Any?> =
@@ -1651,8 +1723,13 @@ internal object Utils {
                     frame.sourceMap = currentSource
                     @Suppress("UNCHECKED_CAST")
                     frame.mapIterator =
-                        if (reusedInPlace) {
-                            (currentSource as Map<Any?, Any?>).entries.toList().iterator()
+                        if (copyState != null) {
+                            (currentSource as Map<Any?, Any?>)
+                                .entries
+                                .map {
+                                    java.util.AbstractMap.SimpleImmutableEntry(it.key, it.value)
+                                }
+                                .iterator()
                         } else {
                             (currentSource as Map<Any?, Any?>).entries.iterator()
                         }

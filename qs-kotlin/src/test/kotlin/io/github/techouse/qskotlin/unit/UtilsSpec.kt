@@ -1815,6 +1815,54 @@ class UtilsSpec :
                     decode(linkedMapOf<String, Any?>("a" to selfTarget, "[a]" to selfTarget))
                 outSelf["a"] shouldBe mapOf("k" to listOf("1", "1"))
                 selfTarget shouldBe mapOf("k" to "1")
+
+                // Outer non-reused map iterating a shared LinkedHashMap whose descendant mutates
+                // that same copied map in place must not throw ConcurrentModificationException.
+                val aliased =
+                    linkedMapOf<String, Any?>(
+                        "p" to linkedMapOf<String, Any?>("extra" to "1"),
+                        "q" to "2",
+                    )
+                val outAliased =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to mapOf("p" to aliased),
+                            "[a]" to aliased,
+                        )
+                    )
+                val outA = outAliased["a"] as Map<*, *>
+                outA["q"] shouldBe "2"
+                (outA["p"] as Map<*, *>)["extra"] shouldBe "1"
+                aliased.containsKey("extra") shouldBe false
+
+                // Shared TreeMap that must widen does not get half-mutated before widening.
+                val bigNumCmp =
+                    Comparator<Any?> { a, b ->
+                        val sa = a.toString()
+                        val sb = b.toString()
+                        val na = sa.toBigIntegerOrNull()
+                        val nb = sb.toBigIntegerOrNull()
+                        if (na != null && nb != null) na.compareTo(nb) else sa.compareTo(sb)
+                    }
+                val ov = decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<Map<*, *>>()
+                val sharedTree =
+                    TreeMap<Any?, Any?>(bigNumCmp).apply { put("09007199254740992", "explicit") }
+                val outSharedTree =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to sharedTree,
+                            "b" to sharedTree,
+                            "[a]" to ov,
+                        )
+                    )
+                outSharedTree["a"].shouldBeInstanceOf<Utils.OverflowMap>() shouldBe
+                    mapOf(
+                        "09007199254740992" to "explicit",
+                        "9007199254740991" to "x",
+                        "9007199254740992" to "y",
+                    )
+                outSharedTree["b"].shouldBeInstanceOf<TreeMap<*, *>>() shouldBe
+                    mapOf("09007199254740992" to "explicit")
             }
 
             test(
