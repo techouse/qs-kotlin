@@ -2775,7 +2775,8 @@ class DecodeSpec :
                         nextMut["k2"] shouldBe "v2"
                         nextMut["m2"] shouldBe "w2"
 
-                        // Shared non-cyclic diamond references still merge BOTH branches cleanly
+                        // Shared non-cyclic diamond references preserve alias identity and merge
+                        // both branches into the shared copied map, matching Node qs v6.17.1
                         val shared = mutableMapOf<String, Any?>("x" to "1")
                         val diamond =
                             decode(
@@ -2788,12 +2789,14 @@ class DecodeSpec :
                                         ),
                                 )
                             )
+                        val diamondA = diamond["a"].shouldBeInstanceOf<Map<*, *>>()
+                        (diamondA["p"] === diamondA["q"]) shouldBe true
                         diamond shouldBe
                             mapOf(
                                 "a" to
                                     mapOf(
-                                        "p" to mapOf("x" to "1", "y" to "2"),
-                                        "q" to mapOf("x" to "1", "y" to "3"),
+                                        "p" to mapOf("x" to "1", "y" to listOf("2", "3")),
+                                        "q" to mapOf("x" to "1", "y" to listOf("2", "3")),
                                     )
                             )
                         shared shouldBe mapOf("x" to "1")

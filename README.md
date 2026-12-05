@@ -936,11 +936,14 @@ QS.decode("a[100]=b");
 // => {a={100=b}}
 ```
 
-The same limit is enforced per list (not globally across all parameters, so total elements remain
-bounded by `parameterLimit * listLimit`) and cumulatively when duplicate keys, mixed list notation,
-or comma-separated values grow a list. A result exactly at the limit remains a list. Above the
-limit, decoding preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsException`
-when `throwOnLimitExceeded = true`. Scalars and explicitly allowed empty lists (`a[]=` with
+The same limit is enforced per list (not globally across all parameters; with
+`throwOnLimitExceeded = true`, total list elements across distinct keys remain bounded by
+`parameterLimit * listLimit`, whereas in default soft mode overflow maps retain values beyond
+`listLimit`, e.g., `a=x,y` with `parameterLimit = 1`, `listLimit = 1`, and `comma = true` decodes
+to `{a={0=x, 1=y}}`) and cumulatively when duplicate keys, mixed list notation, or comma-separated
+values grow a list. A result exactly at the limit remains a list. Above the limit, decoding
+preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsException` when
+`throwOnLimitExceeded = true`. Scalars and explicitly allowed empty lists (`a[]=` with
 `allowEmptyLists = true`) remain valid even when `listLimit <= 0`. List parsing is disabled only
 when `parseLists = false`; the number of top-level parameters does not change it.
 
@@ -1594,6 +1597,10 @@ QS.encode(
 encodes spaces as `+` and leaves `(` / `)` unencoded. `Format.WHATWG` matches browser
 `URLSearchParams` in UTF-8 (spaces as `+`, `A-Za-z0-9-._*` unencoded, `~` as `%7E`, `(` / `)` as
 `%28` / `%29`).
+
+> **Source-compatibility note:** `Format` is a Kotlin enum class, so callers using an exhaustive
+> `when (format)` expression without an `else` branch must add a branch for `Format.WHATWG` when
+> recompiling against this release.
 
 Kotlin:
 ```kotlin

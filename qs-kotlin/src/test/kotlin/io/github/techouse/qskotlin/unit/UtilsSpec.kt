@@ -1,5 +1,6 @@
 package io.github.techouse.qskotlin.unit
 
+import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.fixtures.DummyEnum
 import io.github.techouse.qskotlin.internal.Utils
@@ -1739,6 +1740,136 @@ class UtilsSpec :
 
                 Utils.merge(listOf(listOf("a")), listOf(listOf("b"))) shouldBe
                     listOf(listOf("a", "b"))
+            }
+
+            test("compact removes Undefined entries from IdentityHashMap without throwing") {
+                val idPlain =
+                    IdentityHashMap<Any?, Any?>().apply {
+                        put(String("a".toCharArray()), Undefined())
+                        put(String("b".toCharArray()), "kept")
+                    }
+                val decodedPlain = decode(mapOf("m" to idPlain))
+                val outPlain = decodedPlain["m"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                outPlain.size shouldBe 1
+                outPlain.values.single() shouldBe "kept"
+
+                // Generated overflow key holding Undefined in IdentityHashMap
+                val idOv =
+                    IdentityHashMap<Any?, Any?>().apply {
+                        put(String("9007199254740991".toCharArray()), "x")
+                    }
+                Utils.setOverflowMeta(idOv, 9_007_199_254_740_991L)
+                @Suppress("UNCHECKED_CAST")
+                val appendedUndef =
+                    Utils.merge(idOv, Undefined()).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                        as IdentityHashMap<Any?, Any?>
+                // Put an explicit generated key with Undefined and compact directly
+                val genKey = String("9007199254740992".toCharArray())
+                appendedUndef[genKey] = Undefined()
+                val genSet = linkedSetOf(9_007_199_254_740_992L)
+                val genRefs =
+                    java.util.Collections.newSetFromMap(IdentityHashMap<String, Boolean>()).apply {
+                        add(genKey)
+                    }
+                Utils.setOverflowMeta(appendedUndef, 9_007_199_254_740_992L, genSet, genRefs)
+                val root = mutableMapOf<String, Any?>("ov" to appendedUndef)
+                Utils.compact(root)
+                appendedUndef.size shouldBe 1
+                Utils.getOverflowGeneratedIndices(appendedUndef).isNullOrEmpty() shouldBe true
+            }
+
+            test("structured-input merges preserve shared references and self-cycles") {
+                val shared = linkedMapOf<String, Any?>("k" to "1")
+                val inputShared =
+                    linkedMapOf<String, Any?>("a" to shared, "b" to shared, "a[extra]" to "y")
+                val outShared = decode(inputShared)
+                (outShared["a"] === outShared["b"]) shouldBe true
+                (outShared["b"] as Map<*, *>)["extra"] shouldBe "y"
+                shared.containsKey("extra") shouldBe false
+
+                val cyclic = linkedMapOf<String, Any?>("k" to "1")
+                cyclic["self"] = cyclic
+                val outCyclic = decode(linkedMapOf<String, Any?>("a" to cyclic, "a[extra]" to "y"))
+                val aCyclic = outCyclic["a"] as Map<*, *>
+                (aCyclic["self"] === aCyclic) shouldBe true
+                (aCyclic["self"] as Map<*, *>)["extra"] shouldBe "y"
+                cyclic.containsKey("extra") shouldBe false
+
+                val sharedLegacy = linkedMapOf<String, Any?>("k" to "1")
+                val outLegacy =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to sharedLegacy,
+                            "b" to sharedLegacy,
+                            "[a]" to "flag",
+                        ),
+                        DecodeOptions(strictMerge = false),
+                    )
+                (outLegacy["a"] === outLegacy["b"]) shouldBe true
+                (outLegacy["b"] as Map<*, *>)["flag"] shouldBe true
+                sharedLegacy.containsKey("flag") shouldBe false
+
+                // Self-merge on the same copied map must not throw ConcurrentModificationException
+                val selfTarget = linkedMapOf<String, Any?>("k" to "1")
+                val outSelf =
+                    decode(linkedMapOf<String, Any?>("a" to selfTarget, "[a]" to selfTarget))
+                outSelf["a"] shouldBe mapOf("k" to listOf("1", "1"))
+                selfTarget shouldBe mapOf("k" to "1")
+            }
+
+            test(
+                "numeric-comparator TreeMap widens on generated overflow key collision in both directions"
+            ) {
+                val bigNumCmp =
+                    Comparator<Any?> { a, b ->
+                        val sa = a.toString()
+                        val sb = b.toString()
+                        val na = sa.toBigIntegerOrNull()
+                        val nb = sb.toBigIntegerOrNull()
+                        if (na != null && nb != null) na.compareTo(nb) else sa.compareTo(sb)
+                    }
+                val ov = decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<Map<*, *>>()
+                val numTreeLeft =
+                    TreeMap<Any?, Any?>(bigNumCmp).apply { put("09007199254740992", "explicit") }
+
+                val mergedForward =
+                    Utils.merge(numTreeLeft, ov).shouldBeInstanceOf<Utils.OverflowMap>()
+                mergedForward shouldBe
+                    mapOf(
+                        "09007199254740992" to "explicit",
+                        "9007199254740991" to "x",
+                        "9007199254740992" to "y",
+                    )
+                val shiftedForward =
+                    Utils.merge("s", mergedForward).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedForward shouldBe
+                    mapOf(
+                        "0" to "s",
+                        "09007199254740992" to "explicit",
+                        "9007199254740992" to "x",
+                        "9007199254740993" to "y",
+                    )
+
+                // Reverse direction: overflow map left + numeric-comparator TreeMap right
+                val numTreeRight =
+                    TreeMap<Any?, Any?>(bigNumCmp).apply { put("09007199254740992", "explicit") }
+                val mergedReverse =
+                    Utils.merge(ov, numTreeRight).shouldBeInstanceOf<Utils.OverflowMap>()
+                mergedReverse shouldBe
+                    mapOf(
+                        "9007199254740991" to "x",
+                        "9007199254740992" to "y",
+                        "09007199254740992" to "explicit",
+                    )
+                val shiftedReverse =
+                    Utils.merge("s", mergedReverse).shouldBeInstanceOf<Utils.OverflowMap>()
+                shiftedReverse shouldBe
+                    mapOf(
+                        "0" to "s",
+                        "9007199254740992" to "x",
+                        "9007199254740993" to "y",
+                        "09007199254740992" to "explicit",
+                    )
             }
         }
     })

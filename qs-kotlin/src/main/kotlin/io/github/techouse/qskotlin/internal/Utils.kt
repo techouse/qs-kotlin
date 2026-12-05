@@ -488,6 +488,67 @@ internal object Utils {
         return maybePopulate(standardMap())
     }
 
+    private fun canReuseMapInPlace(left: Map<*, *>, right: Map<*, *>?): Boolean {
+        val leftIsIdentity = left is IdentityHashMap<*, *>
+        val rightIsIdentity = right is IdentityHashMap<*, *>
+        val leftHasStringKey = leftIsIdentity && left.keys.any { it is String }
+        val rightHasStringKey = rightIsIdentity && right.keys.any { it is String }
+
+        // Step 1: Pure identity required?
+        if (
+            (right == null && leftIsIdentity) ||
+                hasEqualDistinctStringKeys(left.keys) ||
+                (right != null && hasEqualDistinctStringKeys(right.keys)) ||
+                leftHasStringKey ||
+                rightHasStringKey
+        ) {
+            return leftIsIdentity
+        }
+
+        // Step 2: Left-hand SortedMap kept?
+        if (
+            left is SortedMap<*, *> &&
+                (right == null ||
+                    (right !is IdentityHashMap<*, *> &&
+                        right !is HybridIdentityMap &&
+                        !hasEqualDistinctKeys(right.keys)))
+        ) {
+            return true
+        }
+
+        // Step 3: Right-hand compatible SortedMap upgrade?
+        if (
+            right is SortedMap<*, *> &&
+                !leftIsIdentity &&
+                left !is HybridIdentityMap &&
+                !hasEqualDistinctKeys(left.keys)
+        ) {
+            return false
+        }
+
+        // Step 4: Hybrid identity required?
+        if (
+            leftIsIdentity ||
+                rightIsIdentity ||
+                left is HybridIdentityMap ||
+                right is HybridIdentityMap ||
+                hasEqualDistinctKeys(left.keys) ||
+                (right != null && hasEqualDistinctKeys(right.keys))
+        ) {
+            return left is HybridIdentityMap
+        }
+
+        // Step 5: Standard map (LinkedHashMap / OverflowMap / ConflictMap)
+        return !leftIsIdentity && left !is SortedMap<*, *> && left !is HybridIdentityMap
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun findSortedMapMatchedKey(map: SortedMap<*, *>, key: Any?): Any? {
+        val sorted = map as SortedMap<Any?, Any?>
+        val tail = sorted.tailMap(key)
+        return if (tail.isEmpty()) null else tail.firstKey()
+    }
+
     private fun allocateEmptyTargetForShift(source: Map<*, *>): MutableMap<Any?, Any?> =
         when {
             source is IdentityHashMap<*, *> || hasEqualDistinctStringKeys(source.keys) ->
@@ -1134,9 +1195,16 @@ internal object Utils {
                     if (currentSource !is Map<*, *>) {
                         when (currentTarget) {
                             is List<*> -> {
+                                val canReuseList =
+                                    copyState != null &&
+                                        currentTarget is MutableList<*> &&
+                                        currentTarget in copyState.copiedContainers
                                 if (currentSource is Iterable<*>) {
+                                    @Suppress("UNCHECKED_CAST")
                                     val targetList: MutableList<Any?> =
-                                        if (currentTarget is ConflictList) {
+                                        if (canReuseList) {
+                                            currentTarget as MutableList<Any?>
+                                        } else if (currentTarget is ConflictList) {
                                             ConflictList().apply { addAll(currentTarget) }
                                         } else {
                                             ArrayList(currentTarget)
@@ -1157,26 +1225,29 @@ internal object Utils {
                                 }
 
                                 // List + Scalar (U21: count occupied elements, not Undefined holes)
-                                val targetList: MutableList<Any?> =
-                                    if (currentTarget is ConflictList) {
-                                        ConflictList().apply { addAll(currentTarget) }
-                                    } else {
-                                        ArrayList(currentTarget)
-                                    }
                                 val merged: Any =
                                     if (
-                                        targetList.size >= options.listLimit &&
-                                            countDefined(targetList) >= options.listLimit
+                                        currentTarget.size >= options.listLimit &&
+                                            countDefined(currentTarget) >= options.listLimit
                                     ) {
                                         if (options.throwOnLimitExceeded) {
                                             throwListLimitExceeded(options.listLimit)
                                         }
-                                        val nextIndex = targetList.size
-                                        val overflow = listToOverflowMap(targetList)
+                                        val nextIndex = currentTarget.size
+                                        val overflow = listToOverflowMap(currentTarget)
                                         overflow[nextIndex.toString()] = currentSource
                                         overflow.maxIndex = nextIndex.toLong()
                                         overflow
                                     } else {
+                                        @Suppress("UNCHECKED_CAST")
+                                        val targetList: MutableList<Any?> =
+                                            if (canReuseList) {
+                                                currentTarget as MutableList<Any?>
+                                            } else if (currentTarget is ConflictList) {
+                                                ConflictList().apply { addAll(currentTarget) }
+                                            } else {
+                                                ArrayList(currentTarget)
+                                            }
                                         targetList.add(currentSource)
                                         targetList
                                     }
@@ -1347,13 +1418,22 @@ internal object Utils {
                                     continue
                                 }
 
-                                var mutableTarget =
-                                    createMergeTarget(
-                                        left = currentTarget,
-                                        right = null,
-                                        isOverflow = false,
-                                        isConflict = false,
-                                    )
+                                @Suppress("UNCHECKED_CAST")
+                                var mutableTarget: MutableMap<Any?, Any?> =
+                                    if (
+                                        copyState != null &&
+                                            currentTarget is MutableMap<*, *> &&
+                                            currentTarget in copyState.copiedContainers
+                                    ) {
+                                        currentTarget as MutableMap<Any?, Any?>
+                                    } else {
+                                        createMergeTarget(
+                                            left = currentTarget,
+                                            right = null,
+                                            isOverflow = false,
+                                            isConflict = false,
+                                        )
+                                    }
                                 mutableTarget =
                                     putMapEntryGuarded(
                                         mutableTarget,
@@ -1456,13 +1536,25 @@ internal object Utils {
                             currentTarget as Map<Any?, Any?>
                         }
 
-                    val mergeTarget =
-                        createMergeTarget(
-                            left = normalizedTarget,
-                            right = currentSource,
-                            isOverflow = resultIsOverflow,
-                            isConflict = resultIsConflict,
-                        )
+                    val reusedInPlace =
+                        copyState != null &&
+                            currentTarget is MutableMap<*, *> &&
+                            currentTarget === normalizedTarget &&
+                            currentTarget in copyState.copiedContainers &&
+                            canReuseMapInPlace(currentTarget, currentSource)
+
+                    @Suppress("UNCHECKED_CAST")
+                    val mergeTarget: MutableMap<Any?, Any?> =
+                        if (reusedInPlace) {
+                            currentTarget as MutableMap<Any?, Any?>
+                        } else {
+                            createMergeTarget(
+                                left = normalizedTarget,
+                                right = currentSource,
+                                isOverflow = resultIsOverflow,
+                                isConflict = resultIsConflict,
+                            )
+                        }
 
                     var overflowMax: Long? = null
                     if (resultIsOverflow) {
@@ -1558,7 +1650,12 @@ internal object Utils {
                     frame.mergeTarget = mergeTarget
                     frame.sourceMap = currentSource
                     @Suppress("UNCHECKED_CAST")
-                    frame.mapIterator = (currentSource as Map<Any?, Any?>).entries.iterator()
+                    frame.mapIterator =
+                        if (reusedInPlace) {
+                            (currentSource as Map<Any?, Any?>).entries.toList().iterator()
+                        } else {
+                            (currentSource as Map<Any?, Any?>).entries.iterator()
+                        }
                     frame.isOverflow = resultIsOverflow
                     frame.isConflict = resultIsConflict
                     frame.overflowMax = overflowMax
@@ -1607,6 +1704,47 @@ internal object Utils {
                                 widenNeeded = true
                             } catch (_: NullPointerException) {
                                 widenNeeded = true
+                            }
+                            if (!widenNeeded && contains && frame.isOverflow) {
+                                val matchedKey =
+                                    try {
+                                        findSortedMapMatchedKey(mergeTarget, effectiveKey)
+                                    } catch (_: ClassCastException) {
+                                        widenNeeded = true
+                                        null
+                                    } catch (_: NullPointerException) {
+                                        widenNeeded = true
+                                        null
+                                    }
+                                if (!widenNeeded && matchedKey != effectiveKey) {
+                                    val srcGenCheck = frame.sourceGenIndices
+                                    val sourceIsGenerated =
+                                        srcGenCheck != null &&
+                                            key is String &&
+                                            run {
+                                                val parsedGen =
+                                                    parseGeneratedIndex(
+                                                        key,
+                                                        frame.sourceGenMaxDigits,
+                                                    )
+                                                parsedGen != null &&
+                                                    parsedGen in srcGenCheck &&
+                                                    (frame.sourceMap !is IdentityHashMap<*, *> ||
+                                                        (frame.sourceGenKeyRefs != null &&
+                                                            key in frame.sourceGenKeyRefs!!))
+                                            }
+                                    val targetIsGenerated =
+                                        matchedKey is String &&
+                                            isKeyInGeneratedIndices(mergeTarget, matchedKey)
+                                    if (
+                                        sourceIsGenerated ||
+                                            targetIsGenerated ||
+                                            parseCanonicalIndex(effectiveKey) != null ||
+                                            parseCanonicalIndex(matchedKey) != null
+                                    ) {
+                                        widenNeeded = true
+                                    }
+                                }
                             }
                         } else {
                             contains = mergeTarget.containsKey(effectiveKey)
@@ -2128,8 +2266,9 @@ internal object Utils {
                         val e = it.next()
                         when (val v = e.value) {
                             is Undefined -> {
+                                val removedKey = e.key
                                 it.remove()
-                                invalidateCompactedGeneratedKey(m, e.key)
+                                invalidateCompactedGeneratedKey(m, removedKey)
                             }
 
                             is MutableMap<*, *> -> {

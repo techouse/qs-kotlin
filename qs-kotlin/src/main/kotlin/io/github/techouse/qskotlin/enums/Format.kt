@@ -18,6 +18,9 @@ enum class Format(val formatter: Formatter) {
     /**
      * WHATWG `application/x-www-form-urlencoded` format (matching `URLSearchParams`)
      * https://url.spec.whatwg.org/#application/x-www-form-urlencoded
+     *
+     * Note: adding this enum constant requires Kotlin callers with an exhaustive `when (format)`
+     * expression (without an `else` branch) to handle [WHATWG] when recompiling.
      */
     WHATWG({ value: String -> value.replace("%20", "+") });
 
