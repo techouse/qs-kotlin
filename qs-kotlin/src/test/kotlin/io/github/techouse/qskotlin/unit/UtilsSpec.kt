@@ -307,6 +307,18 @@ class UtilsSpec :
             }
 
             test("handles null input safely") { Utils.decode(null) shouldBe null }
+
+            test("fast-paths percent-free strings with and without plus signs in both charsets") {
+                val plain = "plain_ascii-text.123"
+                Utils.decode(plain, StandardCharsets.UTF_8) shouldBeSameInstanceAs plain
+                Utils.decode(plain, StandardCharsets.ISO_8859_1) shouldBeSameInstanceAs plain
+                Utils.decode("hello+world+again", StandardCharsets.UTF_8) shouldBe
+                    "hello world again"
+                Utils.decode("hello+world+again", StandardCharsets.ISO_8859_1) shouldBe
+                    "hello world again"
+                Utils.decode("", StandardCharsets.UTF_8) shouldBe ""
+                Utils.decode("", StandardCharsets.ISO_8859_1) shouldBe ""
+            }
         }
 
         context("Utils.compact") {
@@ -1237,6 +1249,21 @@ class UtilsSpec :
             test("out-of-range code points remain unchanged") {
                 // Max valid is 0x10FFFF (1114111). One above should be left as literal.
                 Utils.interpretNumericEntities("&#1114112;") shouldBe "&#1114112;"
+                // Max valid boundary 0x10FFFF decodes to surrogate pair
+                Utils.interpretNumericEntities("&#1114111;") shouldBe
+                    String(Character.toChars(0x10FFFF))
+                // Leading zeros still decode properly
+                Utils.interpretNumericEntities("&#0;") shouldBe "\u0000"
+                Utils.interpretNumericEntities("&#0000000000000065;") shouldBe "A"
+                // Values that would wrap 32-bit Int must stay literal (D4 / F07)
+                Utils.interpretNumericEntities("&#4294967361;") shouldBe "&#4294967361;"
+                Utils.interpretNumericEntities("&#99999999999999999999;") shouldBe
+                    "&#99999999999999999999;"
+                val hugeEntity = "&#${"9".repeat(5000)};"
+                Utils.interpretNumericEntities(hugeEntity) shouldBe hugeEntity
+                // Non-ASCII Unicode digits (Arabic-Indic / fullwidth) must stay literal
+                Utils.interpretNumericEntities("&#\u0666\u0665;") shouldBe "&#\u0666\u0665;"
+                Utils.interpretNumericEntities("&#\uFF16\uFF15;") shouldBe "&#\uFF16\uFF15;"
             }
         }
 

@@ -80,8 +80,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                     val first = segments.firstOrNull() ?: return key
                     if (!first.startsWith('[')) return first
 
-                    val last = first.lastIndexOf(']')
-                    val cleanRoot = if (last > 0) first.substring(1, last) else first.substring(1)
+                    val cleanRoot = Decoder.stripWrappingBrackets(first)
                     // `[]` parses as a top-level list, which merges through index "0".
                     return cleanRoot.ifEmpty { "0" }
                 }

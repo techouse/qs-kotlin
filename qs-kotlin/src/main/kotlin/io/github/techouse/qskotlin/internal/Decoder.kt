@@ -37,7 +37,11 @@ internal object Decoder {
             return splitCommaValue(value)
         }
 
-        if (options.throwOnLimitExceeded && currentListLength >= options.listLimit) {
+        if (
+            options.throwOnLimitExceeded &&
+                currentListLength > 0 &&
+                currentListLength >= options.listLimit
+        ) {
             Utils.throwListLimitExceeded(options.listLimit)
         }
 
@@ -203,7 +207,9 @@ internal object Decoder {
             val bracketEqualsPos = part.indexOf("]=")
             val pos = if (bracketEqualsPos == -1) part.indexOf('=') else bracketEqualsPos + 1
             val keySlice = if (pos == -1) part else part.take(pos)
-            val isBracketListValue = keySlice.endsWith("[]")
+            // `[]` belongs to the key only when immediately preceding `=`, not in values or bare
+            // keys.
+            val isEmptyBracketKey = pos > 1 && part[pos - 2] == '[' && part[pos - 1] == ']'
 
             val key: String
             var value: Any?
@@ -217,14 +223,16 @@ internal object Decoder {
                 // Decode the key slice as a key; values decode as values
                 key = options.decodeKey(keySlice, charset).orEmpty()
                 val rawValue = part.substring(pos + 1)
-                val parsedValue =
-                    parseListValue(
-                        rawValue,
-                        options,
-                        if (obj.containsKey(key) && obj[key] is List<*>) {
-                            (obj[key] as List<*>).size
-                        } else 0,
-                    )
+                val currentListLength =
+                    if (
+                        (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) &&
+                            obj[key] is List<*>
+                    ) {
+                        (obj[key] as List<*>).size
+                    } else {
+                        0
+                    }
+                val parsedValue = parseListValue(rawValue, options, currentListLength)
                 parsedCommaList = rawValue.isNotEmpty() && options.comma && rawValue.contains(',')
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
@@ -234,19 +242,21 @@ internal object Decoder {
             if (key.isEmpty()) continue
 
             if (
-                value != null &&
-                    !Utils.isEmpty(value) &&
+                !Utils.isFalsyPrimitiveForMerge(value) &&
                     options.interpretNumericEntities &&
                     charset == StandardCharsets.ISO_8859_1
             ) {
                 value =
-                    Utils.interpretNumericEntities(
-                        if (value is Iterable<*>) value.joinToString(",") { it.toString() }
-                        else value.toString()
-                    )
+                    Utils.apply<Any?>(value) { element ->
+                        if (Utils.isFalsyPrimitiveForMerge(element)) {
+                            element
+                        } else {
+                            Utils.interpretNumericEntities(element.toString())
+                        }
+                    }
             }
 
-            if (isBracketListValue) {
+            if (isEmptyBracketKey) {
                 value = if (value is Iterable<*>) listOf(value) else value
             }
 
@@ -265,7 +275,7 @@ internal object Decoder {
 
             val existing = obj.containsKey(key)
             when {
-                existing && (options.duplicates == Duplicates.COMBINE || isBracketListValue) -> {
+                existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
                     obj[key] =
                         Utils.combine(
                             obj[key],
@@ -333,11 +343,7 @@ internal object Decoder {
                 // Always build *string-keyed* maps here
                 val mutableObj = LinkedHashMap<String, Any?>(1)
 
-                val cleanRoot =
-                    if (root.startsWith("[")) {
-                        val last = root.lastIndexOf(']')
-                        if (last > 0) root.substring(1, last) else root.substring(1)
-                    } else root
+                val cleanRoot = stripWrappingBrackets(root)
 
                 val decodedRoot =
                     if (options.getDecodeDotInKeys && cleanRoot.contains("%2E", ignoreCase = true))
@@ -388,6 +394,13 @@ internal object Decoder {
 
         return leaf
     }
+
+    internal fun stripWrappingBrackets(key: String): String =
+        if (key.length >= 2 && key.startsWith('[') && key.endsWith(']')) {
+            key.substring(1, key.length - 1)
+        } else {
+            key
+        }
 
     /**
      * Parses a key and its associated value into an object, handling nested structures and lists.

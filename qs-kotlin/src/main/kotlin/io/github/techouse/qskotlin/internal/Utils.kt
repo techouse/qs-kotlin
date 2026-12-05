@@ -39,7 +39,7 @@ internal object Utils {
         var overflowMax: Int? = null,
     )
 
-    private fun isFalsyPrimitiveForMerge(value: Any?): Boolean =
+    internal fun isFalsyPrimitiveForMerge(value: Any?): Boolean =
         when (value) {
             null -> true
             is Undefined -> true
@@ -764,12 +764,19 @@ internal object Utils {
      * @return The decoded string, or null if the input is null.
      */
     fun decode(str: String?, charset: Charset? = StandardCharsets.UTF_8): String? {
-        val strWithoutPlus = str?.replace('+', ' ')
+        if (str == null) return null
+
+        // With no '%' there is no escape to expand in either charset, so only '+' -> ' ' remains.
+        if (str.indexOf('%') == -1) {
+            return if (str.indexOf('+') == -1) str else str.replace('+', ' ')
+        }
+
+        val strWithoutPlus = str.replace('+', ' ')
 
         if (charset == StandardCharsets.ISO_8859_1) {
             return try {
                 @Suppress("DEPRECATION")
-                strWithoutPlus?.replace(Regex("%[0-9a-f]{2}", RegexOption.IGNORE_CASE)) { match ->
+                strWithoutPlus.replace(Regex("%[0-9a-f]{2}", RegexOption.IGNORE_CASE)) { match ->
                     unescape(match.value)
                 }
             } catch (_: Exception) {
@@ -778,9 +785,7 @@ internal object Utils {
         }
 
         return try {
-            strWithoutPlus?.let {
-                URLDecoder.decode(it, charset?.name() ?: StandardCharsets.UTF_8.name())
-            }
+            URLDecoder.decode(strWithoutPlus, charset?.name() ?: StandardCharsets.UTF_8.name())
         } catch (_: Exception) {
             strWithoutPlus
         }
@@ -1032,6 +1037,8 @@ internal object Utils {
         return interpretEntitiesFrom(str, 0, StringBuilder(str.length))
     }
 
+    private const val MAX_UNICODE_CODE_POINT = 0x10FFFF
+
     private tailrec fun interpretEntitiesFrom(str: String, i: Int, sb: StringBuilder): String {
         val n = str.length
         if (i >= n) return sb.toString()
@@ -1039,10 +1046,10 @@ internal object Utils {
         if (str[i] == '&' && i + 2 < n && str[i + 1] == '#') {
             val start = i + 2
             val end = digitsEnd(str, start)
-            // Needs at least one digit and a terminating ';'.
+            // Needs at least one ASCII digit and a terminating ';'.
             if (end > start && end < n && str[end] == ';') {
                 val code = digitsValue(str, start, end)
-                if (code <= 0x10FFFF) {
+                if (code in 0..MAX_UNICODE_CODE_POINT) {
                     // BMP values (incl. lone surrogate halves) are one UTF-16 unit; larger ones a
                     // pair.
                     if (code <= 0xFFFF) sb.append(code.toChar())
@@ -1060,9 +1067,12 @@ internal object Utils {
     }
 
     private tailrec fun digitsEnd(str: String, j: Int): Int =
-        if (j < str.length && str[j].isDigit()) digitsEnd(str, j + 1) else j
+        if (j < str.length && str[j] in '0'..'9') digitsEnd(str, j + 1) else j
 
-    // Int arithmetic intentionally wraps on overflow, matching the previous loop.
-    private tailrec fun digitsValue(str: String, from: Int, end: Int, acc: Int = 0): Int =
-        if (from >= end) acc else digitsValue(str, from + 1, end, acc * 10 + (str[from] - '0'))
+    // Bounded ASCII decimal accumulation; short-circuits past 0x10FFFF before Int overflow.
+    private tailrec fun digitsValue(str: String, from: Int, end: Int, acc: Int = 0): Int {
+        if (from >= end) return acc
+        val next = acc * 10 + (str[from] - '0')
+        return if (next > MAX_UNICODE_CODE_POINT) -1 else digitsValue(str, from + 1, end, next)
+    }
 }

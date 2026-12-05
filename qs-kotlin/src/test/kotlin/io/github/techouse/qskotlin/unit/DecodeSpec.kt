@@ -1013,7 +1013,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "`interpretNumericEntities` with comma:true and iso-8859-1 charset does not crash"
+                    "`interpretNumericEntities` with comma:true and iso-8859-1 charset preserves comma lists"
                 ) {
                     decode(
                         "b&a[]=1,$urlEncodedNumSmiley",
@@ -1022,7 +1022,7 @@ class DecodeSpec :
                             charset = StandardCharsets.ISO_8859_1,
                             interpretNumericEntities = true,
                         ),
-                    ) shouldBe mapOf("b" to "", "a" to listOf("1,☺"))
+                    ) shouldBe mapOf("b" to "", "a" to listOf(listOf("1", "☺")))
                 }
 
                 it(
@@ -1936,6 +1936,214 @@ class DecodeSpec :
                             )
                         }
                         .message shouldBe "List limit exceeded. Only 5 elements allowed in a list."
+                }
+            }
+
+            describe("qs v6.17.1 decoder tokenization, limits, entities, and depth-0 parity") {
+                it("anchors empty-bracket key check at the key/value split point (U3 / D8)") {
+                    decode(
+                        "a[b]=1&a[b]=2[]=3",
+                        DecodeOptions(duplicates = Duplicates.FIRST),
+                    ) shouldBe mapOf("a" to mapOf("b" to "1"))
+                    decode(
+                        "a[b]=1&a[b]=2[]=3",
+                        DecodeOptions(duplicates = Duplicates.LAST),
+                    ) shouldBe mapOf("a" to mapOf("b" to "2[]=3"))
+                    decode("a[b]=1,2[]=3", DecodeOptions(comma = true)) shouldBe
+                        mapOf("a" to mapOf("b" to listOf("1", "2[]=3")))
+                    // Bare a[] without '=' is NOT treated as an empty-bracket assignment in v6.17.1
+                    decode("a[]=1&a[]", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
+                        mapOf("a" to listOf("1"))
+                    decode("a[]&a[]", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
+                        mapOf("a" to listOf(""))
+                    decode("a[]=1&a[]", DecodeOptions(duplicates = Duplicates.LAST)) shouldBe
+                        mapOf("a" to listOf(""))
+                    decode("a[]&a[]=1", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
+                        mapOf("a" to listOf("", "1"))
+                    // Mixed percent-encoded brackets work even when parseLists=false
+                    decode(
+                        "a%5B]=1&a[%5d=2",
+                        DecodeOptions(parseLists = false, duplicates = Duplicates.FIRST),
+                    ) shouldBe mapOf("a" to mapOf("0" to listOf("1", "2")))
+                    decode(
+                        "a%5b%5d=1&a%5B%5D=2",
+                        DecodeOptions(duplicates = Duplicates.FIRST),
+                    ) shouldBe mapOf("a" to listOf("1", "2"))
+                }
+
+                it("only rewrites top-level dots with allowDots and clamps stray ']' (U6)") {
+                    decode(
+                        "outer[a.b]=1&a].b=c&a]].b[c.d]=e",
+                        DecodeOptions(allowDots = true),
+                    ) shouldBe
+                        mapOf(
+                            "outer" to mapOf("a.b" to "1"),
+                            "a]" to mapOf("b" to "c"),
+                            "a]]" to mapOf("b" to mapOf("c.d" to "e")),
+                        )
+                }
+
+                it("pins ']=' split behavior for parser-differential security guidance (U12)") {
+                    decode("a=b[c]=d") shouldBe mapOf("a=b" to mapOf("c" to "d"))
+                    decode("q=%5B1%5D=2") shouldBe mapOf("q=" to listOf("2"))
+                    decode("role=guest%5Bx%5Dy%5D=z") shouldBe
+                        mapOf("role=guest" to mapOf("x" to "z"))
+                    decode("role=guest%5D=admin") shouldBe mapOf("role=guest]" to "admin")
+                }
+
+                it(
+                    "allows scalars and empty lists at listLimit <= 0 while rejecting non-empty lists (U16)"
+                ) {
+                    for (limit in listOf(0, -1)) {
+                        val strict = DecodeOptions(listLimit = limit, throwOnLimitExceeded = true)
+                        decode("a=b", strict) shouldBe mapOf("a" to "b")
+                        decode(
+                            "a[]=",
+                            strict.copy(allowEmptyLists = true),
+                        ) shouldBe mapOf("a" to emptyList<Any?>())
+                        decode(
+                            "a[]",
+                            strict.copy(allowEmptyLists = true, strictNullHandling = true),
+                        ) shouldBe mapOf("a" to emptyList<Any?>())
+                        shouldThrow<IndexOutOfBoundsException> { decode("a[]=b", strict) }
+                        shouldThrow<IndexOutOfBoundsException> {
+                            decode("a[]=", strict.copy(allowEmptyLists = false))
+                        }
+                        shouldThrow<IndexOutOfBoundsException> { decode("a[0]=b", strict) }
+                        shouldThrow<IndexOutOfBoundsException> {
+                            decode("a=b,c", strict.copy(comma = true))
+                        }
+                    }
+                }
+
+                it(
+                    "gates existing list length on COMBINE/[] while still enforcing incoming comma limits (U16)"
+                ) {
+                    decode(
+                        "a=x,y&a=z",
+                        DecodeOptions(
+                            comma = true,
+                            listLimit = 2,
+                            duplicates = Duplicates.FIRST,
+                            throwOnLimitExceeded = true,
+                        ),
+                    ) shouldBe mapOf("a" to listOf("x", "y"))
+
+                    decode(
+                        "a=x,y&a=z",
+                        DecodeOptions(
+                            comma = true,
+                            listLimit = 2,
+                            duplicates = Duplicates.LAST,
+                            throwOnLimitExceeded = true,
+                        ),
+                    ) shouldBe mapOf("a" to "z")
+
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "a=1&a=2,3,4",
+                            DecodeOptions(
+                                comma = true,
+                                listLimit = 2,
+                                duplicates = Duplicates.FIRST,
+                                throwOnLimitExceeded = true,
+                            ),
+                        )
+                    }
+                }
+
+                it(
+                    "preserves comma lists, falsy custom values, and overflow maps under interpretNumericEntities (U17)"
+                ) {
+                    val isoEntities =
+                        DecodeOptions(
+                            comma = true,
+                            charset = StandardCharsets.ISO_8859_1,
+                            interpretNumericEntities = true,
+                        )
+                    decode("a=%26%239786%3B,%26%239786%3B", isoEntities) shouldBe
+                        mapOf("a" to listOf("☺", "☺"))
+                    decode("a=,%26%239786%3B", isoEntities) shouldBe mapOf("a" to listOf("", "☺"))
+                    decode("a=%26%2344%3B,b", isoEntities) shouldBe mapOf("a" to listOf(",", "b"))
+                    decode(
+                        "utf8=%26%2310003%3B&a=%26%239786%3B,b",
+                        DecodeOptions(
+                            comma = true,
+                            charset = StandardCharsets.UTF_8,
+                            charsetSentinel = true,
+                            interpretNumericEntities = true,
+                        ),
+                    ) shouldBe mapOf("a" to listOf("☺", "b"))
+                    decode(
+                        "a=b,c%20d,e%2Bf",
+                        isoEntities.copy(listLimit = 2),
+                    ) shouldBe mapOf("a" to mapOf("0" to "b", "1" to "c d", "2" to "e+f"))
+
+                    val typedDecoder =
+                        DecodeOptions(
+                            comma = true,
+                            charset = StandardCharsets.ISO_8859_1,
+                            interpretNumericEntities = true,
+                            decoder =
+                                Decoder { value, _, kind ->
+                                    if (kind == DecodeKind.KEY) value
+                                    else
+                                        when (value) {
+                                            "null" -> null
+                                            "zero" -> 0
+                                            "false" -> false
+                                            "empty" -> ""
+                                            else -> Utils.decode(value, StandardCharsets.ISO_8859_1)
+                                        }
+                                },
+                        )
+                    decode("a=null,zero,false,empty,%26%2365%3B", typedDecoder) shouldBe
+                        mapOf("a" to listOf(null, 0, false, "", "A"))
+                    decode("a=zero&b=false", typedDecoder) shouldBe mapOf("a" to 0, "b" to false)
+                }
+
+                it("decodes mixed-case %2E/%2e dots in parent and child keys (U18)") {
+                    val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
+                    decode("a%252eb.c%252Ed=1", opt) shouldBe mapOf("a.b" to mapOf("c.d" to "1"))
+                    decode("a%252Eb.c%252ed=1", opt) shouldBe mapOf("a.b" to mapOf("c.d" to "1"))
+                }
+
+                it(
+                    "strips wrapping brackets at depth=0 only when both '[' and ']' wrap the key (U20)"
+                ) {
+                    decode("[a]=b", DecodeOptions(depth = 0)) shouldBe mapOf("a" to "b")
+                    decode("[[toString]]=foo", DecodeOptions(depth = 0)) shouldBe
+                        mapOf("[toString]" to "foo")
+                    decode("x[toString]=foo", DecodeOptions(depth = 0)) shouldBe
+                        mapOf("x[toString]" to "foo")
+                    decode("[abc=v", DecodeOptions(depth = 0)) shouldBe mapOf("[abc" to "v")
+                    decode("[a]b=foo", DecodeOptions(depth = 0)) shouldBe mapOf("[a]b" to "foo")
+                    decode("[a]b=1&[a]b=2", DecodeOptions(depth = 0)) shouldBe
+                        mapOf("[a]b" to listOf("1", "2"))
+                }
+
+                it("retains outer '0' wrapper for [] overflow when parseLists=false (U23)") {
+                    decode(
+                        "a[]=b",
+                        DecodeOptions(parseLists = false),
+                    ) shouldBe mapOf("a" to mapOf("0" to "b"))
+                    decode(
+                        "a[]=1&a[]=2&a[]=3",
+                        DecodeOptions(parseLists = false, listLimit = 2),
+                    ) shouldBe mapOf("a" to mapOf("0" to mapOf("0" to "1", "1" to "2", "2" to "3")))
+                }
+
+                it("decodes astral numeric entities while keeping >0x10FFFF literal (U24 / D4)") {
+                    val opt =
+                        DecodeOptions(
+                            charset = StandardCharsets.ISO_8859_1,
+                            interpretNumericEntities = true,
+                        )
+                    decode("a=%26%23128512%3B", opt) shouldBe mapOf("a" to "😀")
+                    decode("a=%26%231114111%3B", opt) shouldBe
+                        mapOf("a" to String(Character.toChars(0x10FFFF)))
+                    decode("a=%26%231114112%3B", opt) shouldBe mapOf("a" to "&#1114112;")
+                    decode("a=%26%234294967361%3B", opt) shouldBe mapOf("a" to "&#4294967361;")
                 }
             }
         }
