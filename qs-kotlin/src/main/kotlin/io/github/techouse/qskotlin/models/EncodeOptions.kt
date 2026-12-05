@@ -12,8 +12,11 @@ import java.time.LocalDateTime
  * ValueEncoder function typealias that takes a value, charset, and format, and returns a String
  * representation of the value.
  *
- * The encoder can be used to customize how values are encoded in the query string. If no encoder is
- * provided, Utils.encode will be used by default.
+ * The encoder can be used to customize how values are encoded in the query string, including
+ * per-element encoding under [ListFormat.COMMA] with `encodeValuesOnly = true` (where `null`
+ * elements are skipped). The [format] argument reflects [EncodeOptions.format] ([Format.RFC3986],
+ * [Format.RFC1738], or [Format.WHATWG]). If no encoder is provided, `Utils.encode` will be used by
+ * default.
  */
 typealias ValueEncoder = (value: Any?, charset: Charset?, format: Format?) -> String
 
@@ -74,7 +77,11 @@ data class EncodeOptions(
     /** Set to `true` to add a question mark `?` prefix to the encoded output. */
     val addQueryPrefix: Boolean = false,
 
-    /** Set to `true` to allow empty Lists in the encoded output. */
+    /**
+     * Set to `true` to allow empty Lists in the encoded output. The key prefix is encoded (unless
+     * `encode = false` or `encodeValuesOnly = true`) and formatted with [format], while the
+     * trailing `[]` remains literal.
+     */
     val allowEmptyLists: Boolean = false,
 
     /** The character encoding to use. */
@@ -104,9 +111,10 @@ data class EncodeOptions(
     val encodeValuesOnly: Boolean = false,
 
     /**
-     * The encoding format to use. The default format is Format.RFC3986 which encodes `' '` to `%20`
-     * which is backward compatible. You can also set format to Format.RFC1738 which encodes `' '`
-     * to `+`.
+     * The encoding format to use. The default format is [Format.RFC3986] which encodes `' '` to
+     * `%20`. You can also set [Format.RFC1738] (spaces as `+`, parentheses unencoded) or
+     * [Format.WHATWG] (matches `URLSearchParams` in UTF-8: spaces as `+`, `A-Za-z0-9-._*`
+     * unencoded, `~` and parentheses percent-encoded).
      */
     val format: Format = Format.RFC3986,
 
@@ -298,7 +306,10 @@ data class EncodeOptions(
         /** When `true`, only values are encoded; keys are left as-is. */
         fun encodeValuesOnly(enabled: Boolean) = apply { this.encodeValuesOnly = enabled }
 
-        /** RFC variant for space encoding: [Format.RFC3986] (`%20`) or [Format.RFC1738] (`+`). */
+        /**
+         * Encoding format: [Format.RFC3986] (`%20`), [Format.RFC1738] (`+`), or [Format.WHATWG]
+         * (`URLSearchParams`-compatible in UTF-8).
+         */
         fun format(format: Format) = apply { this.format = format }
 
         /**

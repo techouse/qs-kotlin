@@ -200,12 +200,18 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
 - Bracket lists: enabled by default; set `parseLists = false` to treat list
   syntax as map keys.
 - Empty list tokens such as `foo[]`: `allowEmptyLists = true`.
-- List limits: default `listLimit` is `20`; indices greater than or equal to the
-  limit become map keys. Duplicate keys, mixed notation, and flat comma values
-  contribute cumulatively. Exact-limit results remain lists; soft overflow
-  preserves every value in a numeric-keyed map, while
-  `throwOnLimitExceeded = true` throws. A negative limit always overflows or
-  throws.
+- List limits: default `listLimit` is `20` (enforced per list, so total elements
+  remain bounded by `parameterLimit * listLimit`); canonical numeric indices
+  (`0..9_007_199_254_740_991`) greater than or equal to the limit become map
+  keys. Duplicate keys, mixed notation, and flat comma values contribute
+  cumulatively (`a[]=b,c&a[]=d` produces `[["b", "c"], "d"]`, whereas
+  `a=b,c&a=d` produces `["b", "c", "d"]`). Exact-limit results remain lists;
+  soft overflow preserves every value in a numeric-keyed map, while
+  `throwOnLimitExceeded = true` throws. Scalars and explicitly allowed empty
+  lists (`a[]=` with `allowEmptyLists = true`) still succeed at `listLimit <= 0`.
+- Depth `0`: setting `depth = 0` keeps keys flat (including percent-encoded
+  brackets), except a single pair of wrapping brackets around the whole key is
+  stripped (`[a]=b` → `{"a": "b"}`, while `[abc=v` and `[a]b=foo` stay literal).
 - Comma-separated values such as `a=b,c`: `comma = true`.
 - Object/scalar conflicts such as `a[b]=c&a=d`: `strictMerge = true` wraps the
   conflict in a list; set `strictMerge = false` for legacy key-as-true behavior.
@@ -269,7 +275,8 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   `encode = false`.
 - Emit `null` without `=`: `strictNullHandling = true`.
 - Omit `null` keys: `skipNulls = true`.
-- Emit empty lists as `foo[]`: `allowEmptyLists = true`.
+- Emit empty lists as `foo[]`: `allowEmptyLists = true` (encodes and formats the
+  key prefix while leaving the trailing `[]` literal).
 - Bound encoding traversal: `EncodeOptions(depth = n)` in Kotlin or
   `EncodeOptions.builder().depth(n)` in Java. The default is `Int.MAX_VALUE`.
   Each top-level value starts at zero; each child visit adds one, including
@@ -277,8 +284,10 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   runs; null children omitted by `skipNulls` are not visited.
 - Omit selected values: use `skipNulls = true` for `null` values, return `null`
   from a `FunctionFilter`, or remove those entries before calling `encode`.
-- Legacy form spaces as `+`: `format = Format.RFC1738`; the default is
-  `Format.RFC3986`, which emits spaces as `%20`.
+- Encoding format: `Format.RFC3986` (default, spaces as `%20`),
+  `Format.RFC1738` (spaces as `+`, parentheses unencoded), or `Format.WHATWG`
+  (matches `URLSearchParams` in UTF-8: spaces as `+`, `A-Za-z0-9-._*`
+  unencoded, `~` and parentheses percent-encoded).
 - Legacy charset output: `charset = StandardCharsets.ISO_8859_1`; use
   `charsetSentinel = true` to prepend the `utf8=...` sentinel.
 - Custom behavior: use `encoder`, `dateSerializer`, `sort`, or `filter` when
@@ -433,6 +442,11 @@ Warn or adjust before giving code for these cases:
   inner groups rather than adding another nesting layer.
 - `strictDepth = true` throws on well-formed depth overflow; with the default
   `false`, the remainder beyond `depth` is kept as a trailing key segment.
+- Key/value splitting prefers `]=` over an earlier bare `=` (e.g. `a=b[c]=d` →
+  `{"a=b": {"c": "d"}}`); align proxies/WAFs or reject unexpected brackets when
+  security-sensitive query parameters are inspected upstream.
+- Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers
+  without mutating the caller's input (and guards cyclic merges).
 - Built-in charset handling supports only `StandardCharsets.UTF_8` and
   `StandardCharsets.ISO_8859_1`; other encodings require a custom `encoder` or
   `decoder`.

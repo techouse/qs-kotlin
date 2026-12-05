@@ -6,7 +6,7 @@
 
 A query string encoding and decoding library for Android and Kotlin/JVM.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript.
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.1).
 
 [![Kotlin 2.4.20](https://img.shields.io/badge/Kotlin-2.4.20-7F52FF?logo=kotlin&logoColor=white)](https://github.com/JetBrains/kotlin/releases/tag/v2.4.20)
 [![JVM 17](https://img.shields.io/badge/JVM-17-007396?logo=openjdk&logoColor=white)](https://openjdk.org/projects/jdk/17/)
@@ -570,6 +570,8 @@ QS.decode(
 // => {a={b={[c][d][e][f][g][h][i]=j}}}
 ```
 
+Setting `depth = 0` keeps keys flat (including percent-encoded brackets such as `a%5Bb%5D=c` → `{"a[b]": "c"}`), with one upstream `qs` exception: a single pair of wrapping brackets around the entire key is stripped (`[a]=b` → `{"a": "b"}`, `[[toString]]=foo` → `{"[toString]": "foo"}`), whereas unbalanced or partial brackets stay literal (`[abc=v` → `{"[abc": "v"}`, `[a]b=foo` → `{"[a]b": "foo"}`).
+
 ### Parameter limit
 
 Kotlin:
@@ -934,12 +936,20 @@ QS.decode("a[100]=b");
 // => {a={100=b}}
 ```
 
-The same limit is enforced cumulatively when duplicate keys, mixed list notation,
-or comma-separated values grow a list. A result exactly at the limit remains a
-list. Above the limit, decoding preserves every value in a numeric-keyed map, or
-throws `IndexOutOfBoundsException` when `throwOnLimitExceeded = true`. List parsing
-is disabled only when `parseLists = false`; the number of top-level parameters does
-not change it.
+The same limit is enforced per list (not globally across all parameters, so total elements remain
+bounded by `parameterLimit * listLimit`) and cumulatively when duplicate keys, mixed list notation,
+or comma-separated values grow a list. A result exactly at the limit remains a list. Above the
+limit, decoding preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsException`
+when `throwOnLimitExceeded = true`. Scalars and explicitly allowed empty lists (`a[]=` with
+`allowEmptyLists = true`) remain valid even when `listLimit <= 0`. List parsing is disabled only
+when `parseLists = false`; the number of top-level parameters does not change it.
+
+> **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
+> delimiter over an earlier bare `=` so bracketed keys containing `=` remain addressable (for example,
+> `a=b[c]=d` decodes to `{"a=b": {"c": "d"}}`, `role=guest%5D=admin` to `{"role=guest]": "admin"}`).
+> When deploying `qs-kotlin` behind a proxy, WAF, or router that uses standard `URLSearchParams`
+> splitting on the first `=`, validate authorization-sensitive parameters with the same parser or
+> reject unexpected bracket syntax to avoid parser differentials.
 
 Disable list parsing:
 
@@ -1000,9 +1010,11 @@ When `comma = true`, `listLimit` controls the list-versus-map representation,
 not the total number of values retained. Flat comma results over the limit become
 numeric-keyed maps without dropping values; later comma groups append one level
 into those maps. A group assigned through `[]=` remains a nested list and counts
-as one outer element. With `throwOnLimitExceeded = true`, both the inner comma
-group and the outer list must fit the limit; oversized groups throw before value
-decoding. Without throwing, inner groups may exceed `listLimit`.
+as one outer element (`a[]=b,c&a[]=d` decodes to `{"a": [["b", "c"], "d"]}`,
+whereas `a=b,c&a=d` decodes to `{"a": ["b", "c", "d"]}`). With
+`throwOnLimitExceeded = true`, both the inner comma group and the outer list
+must fit the limit; oversized groups throw before value decoding. Without
+throwing, inner groups may exceed `listLimit`.
 
 ### Primitive/scalar values
 
@@ -1576,7 +1588,12 @@ QS.encode(
 // => "a[0]=b&a[2]=d"
 ```
 
-### RFC 3986 vs RFC 1738 space encoding
+### RFC 3986 vs RFC 1738 vs WHATWG encoding
+
+`Format.RFC3986` (default) encodes spaces as `%20` and leaves `~` unencoded. `Format.RFC1738`
+encodes spaces as `+` and leaves `(` / `)` unencoded. `Format.WHATWG` matches browser
+`URLSearchParams` in UTF-8 (spaces as `+`, `A-Za-z0-9-._*` unencoded, `~` as `%7E`, `(` / `)` as
+`%28` / `%29`).
 
 Kotlin:
 ```kotlin
@@ -1594,6 +1611,12 @@ QS.encode(
   EncodeOptions(format = Format.RFC1738)
 )
 // => "a=b+c"
+
+QS.encode(
+  mapOf("a" to "b c*~()"),
+  EncodeOptions(format = Format.WHATWG)
+)
+// => "a=b+c*%7E%28%29"
 ```
 Java:
 ```java
@@ -1615,16 +1638,28 @@ QS.encode(
     .build()
 );
 // => "a=b+c"
+
+QS.encode(
+  Map.of("a","b c*~()"),
+  EncodeOptions.builder()
+    .format(Format.WHATWG)
+    .build()
+);
+// => "a=b+c*%7E%28%29"
 ```
 
 ---
 
 ## Design notes
 
-- **Performance:** The implementation mirrors qs semantics but is optimized for Kotlin/JVM. Deep parsing, list compaction, and cycle-safe compaction are implemented iteratively where it matters.
+- **Performance:** The implementation mirrors `qs` v6.17.1 semantics but is optimized for Kotlin/JVM. Deep parsing, merging, copying, and cycle-safe compaction are implemented iteratively.
 - **Perf snapshot:** For local optimization checks, run `./gradlew :comparison:run --args perf` to print encode/decode timing and allocation snapshots.
-- **Safety:** Defaults (depth, parameterLimit) help mitigate abuse in user-supplied inputs; you can loosen them when you fully trust the source.
-- **Interop:** Exposes knobs similar to qs (filters, sorters, custom encoders/decoders) to make migrations straightforward.
+- **Safety:** Defaults (`depth`, `parameterLimit`, `listLimit`) help mitigate abuse in user-supplied inputs; you can loosen them when you fully trust the source. Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers without mutating the input, and uses an active-pair cycle guard on structured-input merges (an intentional post-`v6.17.1` safety exception derived from upstream commit `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping until OOM.
+- **Intentional JVM divergences from JS `qs` v6.17.1:**
+  - Canonical numeric bracket/overflow/conflict indices are capped at `2^53 - 1` (`9_007_199_254_740_991`); larger numeric-looking keys remain ordinary string keys rather than suffering JS IEEE-754 precision-loss overwrites.
+  - Out-of-range HTML numeric entities (`> 0x10FFFF`) and non-ASCII digits remain literal using bounded ASCII decimal parsing.
+  - Scalar-first sparse list merges (`a=s&a[1]=x`) omit `Undefined` holes prior to list-limit checks; arbitrary custom `AbstractMap` subclasses without comparator/identity introspection normalize to `LinkedHashMap` during copy/merge (while `IdentityHashMap`, `SortedMap`/`TreeMap`, and colliding-key maps are preserved).
+- **Interop:** Exposes knobs similar to `qs` (filters, sorters, custom encoders/decoders) to make migrations straightforward.
 
 ---
 

@@ -67,12 +67,16 @@ data class DecodeOptions(
     val allowSparseLists: Boolean = false,
 
     /**
-     * QS limits parsed List values to a maximum count of `20`. Any explicit index greater than or
-     * equal to the limit is converted to a Map with the index as the key. The limit also applies
-     * cumulatively to duplicate keys, mixed list notation, and flat comma-separated values. Exact
-     * limit results remain Lists; larger results become numeric-keyed Maps or throw when
-     * [throwOnLimitExceeded] is true. A comma group assigned through `[]=` counts as one outer List
-     * element, but strict limits also check the inner group before value decoding. Without
+     * QS limits parsed List values to a maximum count of `20`. Any explicit canonical numeric index
+     * (`0..9_007_199_254_740_991`) greater than or equal to the limit is converted to a Map with
+     * the index as the key. The limit applies per list (not globally across all parameters, so
+     * total elements remain bounded by `parameterLimit * listLimit`) and cumulatively to duplicate
+     * keys, mixed list notation, and flat comma-separated values. Exact limit results remain Lists;
+     * larger results become numeric-keyed Maps or throw when [throwOnLimitExceeded] is true.
+     * Scalars and explicitly allowed empty lists (`a[]=` with [allowEmptyLists] = true) are
+     * permitted even when `listLimit <= 0`. A comma group assigned through `[]=` counts as one
+     * outer List element (`a[]=b,c&a[]=d` → `[["b", "c"], "d"]`, unlike `a=b,c&a=d` → `["b", "c",
+     * "d"]`), while strict limits still check the inner group before value decoding. Without
      * throwing, oversized inner groups remain nested Lists. This prevents inputs such as
      * `a[999999999]` from creating huge sparse Lists.
      */
@@ -111,8 +115,11 @@ data class DecodeOptions(
 
     /**
      * By default, when nesting Maps QS will only decode up to 5 children deep. This depth can be
-     * overridden by setting the depth. The depth limit helps mitigate abuse when qs is used to
-     * parse user input, and it is recommended to keep it a reasonably small number.
+     * overridden by setting the depth. Setting `depth = 0` keeps keys flat (including
+     * percent-encoded brackets), except that a single pair of wrapping brackets around the entire
+     * key is stripped (`[a]=b` → `{"a": "b"}`, while `[abc=v` and `[a]b=foo` stay literal). The
+     * depth limit helps mitigate abuse when qs is used to parse user input, and it is recommended
+     * to keep it a reasonably small number.
      */
     val depth: Int = 5,
 
@@ -128,7 +135,11 @@ data class DecodeOptions(
     /** Set to `true` to ignore the leading question mark query prefix in the encoded input. */
     val ignoreQueryPrefix: Boolean = false,
 
-    /** Set to `true` to interpret HTML numeric entities (`&#...;`) in the encoded input. */
+    /**
+     * Set to `true` to interpret HTML numeric entities (`&#...;`) in ISO-8859-1 mode. Supports both
+     * BMP and astral Unicode code points (`0..0x10FFFF`), preserves comma-split list elements, and
+     * leaves out-of-range (`> 0x10FFFF`) or non-ASCII-digit entities literal.
+     */
     val interpretNumericEntities: Boolean = false,
 
     /** To disable List parsing entirely, set parseLists to `false`. */
