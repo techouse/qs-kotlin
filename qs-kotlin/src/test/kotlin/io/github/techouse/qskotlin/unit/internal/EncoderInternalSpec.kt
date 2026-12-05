@@ -398,20 +398,22 @@ class EncoderInternalSpec :
                 result shouldBe emptyList<Any?>()
             }
 
-            it("preserves allowDots + encodeDotInKeys in linear chains") {
+            it(
+                "preserves allowDots + encodeDotInKeys in linear chains without re-encoding separator dots"
+            ) {
                 val data = mapOf("k.v" to mapOf("n.m" to "x"))
 
                 val result =
                     Encoder.encode(
                         data = data,
                         undefined = false,
-                        prefix = "p.q",
+                        prefix = "p%2Eq",
                         allowDots = true,
                         encodeDotInKeys = true,
                         formatter = { value -> value },
                     )
 
-                result shouldBe listOf("p%2Eq%2Ek%2Ev.n%2Em=x")
+                result shouldBe listOf("p%2Eq.k%2Ev.n%2Em=x")
             }
 
             it("propagates undefined flag by returning empty mutable list") {

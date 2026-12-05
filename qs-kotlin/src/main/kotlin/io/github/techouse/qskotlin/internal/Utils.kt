@@ -634,11 +634,12 @@ internal object Utils {
 
         if (charset == StandardCharsets.ISO_8859_1) {
             @Suppress("DEPRECATION")
-            return escape(str, format).replace(Regex("%u[0-9a-f]{4}", RegexOption.IGNORE_CASE)) {
-                match ->
-                val code = match.value.substring(2).toInt(16)
-                "%26%23$code%3B"
-            }
+            return escape(str, format)
+                .replace(Regex("%u[0-9a-f]{4}", RegexOption.IGNORE_CASE)) { match ->
+                    val code = match.value.substring(2).toInt(16)
+                    "%26%23$code%3B"
+                }
+                .replace("+", "%2B")
         }
 
         val buffer = StringBuilder()
@@ -664,13 +665,28 @@ internal object Utils {
                     0x2D, // -
                     0x2E, // .
                     0x5F, // _
-                    0x7E, // ~
                     in 0x30..0x39, // 0-9
                     in 0x41..0x5A, // A-Z
                     in 0x61..0x7A -> { // a-z
                         buffer.append(segment[i])
                         i++
                         continue
+                    }
+
+                    0x7E -> { // ~
+                        if (format != Format.WHATWG) {
+                            buffer.append(segment[i])
+                            i++
+                            continue
+                        }
+                    }
+
+                    0x2A -> { // *
+                        if (format == Format.WHATWG) {
+                            buffer.append(segment[i])
+                            i++
+                            continue
+                        }
                     }
 
                     0x28,
@@ -711,18 +727,15 @@ internal object Utils {
                                 continue
                             }
                         }
-                        // Lone high surrogate: encode code unit as 3-byte sequence.
-                        buffer.append(HexTable[0xE0 or (c shr 12)])
-                        buffer.append(HexTable[0x80 or ((c shr 6) and 0x3F)])
-                        buffer.append(HexTable[0x80 or (c and 0x3F)])
+                        // Lone high surrogate: emit U+FFFD replacement bytes without consuming
+                        // the next code unit (matching URLSearchParams and TextEncoder).
+                        buffer.append("%EF%BF%BD")
                         i++
                         continue
                     }
 
                     c in 0xDC00..0xDFFF -> { // lone low surrogate
-                        buffer.append(HexTable[0xE0 or (c shr 12)])
-                        buffer.append(HexTable[0x80 or ((c shr 6) and 0x3F)])
-                        buffer.append(HexTable[0x80 or (c and 0x3F)])
+                        buffer.append("%EF%BF%BD")
                         i++
                         continue
                     }

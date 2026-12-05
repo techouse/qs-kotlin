@@ -68,7 +68,7 @@ class UtilsSpec :
             }
 
             test("encodes latin1") {
-                Utils.encode("foo+bar", StandardCharsets.ISO_8859_1) shouldBe "foo+bar"
+                Utils.encode("foo+bar", StandardCharsets.ISO_8859_1) shouldBe "foo%2Bbar"
                 // exceptions
                 Utils.encode("foo-bar", StandardCharsets.ISO_8859_1) shouldBe "foo-bar"
                 Utils.encode("foo_bar", StandardCharsets.ISO_8859_1) shouldBe "foo_bar"
@@ -80,6 +80,8 @@ class UtilsSpec :
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1) shouldBe "foo%28bar%29"
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1, Format.RFC1738) shouldBe
                     "foo(bar)"
+                Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1, Format.WHATWG) shouldBe
+                    "foo%28bar%29"
             }
 
             test("encodes empty string") { Utils.encode("") shouldBe "" }
@@ -155,9 +157,15 @@ class UtilsSpec :
                 Utils.encode("😀") shouldBe "%F0%9F%98%80"
             }
 
-            test("encodes lone surrogates as three-byte sequences") {
-                Utils.encode("\uD83D") shouldBe "%ED%A0%BD"
-                Utils.encode("\uDC00") shouldBe "%ED%B0%80"
+            test("encodes lone surrogates as U+FFFD replacement bytes in UTF-8") {
+                Utils.encode("\uD83D") shouldBe "%EF%BF%BD"
+                Utils.encode("\uDC00") shouldBe "%EF%BF%BD"
+                Utils.encode("\uD83DX") shouldBe "%EF%BF%BDX"
+                Utils.encode("\uDC00X") shouldBe "%EF%BF%BDX"
+                Utils.encode("\uD83D\uD83D\uDE00") shouldBe "%EF%BF%BD%F0%9F%98%80"
+                // Latin-1 numeric-entity surrogate path remains unchanged
+                Utils.encode("\uD83D", StandardCharsets.ISO_8859_1) shouldBe "%26%2355357%3B"
+                Utils.encode("\uDC00", StandardCharsets.ISO_8859_1) shouldBe "%26%2356320%3B"
             }
 
             test("does not split surrogate pairs across segment boundaries") {
@@ -186,8 +194,37 @@ class UtilsSpec :
                 val input = "a".repeat(1023) + "\uD83DX"
                 val encoded = Utils.encode(input)
 
-                encoded.substring(1023) shouldBe "%ED%A0%BDX"
-                encoded shouldBe "a".repeat(1023) + "%ED%A0%BDX"
+                encoded.substring(1023) shouldBe "%EF%BF%BDX"
+                encoded shouldBe "a".repeat(1023) + "%EF%BF%BDX"
+            }
+
+            test("encodes WHATWG format in UTF-8 and ISO-8859-1") {
+                val sample = "*~()@/_ +é😀"
+                Format.WHATWG.format(
+                    Utils.encode(sample, StandardCharsets.UTF_8, Format.WHATWG)
+                ) shouldBe "*%7E%28%29%40%2F_+%2B%C3%A9%F0%9F%98%80"
+                Format.WHATWG.format(
+                    Utils.encode(sample, StandardCharsets.ISO_8859_1, Format.WHATWG)
+                ) shouldBe "*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B"
+
+                // Verify every ASCII byte 0x00..0x7F matches WHATWG
+                // application/x-www-form-urlencoded
+                val unencoded =
+                    (('A'..'Z') + ('a'..'z') + ('0'..'9') + listOf('-', '.', '_', '*')).toSet()
+                for (code in 0x00..0x7F) {
+                    val ch = code.toChar()
+                    val actual =
+                        Format.WHATWG.format(
+                            Utils.encode(ch.toString(), StandardCharsets.UTF_8, Format.WHATWG)
+                        )
+                    val expected =
+                        when {
+                            ch == ' ' -> "+"
+                            ch in unencoded -> ch.toString()
+                            else -> "%%%02X".format(code)
+                        }
+                    actual shouldBe expected
+                }
             }
 
             test("encodes ByteArray and ByteBuffer") {

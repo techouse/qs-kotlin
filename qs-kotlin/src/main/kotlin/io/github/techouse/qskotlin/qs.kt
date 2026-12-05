@@ -188,6 +188,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     }
 
     var objKeys: List<*>? = null
+    var effectiveFilter = options.filter
 
     when (val filter = options.filter) {
         is FunctionFilter -> {
@@ -203,7 +204,9 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
         }
 
         is IterableFilter -> {
-            objKeys = filter.iterable.toList()
+            val copied = filter.iterable.toList()
+            objKeys = if (options.sort != null) copied.sortedWith(options.sort) else copied
+            effectiveFilter = IterableFilter(objKeys)
         }
 
         else -> {
@@ -213,10 +216,9 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
 
     if (objKeys == null) {
         objKeys = obj.keys.toList()
-    }
-
-    if (options.sort != null) {
-        objKeys = objKeys.sortedWith(options.sort)
+        if (options.sort != null) {
+            objKeys = objKeys.sortedWith(options.sort)
+        }
     }
 
     for (i: Int in objKeys.indices) {
@@ -248,7 +250,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
                         { value, charset, format -> options.getEncoder(value, charset, format) }
                     else null,
                 serializeDate = { date -> options.getDateSerializer(date) },
-                filter = options.filter,
+                filter = effectiveFilter,
                 sort = options.sort,
                 allowDots = options.getAllowDots,
                 format = options.format,

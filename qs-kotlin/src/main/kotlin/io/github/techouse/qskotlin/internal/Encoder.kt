@@ -311,9 +311,15 @@ internal object Encoder {
                                 val joinSource =
                                     if (context.encodeValuesOnly && context.encoder != null) {
                                         filtered.map { el ->
-                                            el?.let {
-                                                context.encoder.invoke(it.toString(), null, null)
-                                            } ?: ""
+                                            if (el == null || el is Undefined) {
+                                                ""
+                                            } else {
+                                                context.encoder.invoke(
+                                                    el,
+                                                    context.charset,
+                                                    context.format,
+                                                )
+                                            }
                                         }
                                     } else {
                                         filtered.map { el ->
@@ -322,6 +328,7 @@ internal object Encoder {
                                                 is ByteBuffer ->
                                                     Utils.bytesToString(el, context.charset) ?: ""
 
+                                                is Undefined -> ""
                                                 else -> el?.toString() ?: ""
                                             }
                                         }
@@ -361,8 +368,7 @@ internal object Encoder {
                             }
                         }
 
-                    val pathForChildren: KeyPathNode =
-                        if (context.encodeDotInKeys) frame.path.asDotEncoded() else frame.path
+                    val pathForChildren: KeyPathNode = frame.path
 
                     val adjustedPath: KeyPathNode =
                         if (
@@ -395,7 +401,18 @@ internal object Encoder {
                         }
 
                     if (context.allowEmptyLists && obj is Iterable<*> && iterableEmpty) {
-                        finishFrame(adjustedPath.append("[]").materialize())
+                        val adjustedPrefix = adjustedPath.materialize()
+                        val keyPrefix =
+                            if (context.encoder != null && !context.encodeValuesOnly) {
+                                context.encoder.invoke(
+                                    adjustedPrefix,
+                                    context.charset,
+                                    context.format,
+                                )
+                            } else {
+                                adjustedPrefix
+                            }
+                        finishFrame("${context.formatter(keyPrefix)}[]")
                         continue
                     }
 
@@ -565,7 +582,7 @@ internal object Encoder {
             val key = entry.key.toString()
             val encodedKey =
                 if (context.allowDots && context.encodeDotInKeys) key.replace(".", "%2E") else key
-            val pathForChildren = if (context.encodeDotInKeys) path.asDotEncoded() else path
+            val pathForChildren = path
 
             path =
                 if (context.allowDots) {
