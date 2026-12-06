@@ -937,10 +937,11 @@ QS.decode("a[100]=b");
 ```
 
 The same limit is enforced per list (not globally across all parameters; with
-`throwOnLimitExceeded = true`, total list elements across distinct keys remain bounded by
-`parameterLimit * listLimit`, whereas in default soft mode overflow maps retain values beyond
-`listLimit`, e.g., `a=x,y` with `parameterLimit = 1`, `listLimit = 1`, and `comma = true` decodes
-to `{a={0=x, 1=y}}`) and cumulatively when duplicate keys, mixed list notation, or comma-separated
+`throwOnLimitExceeded = true` and `listLimit > 0`, total list elements across distinct keys remain
+bounded by `parameterLimit * listLimit`, while `listLimit <= 0` rejects non-empty lists and still
+permits scalars or explicitly allowed empty lists; in default soft mode overflow maps retain values
+beyond `listLimit`, e.g., `a=x,y` with `parameterLimit = 1`, `listLimit = 1`, and `comma = true`
+decodes to `{a={0=x, 1=y}}`) and cumulatively when duplicate keys, mixed list notation, or comma-separated
 values grow a list. A result exactly at the limit remains a list. Above the limit, decoding
 preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsException` when
 `throwOnLimitExceeded = true`. Scalars and explicitly allowed empty lists (`a[]=` with

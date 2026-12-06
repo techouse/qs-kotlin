@@ -1185,9 +1185,6 @@ internal object Utils {
         var sourceMap: Map<*, *>? = null,
         var sourceKeys: List<Any?>? = null,
         var sourceKeyIndex: Int = 0,
-        var sourceGenIndices: Set<Long>? = null,
-        var sourceGenKeyRefs: Set<String>? = null,
-        var sourceGenMaxDigits: Int = 0,
         var preExistingUniqueStringKeys: Map<String, String?>? = null,
     )
 
@@ -1298,6 +1295,26 @@ internal object Utils {
                 )
             copyMapMetadata(map, copy)
             return copy
+        }
+
+        fun findStoredKey(map: Map<*, *>, key: Any?): Any? {
+            if (map is SortedMap<*, *>) {
+                return findSortedMapMatchedKey(map, key)
+            }
+            if (map is IdentityHashMap<*, *>) {
+                return key
+            }
+            if (copyState != null) {
+                for (existing in map.keys) {
+                    if (existing === key) return existing
+                    if (map is HybridIdentityMap) {
+                        if (existing is String && key is String && existing == key) return existing
+                    } else if (existing == key) {
+                        return existing
+                    }
+                }
+            }
+            return key
         }
 
         fun buildUniquePreExistingStringKeys(
@@ -1554,9 +1571,6 @@ internal object Utils {
                                     frame.sourceListIndices = definedIndices.toIntArray()
                                     frame.sourceKeys = definedKeys
                                     frame.sourceKeyIndex = 0
-                                    frame.sourceGenIndices = null
-                                    frame.sourceGenKeyRefs = null
-                                    frame.sourceGenMaxDigits = 0
                                     frame.preExistingUniqueStringKeys =
                                         buildUniquePreExistingStringKeys(
                                             mergeTarget,
@@ -1879,26 +1893,12 @@ internal object Utils {
                         setConflictMaxIndex(mergeTarget, getConflictMaxIndex(currentTarget)!!)
                     }
 
-                    val srcGen =
-                        if (sourceIsOverflow) getOverflowGeneratedIndices(currentSource) else null
-                    val srcRefs =
-                        if (sourceIsOverflow) getOverflowGeneratedKeyRefs(currentSource) else null
-                    val srcGenMaxDigits =
-                        if (!srcGen.isNullOrEmpty()) {
-                            getOverflowMaxIndex(currentSource)!!.toString().length
-                        } else {
-                            0
-                        }
-
                     frame.mergeTarget = mergeTarget
                     frame.sourceMap = currentSource
                     frame.sourceList = null
                     frame.sourceListIndices = null
                     frame.sourceKeys = currentSource.keys.toList()
                     frame.sourceKeyIndex = 0
-                    frame.sourceGenIndices = srcGen?.ifEmpty { null }
-                    frame.sourceGenKeyRefs = srcRefs
-                    frame.sourceGenMaxDigits = srcGenMaxDigits
                     frame.preExistingUniqueStringKeys =
                         buildUniquePreExistingStringKeys(
                             mergeTarget,
@@ -1915,18 +1915,29 @@ internal object Utils {
                     val mergeTarget =
                         resolveReplacement(frame.mergeTarget!!, copyState) as MutableMap<Any?, Any?>
                     frame.mergeTarget = mergeTarget
+                    val liveSourceMap =
+                        frame.sourceMap?.let { resolveReplacement(it, copyState) as Map<*, *> }
+                    val sourceIsOverflow = liveSourceMap != null && isOverflow(liveSourceMap)
+                    if (sourceIsOverflow && !isOverflow(mergeTarget)) {
+                        var initMax = getOverflowMaxIndex(liveSourceMap)!!
+                        for (k in mergeTarget.keys) {
+                            val parsed = parseCanonicalIndex(k)
+                            if (parsed != null && parsed > initMax) initMax = parsed
+                        }
+                        setOverflowMeta(mergeTarget, initMax, null, null)
+                    }
                     val targetIsOverflow = isOverflow(mergeTarget)
                     val targetIsConflict = !targetIsOverflow && isConflict(mergeTarget)
                     if (
                         mergeTarget is IdentityHashMap<*, *> &&
-                            frame.sourceMap !is IdentityHashMap<*, *> &&
+                            liveSourceMap !is IdentityHashMap<*, *> &&
                             (targetIsOverflow || targetIsConflict) &&
                             frame.preExistingUniqueStringKeys == null
                     ) {
                         frame.preExistingUniqueStringKeys =
                             buildUniquePreExistingStringKeys(
                                 mergeTarget,
-                                frame.sourceMap,
+                                liveSourceMap,
                                 targetIsOverflow,
                                 targetIsConflict,
                             )
@@ -1936,10 +1947,8 @@ internal object Utils {
                         val keyPos = frame.sourceKeyIndex++
                         val key = sourceKeys[keyPos]
                         val rawEntryValue =
-                            if (frame.sourceMap != null) {
-                                val liveSource =
-                                    resolveReplacement(frame.sourceMap!!, copyState) as Map<*, *>
-                                liveSource[key]
+                            if (liveSourceMap != null) {
+                                liveSourceMap[key]
                             } else {
                                 frame.sourceList!![frame.sourceListIndices!![keyPos]]
                             }
@@ -1959,6 +1968,9 @@ internal object Utils {
                                 effectiveKey = existingRef
                             }
                         }
+
+                        val sourceKeyIsGenerated =
+                            sourceIsOverflow && isLiveGeneratedKey(liveSourceMap, key)
 
                         var contains = false
                         var widenNeeded = false
@@ -1982,27 +1994,11 @@ internal object Utils {
                                         null
                                     }
                                 if (!widenNeeded && matchedKey != effectiveKey) {
-                                    val srcGenCheck = frame.sourceGenIndices
-                                    val sourceIsGenerated =
-                                        srcGenCheck != null &&
-                                            key is String &&
-                                            run {
-                                                val parsedGen =
-                                                    parseGeneratedIndex(
-                                                        key,
-                                                        frame.sourceGenMaxDigits,
-                                                    )
-                                                parsedGen != null &&
-                                                    parsedGen in srcGenCheck &&
-                                                    (frame.sourceMap !is IdentityHashMap<*, *> ||
-                                                        (frame.sourceGenKeyRefs != null &&
-                                                            key in frame.sourceGenKeyRefs!!))
-                                            }
                                     val targetIsGenerated =
                                         matchedKey is String &&
                                             isKeyInGeneratedIndices(mergeTarget, matchedKey)
                                     if (
-                                        sourceIsGenerated ||
+                                        sourceKeyIsGenerated ||
                                             targetIsGenerated ||
                                             parseCanonicalIndex(effectiveKey) != null ||
                                             parseCanonicalIndex(matchedKey) != null
@@ -2061,7 +2057,7 @@ internal object Utils {
                             frame.preExistingUniqueStringKeys =
                                 buildUniquePreExistingStringKeys(
                                     widened,
-                                    frame.sourceMap,
+                                    liveSourceMap,
                                     targetIsOverflow,
                                     targetIsConflict,
                                 )
@@ -2082,16 +2078,11 @@ internal object Utils {
                             }
                         }
 
-                        val srcGen = frame.sourceGenIndices
-                        if (targetIsOverflow && srcGen != null && key is String) {
-                            val parsedGen = parseGeneratedIndex(key, frame.sourceGenMaxDigits)
-                            val srcRefs = frame.sourceGenKeyRefs
-                            if (
-                                parsedGen != null &&
-                                    parsedGen in srcGen &&
-                                    (frame.sourceMap !is IdentityHashMap<*, *> ||
-                                        (srcRefs != null && key in srcRefs))
-                            ) {
+                        if (targetIsOverflow && sourceKeyIsGenerated && key is String) {
+                            val srcMaxDigits =
+                                getOverflowMaxIndex(liveSourceMap)!!.toString().length
+                            val parsedGen = parseGeneratedIndex(key, srcMaxDigits)
+                            if (parsedGen != null) {
                                 if (effectiveKey is String) {
                                     recordGeneratedOverflowKey(mergeTarget, parsedGen, effectiveKey)
                                 }
@@ -2103,8 +2094,8 @@ internal object Utils {
                         }
 
                         if (contains) {
-                            val childTarget = mergeTarget[effectiveKey]
-                            val targetKey = effectiveKey
+                            val targetKey = findStoredKey(mergeTarget, effectiveKey)
+                            val childTarget = mergeTarget[targetKey]
                             stack.add(
                                 MergeFrame(
                                     target = childTarget,
@@ -2116,21 +2107,7 @@ internal object Utils {
                                             resolveReplacement(frame.mergeTarget!!, copyState)
                                                 as MutableMap<Any?, Any?>
                                         frame.mergeTarget = activeTarget
-                                        var writeKey = targetKey
-                                        if (
-                                            activeTarget !== mergeTarget &&
-                                                activeTarget is IdentityHashMap<*, *> &&
-                                                writeKey is String &&
-                                                !activeTarget.containsKey(writeKey)
-                                        ) {
-                                            for (k in activeTarget.keys) {
-                                                if (k is String && k == writeKey) {
-                                                    writeKey = k
-                                                    break
-                                                }
-                                            }
-                                        }
-                                        activeTarget[writeKey] = value
+                                        activeTarget[targetKey] = value
                                     },
                                 )
                             )

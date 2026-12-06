@@ -70,16 +70,18 @@ data class DecodeOptions(
      * QS limits parsed List values to a maximum count of `20`. Any explicit canonical numeric index
      * (`0..9_007_199_254_740_991`) greater than or equal to the limit is converted to a Map with
      * the index as the key. The limit applies per list (not globally across all parameters; with
-     * [throwOnLimitExceeded] = true, total list elements across distinct keys remain bounded by
-     * `parameterLimit * listLimit`, whereas in default soft mode overflow maps retain values beyond
-     * `listLimit`) and cumulatively to duplicate keys, mixed list notation, and flat
-     * comma-separated values. Exact limit results remain Lists; larger results become numeric-keyed
-     * Maps or throw when [throwOnLimitExceeded] is true. Scalars and explicitly allowed empty lists
-     * (`a[]=` with [allowEmptyLists] = true) are permitted even when `listLimit <= 0`. A comma
-     * group assigned through `[]=` counts as one outer List element (`a[]=b,c&a[]=d` → `[["b",
-     * "c"], "d"]`, unlike `a=b,c&a=d` → `["b", "c", "d"]`), while strict limits still check the
-     * inner group before value decoding. Without throwing, oversized inner groups remain nested
-     * Lists. This prevents inputs such as `a[999999999]` from creating huge sparse Lists.
+     * [throwOnLimitExceeded] = true and `listLimit > 0`, total list elements across distinct keys
+     * remain bounded by `parameterLimit * listLimit`, while `listLimit <= 0` rejects non-empty
+     * lists and still permits scalars or explicitly allowed empty lists; in default soft mode
+     * overflow maps retain values beyond `listLimit`) and cumulatively to duplicate keys, mixed
+     * list notation, and flat comma-separated values. Exact limit results remain Lists; larger
+     * results become numeric-keyed Maps or throw when [throwOnLimitExceeded] is true. Scalars and
+     * explicitly allowed empty lists (`a[]=` with [allowEmptyLists] = true) are permitted even when
+     * `listLimit <= 0`. A comma group assigned through `[]=` counts as one outer List element
+     * (`a[]=b,c&a[]=d` → `[["b", "c"], "d"]`, unlike `a=b,c&a=d` → `["b", "c", "d"]`), while strict
+     * limits still check the inner group before value decoding. Without throwing, oversized inner
+     * groups remain nested Lists. This prevents inputs such as `a[999999999]` from creating huge
+     * sparse Lists.
      */
     val listLimit: Int = 20,
 

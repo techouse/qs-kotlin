@@ -1972,7 +1972,8 @@ class UtilsSpec :
                         put(k1, "one")
                         put(k2, "two")
                     }
-                decode(topId) shouldBe mapOf("a" to mapOf("leaf" to listOf("one", "two")))
+                val expectedTopIdValues = topId.values.toList()
+                decode(topId) shouldBe mapOf("a" to mapOf("leaf" to expectedTopIdValues))
 
                 // Widening inside an active meeting cycle migrates ancestor active pairs too.
                 val tCycle = linkedMapOf<String, Any?>("v" to "left")
@@ -2043,6 +2044,75 @@ class UtilsSpec :
                 val mixedA = outMixed["a"] as Map<*, *>
                 mixedA["1"] shouldBe mapOf("0" to "old", "x" to "new")
                 listSource[1] shouldBe listOf("old")
+
+                // Child merge writeback preserves original stored key ref on IdentityHashMap
+                // widening (does not overwrite distinct equal-text key added by child).
+                val sk1 = String("self".toCharArray())
+                val sk2 = String("self".toCharArray())
+                val targetIdWiden = linkedMapOf<Any?, Any?>()
+                targetIdWiden[sk1] = targetIdWiden
+                val childIdRight = IdentityHashMap<Any?, Any?>().apply { put(sk2, "retained") }
+                val sourceIdWiden = linkedMapOf<Any?, Any?>(sk2 to childIdRight)
+                val outIdWriteback =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to targetIdWiden,
+                            "[a]" to sourceIdWiden,
+                        )
+                    )
+                val wbId = outIdWriteback["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                wbId.size shouldBe 2
+                (wbId[sk1] === wbId) shouldBe true
+                wbId[sk2] shouldBe "retained"
+
+                // Child merge writeback on case-insensitive TreeMap widening updates matched
+                // original key ("SELF") without creating an extra lowercase "self" key.
+                val ciTree = TreeMap<String, Any?>(String.CASE_INSENSITIVE_ORDER)
+                ciTree["SELF"] = ciTree
+                val outCiWriteback =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to ciTree,
+                            "[a]" to
+                                linkedMapOf<Any?, Any?>(
+                                    "self" to linkedMapOf<Any?, Any?>(42 to "z")
+                                ),
+                        )
+                    )
+                val wbCi = outCiWriteback["a"] as Map<*, *>
+                wbCi.keys shouldBe setOf("SELF", 42)
+                (wbCi["SELF"] === wbCi) shouldBe true
+                wbCi[42] shouldBe "z"
+
+                // Live source reads also carry generated overflow provenance updated by a child
+                // merge (matching pre-merged control on subsequent scalar-first shift).
+                val capOv =
+                    decode("a[9007199254740991]=cap&a=generated")["a"].shouldBeInstanceOf<
+                        Map<*, *>
+                    >()
+                val liveProvSrc =
+                    Utils.OverflowMap().apply {
+                        put("first", capOv)
+                        put("9007199254740992", "old")
+                        maxIndex = 21L
+                    }
+                val liveProvTarget =
+                    Utils.OverflowMap().apply {
+                        put("first", liveProvSrc)
+                        maxIndex = 21L
+                    }
+                val outLiveProv =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to liveProvTarget,
+                            "[a]" to liveProvSrc,
+                        )
+                    )
+                val liveProvA = outLiveProv["a"] as Map<*, *>
+                liveProvA["9007199254740992"] shouldBe listOf("old", "generated")
+                val shiftedLiveProv = Utils.merge("s", liveProvA) as Map<*, *>
+                shiftedLiveProv["0"] shouldBe "s"
+                shiftedLiveProv["9007199254740993"] shouldBe listOf("old", "generated")
             }
 
             test(
