@@ -2262,13 +2262,52 @@ class DecodeSpec :
                         )
                     }
 
-                    // Documented pre-existing Kotlin scalar-first behavior (F02): scalar + sparse
-                    // list
-                    // filters Undefined holes prior to listLimit check.
+                    // Scalar-first sparse list merges preserve Undefined holes before listLimit
+                    // enforcement, matching Node qs v6.17.1.
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "a=s&a[1]=x",
+                            DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                        )
+                    }
+                    decode("a=s&a[1]=x", DecodeOptions(listLimit = 2)) shouldBe
+                        mapOf("a" to mapOf("0" to "s", "2" to "x"))
+
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=",
+                            DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                        )
+                    }
                     decode(
-                        "a=s&a[1]=x",
-                        DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
-                    ) shouldBe mapOf("a" to listOf("s", "x"))
+                        "a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=",
+                        DecodeOptions(listLimit = 2),
+                    ) shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "q" to listOf("v"),
+                                    "0" to mapOf("0" to "x", "2" to "z"),
+                                    "1" to "",
+                                )
+                        )
+                    decode("a[][1]=w&a[2]=x&a[1]=z") shouldBe mapOf("a" to listOf("w", "x", "z"))
+                    decode(
+                        "a=&a[1][1]=q,x,y&[a]=q,x,y",
+                        DecodeOptions(comma = true, listLimit = 2),
+                    ) shouldBe
+                        mapOf(
+                            "a" to
+                                mapOf(
+                                    "0" to listOf("", "q"),
+                                    "1" to "x",
+                                    "2" to
+                                        listOf(
+                                            mapOf("0" to "q", "1" to "x", "2" to "y"),
+                                            "y",
+                                        ),
+                                )
+                        )
                 }
 
                 it(

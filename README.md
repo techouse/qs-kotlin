@@ -1666,7 +1666,7 @@ QS.encode(
 - **Intentional JVM divergences from JS `qs` v6.17.1:**
   - Canonical numeric bracket/overflow/conflict indices are capped at `2^53 - 1` (`9_007_199_254_740_991`); larger numeric-looking keys remain ordinary string keys rather than suffering JS IEEE-754 precision-loss overwrites.
   - Out-of-range HTML numeric entities (`> 0x10FFFF`) and non-ASCII digits remain literal using bounded ASCII decimal parsing.
-  - Scalar-first sparse list merges (`a=s&a[1]=x`) omit `Undefined` holes prior to list-limit checks; arbitrary custom `AbstractMap` subclasses without comparator/identity introspection normalize to `LinkedHashMap` during copy/merge (while `IdentityHashMap`, `SortedMap`/`TreeMap`, and colliding-key maps are preserved).
+  - Arbitrary custom `AbstractMap` subclasses without comparator/identity introspection normalize to `LinkedHashMap` during copy/merge (while `IdentityHashMap`, `SortedMap`/`TreeMap`, and colliding-key maps are preserved).
 - **Interop:** Exposes knobs similar to `qs` (filters, sorters, custom encoders/decoders) to make migrations straightforward.
 
 ---

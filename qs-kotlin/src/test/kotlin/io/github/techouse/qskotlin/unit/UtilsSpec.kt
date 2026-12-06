@@ -1065,9 +1065,14 @@ class UtilsSpec :
                 result shouldBe mapOf<String, Any?>("1" to "keep")
             }
 
-            test("merge scalar with iterable promotes to list without undefined") {
-                val result = Utils.merge("left", listOf("right", Undefined()))
-                result shouldBe listOf("left", "right")
+            test(
+                "merge scalar with list preserves sparse Undefined holes and strips them for non-list iterables"
+            ) {
+                val listResult = Utils.merge("left", listOf("right", Undefined()))
+                listResult shouldBe listOf("left", "right", Undefined())
+
+                val setResult = Utils.merge("left", linkedSetOf("right", Undefined()))
+                setResult shouldBe listOf("left", "right")
             }
 
             test("merge iterable target with map source indexes existing elements") {

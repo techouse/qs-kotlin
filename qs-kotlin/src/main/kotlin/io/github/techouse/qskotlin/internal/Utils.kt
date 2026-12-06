@@ -1994,13 +1994,17 @@ internal object Utils {
                                     when (currentSource) {
                                         is Iterable<*> -> {
                                             val fromNonList = currentSource !is List<*>
-                                            enforceListLimit(
-                                                listOf(currentTarget) +
-                                                    currentSource
-                                                        .filterNot { it is Undefined }
-                                                        .map { unpackIfNeeded(it, fromNonList) },
-                                                options,
-                                            )
+                                            val combined =
+                                                if (fromNonList) {
+                                                    listOf(currentTarget) +
+                                                        currentSource
+                                                            .filterNot { it is Undefined }
+                                                            .map { unpackIfNeeded(it, true) }
+                                                } else {
+                                                    listOf(currentTarget) +
+                                                        (currentSource as List<*>)
+                                                }
+                                            enforceListLimit(combined, options)
                                         }
 
                                         else -> limitedPair(currentTarget, currentSource, options)
@@ -3050,7 +3054,11 @@ internal object Utils {
             if (throwOnLimitExceeded) throwListLimitExceeded(limit)
 
             val map = OverflowMap()
-            result.forEachIndexed { index, item -> map[index.toString()] = item }
+            result.forEachIndexed { index, item ->
+                if (item !is Undefined) {
+                    map[index.toString()] = item
+                }
+            }
             map.maxIndex = result.lastIndex.toLong()
             return map
         }
