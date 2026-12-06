@@ -830,7 +830,7 @@ internal object Utils {
     private fun nextFreeIndex(
         target: Map<*, *>,
         startMaxIndex: Long,
-        exactStringKeys: MutableSet<String>? = null,
+        exactStringKeys: Set<String>? = null,
     ): Pair<Long, String> {
         var next = Math.addExact(startMaxIndex, 1L)
         var nextStr = next.toString()
@@ -1358,10 +1358,10 @@ internal object Utils {
                 mapHasEqualDistinctKeys(source)
 
         fun onTargetWidened(oldMap: Map<*, *>, newMap: MutableMap<Any?, Any?>) {
+            if (oldMap === newMap) return
             liveUniqueNumericKeys.remove(oldMap)
             liveUniqueNumericKeys.remove(newMap)
             val indexMap = framesByActiveObj ?: return
-            if (oldMap === newMap) return
             val affected = indexMap.remove(oldMap) ?: return
             val oldIsStandard =
                 oldMap !is IdentityHashMap<*, *> &&
@@ -1842,7 +1842,14 @@ internal object Utils {
                                         )
                                     val oldTargetMap = targetMap
                                     val curMax = getOverflowMaxIndex(targetMap)!!
-                                    val (next, nextStr) = nextFreeIndex(targetMap, curMax)
+                                    val exactKeys =
+                                        if (targetMap is IdentityHashMap<*, *>) {
+                                            getLiveUniqueNumericKeys(targetMap).keys
+                                        } else {
+                                            null
+                                        }
+                                    val (next, nextStr) =
+                                        nextFreeIndex(targetMap, curMax, exactKeys)
                                     targetMap =
                                         putAppendEntry(
                                             target = targetMap,
@@ -1870,7 +1877,14 @@ internal object Utils {
                                         )
                                     val oldTargetMap = targetMap
                                     val curConflictMax = getConflictMaxIndex(targetMap)!!
-                                    val (next, nextStr) = nextFreeIndex(targetMap, curConflictMax)
+                                    val exactKeys =
+                                        if (targetMap is IdentityHashMap<*, *>) {
+                                            getLiveUniqueNumericKeys(targetMap).keys
+                                        } else {
+                                            null
+                                        }
+                                    val (next, nextStr) =
+                                        nextFreeIndex(targetMap, curConflictMax, exactKeys)
                                     if (
                                         frame.options.throwOnLimitExceeded &&
                                             next >= frame.options.listLimit.toLong()

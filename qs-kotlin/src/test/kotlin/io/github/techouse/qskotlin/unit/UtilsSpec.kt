@@ -2402,6 +2402,68 @@ class UtilsSpec :
                 aShared["end"] shouldBe "value"
                 (aShared[sharedKeys[0]] === aShared) shouldBe true
                 (aShared[sharedKeys[sharedDepth - 1]] === aShared) shouldBe true
+
+                // 8. Per-frame scalar writes (overflow append & strictMerge=false) on a shared
+                // IdentityHashMap keep the incremental numeric-key index intact without rebuilding.
+                val scalarDepth = 2000
+                val scalarKeys = Array(scalarDepth) { i -> i.toString() }
+                val ovShared = IdentityHashMap<Any?, Any?>(scalarDepth * 2)
+                ovShared["seed"] = ovShared
+                var ovNested: MutableMap<Any?, Any?> = linkedMapOf("end" to "ok")
+                for (i in scalarDepth - 1 downTo 0) {
+                    ovShared[scalarKeys[i]] = ovShared
+                    val wrap = LinkedHashMap<Any?, Any?>(4)
+                    wrap[scalarKeys[i]] = "append$i"
+                    if (i + 1 < scalarDepth) {
+                        wrap[scalarKeys[i + 1]] = ovNested
+                    } else {
+                        wrap["tail"] = ovNested
+                    }
+                    ovNested = wrap
+                }
+                val ovSeed = decode("a[9999]=seed")["a"].shouldBeInstanceOf<Map<*, *>>()
+                val ovRes =
+                    decode(
+                            linkedMapOf<String, Any?>(
+                                "a" to ovShared,
+                                "[a]" to
+                                    linkedMapOf<Any?, Any?>(
+                                        "seed" to ovSeed,
+                                        scalarKeys[0] to ovNested,
+                                    ),
+                            )
+                        )["a"]
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                Utils.isOverflow(ovRes) shouldBe true
+                ovRes.entries.single { it.key == "10000" }.value shouldBe "append0"
+                ovRes.entries.single { it.key == "11999" }.value shouldBe "append1999"
+                (ovRes["tail"] as Map<*, *>)["end"] shouldBe "ok"
+
+                val legacyShared = IdentityHashMap<Any?, Any?>(scalarDepth * 2)
+                var legacyNested: MutableMap<Any?, Any?> = linkedMapOf("end" to "ok")
+                for (i in scalarDepth - 1 downTo 0) {
+                    legacyShared[scalarKeys[i]] = legacyShared
+                    val wrap = LinkedHashMap<Any?, Any?>(4)
+                    wrap[scalarKeys[i]] = "flag$i"
+                    if (i + 1 < scalarDepth) {
+                        wrap[scalarKeys[i + 1]] = legacyNested
+                    } else {
+                        wrap["tail"] = legacyNested
+                    }
+                    legacyNested = wrap
+                }
+                val legacyRes =
+                    decode(
+                            linkedMapOf<String, Any?>(
+                                "a" to legacyShared,
+                                "[a]" to legacyNested,
+                            ),
+                            DecodeOptions(strictMerge = false),
+                        )["a"]
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                legacyRes.entries.single { it.key == "flag0" }.value shouldBe true
+                legacyRes.entries.single { it.key == "flag1999" }.value shouldBe true
+                (legacyRes["tail"] as Map<*, *>)["end"] shouldBe "ok"
             }
 
             test(
