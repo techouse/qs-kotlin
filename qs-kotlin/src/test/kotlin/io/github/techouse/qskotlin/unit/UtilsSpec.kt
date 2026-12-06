@@ -2209,19 +2209,134 @@ class UtilsSpec :
                     setOf(listOf("left", "later"), "explicit")
 
                 // Large overlapping structured map merge runs in linear O(n) equality checks.
-                val bigLeft = LinkedHashMap<String, Any?>(2000)
-                val bigRight = LinkedHashMap<String, Any?>(2000)
+                val equalsCounter = intArrayOf(0)
+                val bigLeft = LinkedHashMap<Any?, Any?>(2000)
+                val bigRight = LinkedHashMap<Any?, Any?>(2000)
                 for (i in 0 until 2000) {
-                    val k = "k$i"
-                    bigLeft[k] = "l$i"
-                    bigRight[k] = "r$i"
+                    bigLeft[CountingKey(i, equalsCounter)] = "l$i"
+                    bigRight[CountingKey(i, equalsCounter)] = "r$i"
                 }
+                equalsCounter[0] = 0
                 val bigOut =
                     decode(linkedMapOf<String, Any?>("a" to bigLeft, "[a]" to bigRight))["a"]
                         as Map<*, *>
                 bigOut.size shouldBe 2000
-                bigOut["k0"] shouldBe listOf("l0", "r0")
-                bigOut["k1999"] shouldBe listOf("l1999", "r1999")
+                bigOut[CountingKey(0, equalsCounter)] shouldBe listOf("l0", "r0")
+                bigOut[CountingKey(1999, equalsCounter)] shouldBe listOf("l1999", "r1999")
+                (equalsCounter[0] < 30_000) shouldBe true
+            }
+
+            test(
+                "widening suspended writebacks preserve hybrid, TreeMap, and late-overflow keys cleanly"
+            ) {
+                // 1. Standard LinkedHashMap widening to HybridIdentityMap remaps suspended equal
+                // object key.
+                val stdK1 = EqualBox("std", 1)
+                val stdK2 = EqualBox("std", 2)
+                val stdTarget = linkedMapOf<Any?, Any?>()
+                stdTarget[stdK1] = stdTarget
+                val hybridMarker = Any()
+                val hybridRhs = IdentityHashMap<Any?, Any?>().apply { put(hybridMarker, "h") }
+                val outStdToHybrid =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to stdTarget,
+                            "[a]" to linkedMapOf<Any?, Any?>(stdK2 to hybridRhs),
+                        )
+                    )
+                val aStdToHybrid = outStdToHybrid["a"].shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                aStdToHybrid.size shouldBe 2
+                (aStdToHybrid[stdK1] === aStdToHybrid) shouldBe true
+                aStdToHybrid[hybridMarker] shouldBe "h"
+                aStdToHybrid.containsKey(stdK2) shouldBe false
+
+                // 2. TreeMap with comparator distinguishing equals-equal keys widening to
+                // IdentityHashMap
+                // preserves the exact matchedSortedKey without overwriting an earlier equal key.
+                val treeK1 = EqualBox("tree", 1)
+                val treeK2 = EqualBox("tree", 2)
+                val orderCmp =
+                    Comparator<Any?> { a, b ->
+                        val oa = if (a is EqualBox) a.order else Int.MAX_VALUE
+                        val ob = if (b is EqualBox) b.order else Int.MAX_VALUE
+                        oa.compareTo(ob)
+                    }
+                val treeTarget = TreeMap<Any?, Any?>(orderCmp)
+                treeTarget[treeK1] = "keep"
+                treeTarget[treeK2] = treeTarget
+                val sKey = String("s".toCharArray())
+                val pureRhs = IdentityHashMap<Any?, Any?>().apply { put(sKey, "id") }
+                val outTreeToPure =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to treeTarget,
+                            "[a]" to linkedMapOf<Any?, Any?>(treeK2 to pureRhs),
+                        )
+                    )
+                val aTreeToPure = outTreeToPure["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                aTreeToPure.size shouldBe 3
+                aTreeToPure[treeK1] shouldBe "keep"
+                (aTreeToPure[treeK2] === aTreeToPure) shouldBe true
+                aTreeToPure[sKey] shouldBe "id"
+
+                // 3. HybridIdentityMap widening to IdentityHashMap preserves distinct equals-equal
+                // object keys.
+                val hybK1 = EqualBox("hyb", 1)
+                val hybK2 = EqualBox("hyb", 2)
+                val hybTarget = IdentityHashMap<Any?, Any?>()
+                hybTarget[hybK1] = "preserved"
+                hybTarget[hybK2] = hybTarget
+                val outHybToPure =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to hybTarget,
+                            "[a]" to linkedMapOf<Any?, Any?>(hybK2 to pureRhs),
+                        )
+                    )
+                val aHybToPure = outHybToPure["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                aHybToPure.size shouldBe 3
+                aHybToPure[hybK1] shouldBe "preserved"
+                (aHybToPure[hybK2] === aHybToPure) shouldBe true
+                aHybToPure[sKey] shouldBe "id"
+
+                // 4. Late overflow promotion on an already-IdentityHashMap target still coalesces
+                // subsequent plain-source canonical numeric keys with pre-existing unique String
+                // keys.
+                val k20a = String("20".toCharArray())
+                val k20b = String("20".toCharArray())
+                val pureOvTarget = IdentityHashMap<Any?, Any?>()
+                pureOvTarget[k20a] = "left"
+                pureOvTarget["w"] = pureOvTarget
+                val ov21 = decode("a[21]=x")["a"].shouldBeInstanceOf<Map<*, *>>()
+                val outLateOv =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to pureOvTarget,
+                            "[a]" to linkedMapOf<Any?, Any?>("w" to ov21, k20b to "right"),
+                        )
+                    )
+                val aLateOv = outLateOv["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                val entries20 = aLateOv.entries.filter { it.key == "20" }
+                entries20.size shouldBe 1
+                entries20.single().value shouldBe listOf("left", "right")
+                aLateOv.entries.single { it.key == "21" }.value shouldBe "x"
+                Utils.isOverflow(aLateOv) shouldBe true
+
+                // 5. Large non-string IdentityHashMap merged into a 1-entry LinkedHashMap produces
+                // a HybridIdentityMap in linear time without per-key scans.
+                val singleLeft = linkedMapOf<Any?, Any?>("base" to "v")
+                val bigIdRight = IdentityHashMap<Any?, Any?>(10_000)
+                val sampleKeys = Array(10_000) { Any() }
+                for (i in sampleKeys.indices) {
+                    bigIdRight[sampleKeys[i]] = i
+                }
+                val bigHybridOut =
+                    decode(linkedMapOf<String, Any?>("a" to singleLeft, "[a]" to bigIdRight))["a"]
+                        .shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                bigHybridOut.size shouldBe 10_001
+                bigHybridOut["base"] shouldBe "v"
+                bigHybridOut[sampleKeys[0]] shouldBe 0
+                bigHybridOut[sampleKeys[9999]] shouldBe 9999
             }
 
             test(
@@ -2280,6 +2395,15 @@ class UtilsSpec :
             }
         }
     })
+
+private class CountingKey(val id: Int, val counter: IntArray) {
+    override fun equals(other: Any?): Boolean {
+        counter[0]++
+        return other is CountingKey && other.id == id
+    }
+
+    override fun hashCode(): Int = id
+}
 
 private class EqualBox(val label: String, val order: Int) {
     override fun equals(other: Any?): Boolean = other is EqualBox && other.label == label

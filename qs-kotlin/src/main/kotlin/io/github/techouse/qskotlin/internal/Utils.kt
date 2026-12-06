@@ -373,6 +373,28 @@ internal object Utils {
         }
     }
 
+    private fun isStandardValueEqualityMap(map: Map<*, *>): Boolean {
+        val cls = map.javaClass
+        return cls === LinkedHashMap::class.java ||
+            cls === HashMap::class.java ||
+            cls === OverflowMap::class.java ||
+            cls === ConflictMap::class.java
+    }
+
+    private fun mapHasEqualDistinctStringKeys(map: Map<*, *>): Boolean {
+        if (map.size < 2 || isStandardValueEqualityMap(map) || map is HybridIdentityMap) {
+            return false
+        }
+        return hasEqualDistinctStringKeys(map.keys)
+    }
+
+    private fun mapHasEqualDistinctKeys(map: Map<*, *>): Boolean {
+        if (map.size < 2 || isStandardValueEqualityMap(map)) {
+            return false
+        }
+        return hasEqualDistinctKeys(map.keys)
+    }
+
     private fun hasEqualDistinctStringKeys(keys: Iterable<Any?>): Boolean {
         val seen = HashSet<String>()
         for (k in keys) {
@@ -439,14 +461,12 @@ internal object Utils {
         // Step 1: Pure identity (IdentityHashMap, unwrapped)
         val leftIsIdentity = left is IdentityHashMap<*, *>
         val rightIsIdentity = right is IdentityHashMap<*, *>
-        val leftHasStringKey = leftIsIdentity && left.keys.any { it is String }
-        val rightHasStringKey = rightIsIdentity && right.keys.any { it is String }
         if (
             (right == null && leftIsIdentity) ||
-                hasEqualDistinctStringKeys(left.keys) ||
-                (right != null && hasEqualDistinctStringKeys(right.keys)) ||
-                leftHasStringKey ||
-                rightHasStringKey
+                (leftIsIdentity && left.keys.any { it is String }) ||
+                (rightIsIdentity && right.keys.any { it is String }) ||
+                mapHasEqualDistinctStringKeys(left) ||
+                (right != null && mapHasEqualDistinctStringKeys(right))
         ) {
             return maybePopulate(IdentityHashMap())
         }
@@ -458,7 +478,7 @@ internal object Utils {
                 (right == null ||
                     (right !is IdentityHashMap<*, *> &&
                         right !is HybridIdentityMap &&
-                        !hasEqualDistinctKeys(right.keys)))
+                        !mapHasEqualDistinctKeys(right)))
         ) {
             @Suppress("UNCHECKED_CAST") val cmp = left.comparator() as Comparator<Any?>?
             if (
@@ -481,7 +501,7 @@ internal object Utils {
             right is SortedMap<*, *> &&
                 !leftIsIdentity &&
                 left !is HybridIdentityMap &&
-                !hasEqualDistinctKeys(left.keys)
+                !mapHasEqualDistinctKeys(left)
         ) {
             @Suppress("UNCHECKED_CAST") val cmp = right.comparator() as Comparator<Any?>?
             if (
@@ -505,8 +525,8 @@ internal object Utils {
                 rightIsIdentity ||
                 left is HybridIdentityMap ||
                 right is HybridIdentityMap ||
-                hasEqualDistinctKeys(left.keys) ||
-                (right != null && hasEqualDistinctKeys(right.keys)) ||
+                mapHasEqualDistinctKeys(left) ||
+                (right != null && mapHasEqualDistinctKeys(right)) ||
                 (sortedRejected &&
                     right != null &&
                     hasEqualDistinctNonStringKeys(left.keys, right.keys))
@@ -525,16 +545,14 @@ internal object Utils {
     ): Boolean {
         val leftIsIdentity = left is IdentityHashMap<*, *>
         val rightIsIdentity = right is IdentityHashMap<*, *>
-        val leftHasStringKey = leftIsIdentity && left.keys.any { it is String }
-        val rightHasStringKey = rightIsIdentity && right.keys.any { it is String }
 
         // Step 1: Pure identity required?
         if (
             (right == null && leftIsIdentity) ||
-                hasEqualDistinctStringKeys(left.keys) ||
-                (right != null && hasEqualDistinctStringKeys(right.keys)) ||
-                leftHasStringKey ||
-                rightHasStringKey
+                (leftIsIdentity && left.keys.any { it is String }) ||
+                (rightIsIdentity && right.keys.any { it is String }) ||
+                mapHasEqualDistinctStringKeys(left) ||
+                (right != null && mapHasEqualDistinctStringKeys(right))
         ) {
             return leftIsIdentity
         }
@@ -546,7 +564,7 @@ internal object Utils {
                 (right == null ||
                     (right !is IdentityHashMap<*, *> &&
                         right !is HybridIdentityMap &&
-                        !hasEqualDistinctKeys(right.keys)))
+                        !mapHasEqualDistinctKeys(right)))
         ) {
             @Suppress("UNCHECKED_CAST") val cmp = left.comparator() as Comparator<Any?>?
             if (
@@ -569,7 +587,7 @@ internal object Utils {
             right is SortedMap<*, *> &&
                 !leftIsIdentity &&
                 left !is HybridIdentityMap &&
-                !hasEqualDistinctKeys(left.keys)
+                !mapHasEqualDistinctKeys(left)
         ) {
             @Suppress("UNCHECKED_CAST") val cmp = right.comparator() as Comparator<Any?>?
             if (
@@ -592,8 +610,8 @@ internal object Utils {
                 rightIsIdentity ||
                 left is HybridIdentityMap ||
                 right is HybridIdentityMap ||
-                hasEqualDistinctKeys(left.keys) ||
-                (right != null && hasEqualDistinctKeys(right.keys)) ||
+                mapHasEqualDistinctKeys(left) ||
+                (right != null && mapHasEqualDistinctKeys(right)) ||
                 (sortedRejected &&
                     right != null &&
                     hasEqualDistinctNonStringKeys(left.keys, right.keys))
@@ -1184,6 +1202,7 @@ internal object Utils {
         var sawUndefined: Boolean = false,
         var mergeTarget: MutableMap<Any?, Any?>? = null,
         var sourceMap: Map<*, *>? = null,
+        var lastCheckedSourceMap: Map<*, *>? = null,
         var sourceKeys: List<Any?>? = null,
         var sourceKeyIndex: Int = 0,
         var hasPendingWriteKey: Boolean = false,
@@ -1281,6 +1300,8 @@ internal object Utils {
             frame.onResult(value)
         }
 
+        val uniqueStringKeyCache = IdentityHashMap<Map<*, *>, HashMap<String, String?>>()
+
         fun buildUniqueStringKeyMap(map: Map<*, *>): HashMap<String, String?> {
             val unique = HashMap<String, String?>()
             for (k in map.keys) {
@@ -1295,31 +1316,53 @@ internal object Utils {
             return unique
         }
 
+        fun getUniqueStringKeyMap(map: Map<*, *>): HashMap<String, String?> =
+            uniqueStringKeyCache[map]
+                ?: buildUniqueStringKeyMap(map).also { uniqueStringKeyCache[map] = it }
+
+        fun invalidateUniqueStringKeyCache(map: Map<*, *>) {
+            uniqueStringKeyCache.remove(map)
+        }
+
         fun onTargetWidened(oldMap: Map<*, *>, newMap: MutableMap<Any?, Any?>) {
+            invalidateUniqueStringKeyCache(oldMap)
             val indexMap = framesByActiveObj ?: return
             if (oldMap === newMap) return
             val affected = indexMap.remove(oldMap) ?: return
-            val becameIdentity = newMap is IdentityHashMap<*, *> && oldMap !is IdentityHashMap<*, *>
+            val oldIsStandard =
+                oldMap !is IdentityHashMap<*, *> &&
+                    oldMap !is HybridIdentityMap &&
+                    oldMap !is SortedMap<*, *>
+            val newIsIdentity = newMap is IdentityHashMap<*, *>
+            val newIsStandard =
+                newMap !is IdentityHashMap<*, *> &&
+                    newMap !is HybridIdentityMap &&
+                    newMap !is SortedMap<*, *>
+            val becameIdentity = newIsIdentity && oldMap !is IdentityHashMap<*, *>
+            val remapStringPending =
+                (oldIsStandard && !newIsStandard) || (oldMap is HybridIdentityMap && newIsIdentity)
+            val remapObjectPending = oldIsStandard && !newIsStandard
             var preWideningStringKeys: HashMap<String, String?>? = null
+            var preWideningObjectKeys: HashMap<Any?, Any?>? = null
 
             for (f in affected) {
                 if (f.mergeTarget === oldMap) {
-                    if (becameIdentity) {
-                        if (f.preExistingUniqueStringKeys == null) {
-                            val liveSrc =
-                                f.sourceMap?.let { resolveReplacement(it, copyState) as Map<*, *> }
-                            if (liveSrc !is IdentityHashMap<*, *>) {
-                                val snapshot =
-                                    preWideningStringKeys
-                                        ?: buildUniqueStringKeyMap(oldMap).also {
-                                            preWideningStringKeys = it
-                                        }
-                                f.preExistingUniqueStringKeys = snapshot
-                            }
+                    if (becameIdentity && f.preExistingUniqueStringKeys == null) {
+                        val liveSrc =
+                            f.sourceMap?.let { resolveReplacement(it, copyState) as Map<*, *> }
+                        if (liveSrc !is IdentityHashMap<*, *>) {
+                            val snapshot =
+                                preWideningStringKeys
+                                    ?: buildUniqueStringKeyMap(oldMap).also {
+                                        preWideningStringKeys = it
+                                    }
+                            f.preExistingUniqueStringKeys = snapshot
                         }
-                        if (f.hasPendingWriteKey) {
-                            val pendingKey = f.pendingWriteKey
-                            if (pendingKey is String) {
+                    }
+                    if (f.hasPendingWriteKey) {
+                        val pendingKey = f.pendingWriteKey
+                        if (pendingKey is String) {
+                            if (remapStringPending) {
                                 val snapshot =
                                     preWideningStringKeys
                                         ?: buildUniqueStringKeyMap(oldMap).also {
@@ -1329,13 +1372,20 @@ internal object Utils {
                                 if (stored != null) {
                                     f.pendingWriteKey = stored
                                 }
-                            } else {
-                                for (k in oldMap.keys) {
-                                    if (k == pendingKey) {
-                                        f.pendingWriteKey = k
-                                        break
+                            }
+                        } else if (remapObjectPending) {
+                            val objSnapshot =
+                                preWideningObjectKeys
+                                    ?: HashMap<Any?, Any?>().also { map ->
+                                        for (k in oldMap.keys) {
+                                            if (k !is String && !map.containsKey(k)) {
+                                                map[k] = k
+                                            }
+                                        }
+                                        preWideningObjectKeys = map
                                     }
-                                }
+                            if (objSnapshot.containsKey(pendingKey)) {
+                                f.pendingWriteKey = objSnapshot[pendingKey]
                             }
                         }
                     }
@@ -1444,16 +1494,18 @@ internal object Utils {
         fun buildUniquePreExistingStringKeys(
             mergeTarget: MutableMap<Any?, Any?>,
             currentSource: Map<*, *>?,
-            forceForSynthesizedKeys: Boolean,
+            sourceKeys: List<Any?>?,
         ): Map<String, String?>? {
+            if (mergeTarget !is IdentityHashMap<*, *> || currentSource is IdentityHashMap<*, *>) {
+                return null
+            }
             if (
-                mergeTarget !is IdentityHashMap<*, *> ||
-                    currentSource is IdentityHashMap<*, *> ||
-                    !forceForSynthesizedKeys
+                sourceKeys != null &&
+                    !sourceKeys.any { it is String && it.isNotEmpty() && it[0] in '0'..'9' }
             ) {
                 return null
             }
-            return buildUniqueStringKeyMap(mergeTarget)
+            return getUniqueStringKeyMap(mergeTarget)
         }
 
         while (stack.isNotEmpty()) {
@@ -1684,6 +1736,7 @@ internal object Utils {
                                     }
                                     frame.mergeTarget = mergeTarget
                                     frame.sourceMap = null
+                                    frame.lastCheckedSourceMap = null
                                     frame.sourceList = currentSource
                                     frame.sourceListIndices = definedIndices.toIntArray()
                                     frame.sourceKeys = definedKeys
@@ -1692,7 +1745,7 @@ internal object Utils {
                                         buildUniquePreExistingStringKeys(
                                             mergeTarget,
                                             null,
-                                            forceForSynthesizedKeys = true,
+                                            definedKeys,
                                         )
                                     frame.phase = MergePhase.MAP_ITER
                                     continue
@@ -1726,6 +1779,7 @@ internal object Utils {
                                             isOverflow = true,
                                             isConflict = false,
                                         )
+                                    invalidateUniqueStringKeyCache(targetMap)
                                     recordWidened(oldTargetMap, targetMap, copyState)
                                     onTargetWidened(oldTargetMap, targetMap)
                                     updateOverflowMaxIndex(targetMap, next)
@@ -1759,6 +1813,7 @@ internal object Utils {
                                             isOverflow = false,
                                             isConflict = true,
                                         )
+                                    invalidateUniqueStringKeyCache(targetMap)
                                     recordWidened(oldTargetMap, targetMap, copyState)
                                     onTargetWidened(oldTargetMap, targetMap)
                                     setConflictMaxIndex(targetMap, next)
@@ -1809,6 +1864,7 @@ internal object Utils {
                                         currentSource.toString(),
                                         true,
                                     )
+                                invalidateUniqueStringKeyCache(mutableTarget)
                                 recordWidened(oldMutableTarget, mutableTarget, copyState)
                                 onTargetWidened(oldMutableTarget, mutableTarget)
                                 finishFrame(frame, mutableTarget)
@@ -1995,15 +2051,17 @@ internal object Utils {
 
                     frame.mergeTarget = mergeTarget
                     frame.sourceMap = currentSource
+                    frame.lastCheckedSourceMap = currentSource
                     frame.sourceList = null
                     frame.sourceListIndices = null
-                    frame.sourceKeys = currentSource.keys.toList()
+                    val snapshotKeys = currentSource.keys.toList()
+                    frame.sourceKeys = snapshotKeys
                     frame.sourceKeyIndex = 0
                     frame.preExistingUniqueStringKeys =
                         buildUniquePreExistingStringKeys(
                             mergeTarget,
                             currentSource,
-                            forceForSynthesizedKeys = resultIsOverflow || resultIsConflict,
+                            snapshotKeys,
                         )
                     frame.phase = MergePhase.MAP_ITER
                     continue
@@ -2016,25 +2074,35 @@ internal object Utils {
                     frame.mergeTarget = mergeTarget
                     val liveSourceMap =
                         frame.sourceMap?.let { resolveReplacement(it, copyState) as Map<*, *> }
-                    if (
-                        liveSourceMap is IdentityHashMap<*, *> &&
-                            mergeTarget !is IdentityHashMap<*, *> &&
-                            liveSourceMap.keys.any { it is String }
-                    ) {
-                        val widened = IdentityHashMap<Any?, Any?>()
-                        for ((k, v) in mergeTarget) {
-                            widened[k] = v
+                    if (liveSourceMap != null && liveSourceMap !== frame.lastCheckedSourceMap) {
+                        frame.lastCheckedSourceMap = liveSourceMap
+                        val liveSourceIsIdentity = liveSourceMap is IdentityHashMap<*, *>
+                        val needsPureIdentity =
+                            liveSourceIsIdentity &&
+                                mergeTarget !is IdentityHashMap<*, *> &&
+                                liveSourceMap.keys.any { it is String }
+                        val needsHybridIdentity =
+                            !needsPureIdentity &&
+                                (liveSourceIsIdentity || liveSourceMap is HybridIdentityMap) &&
+                                mergeTarget !is IdentityHashMap<*, *> &&
+                                mergeTarget !is HybridIdentityMap
+                        if (needsPureIdentity || needsHybridIdentity) {
+                            val widened: MutableMap<Any?, Any?> =
+                                if (needsPureIdentity) IdentityHashMap() else HybridIdentityMap()
+                            for ((k, v) in mergeTarget) {
+                                widened[k] = v
+                            }
+                            transferMetadataOnWiden(
+                                oldMap = mergeTarget,
+                                widened = widened,
+                                isOverflow = isOverflow(mergeTarget),
+                                isConflict = !isOverflow(mergeTarget) && isConflict(mergeTarget),
+                            )
+                            recordWidened(mergeTarget, widened, copyState)
+                            onTargetWidened(mergeTarget, widened)
+                            mergeTarget = widened
+                            frame.mergeTarget = widened
                         }
-                        transferMetadataOnWiden(
-                            oldMap = mergeTarget,
-                            widened = widened,
-                            isOverflow = isOverflow(mergeTarget),
-                            isConflict = !isOverflow(mergeTarget) && isConflict(mergeTarget),
-                        )
-                        recordWidened(mergeTarget, widened, copyState)
-                        onTargetWidened(mergeTarget, widened)
-                        mergeTarget = widened
-                        frame.mergeTarget = widened
                     }
                     val sourceIsOverflow = liveSourceMap != null && isOverflow(liveSourceMap)
                     val targetIsOverflow = isOverflow(mergeTarget)
@@ -2122,6 +2190,7 @@ internal object Utils {
                         if (!widenNeeded && !contains && mergeTarget is SortedMap<*, *>) {
                             try {
                                 mergeTarget[effectiveKey] = entryValue
+                                invalidateUniqueStringKeyCache(mergeTarget)
                             } catch (_: ClassCastException) {
                                 widenNeeded = true
                             } catch (_: NullPointerException) {
@@ -2129,6 +2198,7 @@ internal object Utils {
                             }
                         } else if (!widenNeeded && !contains) {
                             mergeTarget[effectiveKey] = entryValue
+                            invalidateUniqueStringKeyCache(mergeTarget)
                         }
 
                         if (widenNeeded) {
@@ -2167,11 +2237,7 @@ internal object Utils {
                                     buildUniquePreExistingStringKeys(
                                         widened,
                                         liveSourceMap,
-                                        forceForSynthesizedKeys =
-                                            frame.sourceMap == null ||
-                                                targetIsOverflow ||
-                                                sourceIsOverflow ||
-                                                targetIsConflict,
+                                        remainingKeys,
                                     )
                             }
                             continue
@@ -2199,6 +2265,7 @@ internal object Utils {
                                                 as MutableMap<Any?, Any?>
                                         frame.mergeTarget = activeTarget
                                         activeTarget[writeKey] = value
+                                        invalidateUniqueStringKeyCache(activeTarget)
                                         val activeSource =
                                             frame.sourceMap?.let {
                                                 resolveReplacement(it, copyState) as Map<*, *>
