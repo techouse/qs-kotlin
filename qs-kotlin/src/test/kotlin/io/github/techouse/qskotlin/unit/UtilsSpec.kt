@@ -2337,6 +2337,71 @@ class UtilsSpec :
                 bigHybridOut["base"] shouldBe "v"
                 bigHybridOut[sampleKeys[0]] shouldBe 0
                 bigHybridOut[sampleKeys[9999]] shouldBe 9999
+
+                // 6. Child merge downgrading an object-only IdentityHashMap target to
+                // HybridIdentityMap
+                // must not collapse distinct equal-text String keys from an IdentityHashMap source.
+                val s1 = String("dup".toCharArray())
+                val s2 = String("dup".toCharArray())
+                var orderedObj = Any()
+                var downgradeSrc = IdentityHashMap<Any?, Any?>()
+                for (attempt in 0 until 64) {
+                    val candidate = Any()
+                    val probe =
+                        IdentityHashMap<Any?, Any?>().apply {
+                            put(candidate, linkedMapOf<Any?, Any?>("plain" to "v"))
+                            put(s1, "one")
+                            put(s2, "two")
+                        }
+                    if (probe.keys.first() === candidate) {
+                        orderedObj = candidate
+                        downgradeSrc = probe
+                        break
+                    }
+                }
+                (downgradeSrc.keys.first() === orderedObj) shouldBe true
+                val downgradeTarget = IdentityHashMap<Any?, Any?>()
+                downgradeTarget[orderedObj] = downgradeTarget
+                val outDowngrade =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to downgradeTarget,
+                            "[a]" to downgradeSrc,
+                        )
+                    )
+                val aDowngrade = outDowngrade["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                aDowngrade.size shouldBe 4
+                (aDowngrade[orderedObj] === aDowngrade) shouldBe true
+                aDowngrade[s1] shouldBe "one"
+                aDowngrade[s2] shouldBe "two"
+                aDowngrade.entries.single { it.key == "plain" }.value shouldBe "v"
+
+                // 7. Deeply nested shared IdentityHashMap with per-level numeric and non-numeric
+                // writes
+                // keeps per-frame snapshots scoped to source keys (O(|input|) heap and time).
+                val sharedDepth = 4000
+                val sharedKeys = Array(sharedDepth) { i -> i.toString() }
+                val sharedPure = IdentityHashMap<Any?, Any?>(sharedDepth * 2)
+                var nestedInterleaved: MutableMap<Any?, Any?> = linkedMapOf("end" to "value")
+                for (i in sharedDepth - 1 downTo 0) {
+                    sharedPure[sharedKeys[i]] = sharedPure
+                    val wrap = LinkedHashMap<Any?, Any?>(4)
+                    wrap["9000$i"] = "pad"
+                    wrap[sharedKeys[i]] = nestedInterleaved
+                    nestedInterleaved = wrap
+                }
+                val aShared =
+                    decode(
+                            linkedMapOf<String, Any?>(
+                                "a" to sharedPure,
+                                "[a]" to nestedInterleaved,
+                            )
+                        )["a"]
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                aShared.size shouldBe sharedDepth * 2 + 1
+                aShared["end"] shouldBe "value"
+                (aShared[sharedKeys[0]] === aShared) shouldBe true
+                (aShared[sharedKeys[sharedDepth - 1]] === aShared) shouldBe true
             }
 
             test(
