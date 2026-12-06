@@ -149,7 +149,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         }
     }
 
-    return Utils.compact(obj, options.allowSparseLists)
+    return Utils.compact(obj, options.allowSparseLists, copyState)
 }
 
 /**

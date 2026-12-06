@@ -1835,7 +1835,8 @@ class UtilsSpec :
                 (outA["p"] as Map<*, *>)["extra"] shouldBe "1"
                 aliased.containsKey("extra") shouldBe false
 
-                // Shared TreeMap that must widen does not get half-mutated before widening.
+                // Shared TreeMap that widens preserves aliases and self-cycles without mutating
+                // caller input.
                 val bigNumCmp =
                     Comparator<Any?> { a, b ->
                         val sa = a.toString()
@@ -1847,6 +1848,7 @@ class UtilsSpec :
                 val ov = decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<Map<*, *>>()
                 val sharedTree =
                     TreeMap<Any?, Any?>(bigNumCmp).apply { put("09007199254740992", "explicit") }
+                sharedTree["self"] = sharedTree
                 val outSharedTree =
                     decode(
                         linkedMapOf<String, Any?>(
@@ -1855,14 +1857,111 @@ class UtilsSpec :
                             "[a]" to ov,
                         )
                     )
-                outSharedTree["a"].shouldBeInstanceOf<Utils.OverflowMap>() shouldBe
-                    mapOf(
-                        "09007199254740992" to "explicit",
-                        "9007199254740991" to "x",
-                        "9007199254740992" to "y",
+                val widenedA = outSharedTree["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+                (widenedA === outSharedTree["b"]) shouldBe true
+                (widenedA === widenedA["self"]) shouldBe true
+                widenedA["09007199254740992"] shouldBe "explicit"
+                widenedA["9007199254740991"] shouldBe "x"
+                widenedA["9007199254740992"] shouldBe "y"
+                sharedTree.size shouldBe 2
+
+                // Standard LinkedHashMap widening to IdentityHashMap preserves aliases & cycles.
+                val wideningShared = linkedMapOf<String, Any?>("k" to "1")
+                wideningShared["self"] = wideningShared
+                val markerKey = Any()
+                val idRight = IdentityHashMap<Any?, Any?>().apply { put(markerKey, "z") }
+                val outWidenedId =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to wideningShared,
+                            "b" to wideningShared,
+                            "[a]" to idRight,
+                        )
                     )
-                outSharedTree["b"].shouldBeInstanceOf<TreeMap<*, *>>() shouldBe
-                    mapOf("09007199254740992" to "explicit")
+                val idA = outWidenedId["a"] as Map<*, *>
+                (idA === outWidenedId["b"]) shouldBe true
+                (idA === idA["self"]) shouldBe true
+                idA["k"] shouldBe "1"
+                idA[markerKey] shouldBe "z"
+                wideningShared.containsKey(markerKey) shouldBe false
+
+                // Aliased map merge reads live updates to later source entries (matching Node).
+                val liveShared =
+                    linkedMapOf<String, Any?>(
+                        "first" to linkedMapOf<String, Any?>("second" to "mutated"),
+                        "second" to "old",
+                    )
+                val outLive =
+                    decode(linkedMapOf<String, Any?>("a[first]" to liveShared, "[a]" to liveShared))
+                outLive shouldBe
+                    mapOf(
+                        "a" to
+                            mapOf(
+                                "first" to
+                                    mapOf(
+                                        "first" to mapOf("second" to "mutated"),
+                                        "second" to listOf("old", "mutated"),
+                                    ),
+                                "second" to listOf("old", "mutated"),
+                            )
+                    )
+                liveShared["second"] shouldBe "old"
+
+                // Aliased source list growth does not visit newly appended elements.
+                val sharedList = mutableListOf<Any?>(mutableListOf<Any?>("v"))
+                val outList =
+                    decode(linkedMapOf<String, Any?>("a[0]" to sharedList, "[a]" to sharedList))
+                outList shouldBe mapOf("a" to listOf(listOf(listOf("v"), "v")))
+                sharedList shouldBe listOf(listOf("v"))
+
+                // Self-referential top-level input completes without mutating caller.
+                val topSelf = linkedMapOf<String, Any?>()
+                topSelf["a"] = topSelf
+                topSelf["a[x]"] = "y"
+                val outTopSelf = decode(topSelf)
+                outTopSelf.keys.toList() shouldBe listOf("a")
+                val topA = outTopSelf["a"] as Map<*, *>
+                topA["x"] shouldBe "y"
+                topA["a[x]"] shouldBe "y"
+                (topA["a"] === topA) shouldBe true
+                topSelf.containsKey("x") shouldBe false
+
+                // TreeMap collision between two incoming keys (D9 overflow & empty natural-order
+                // CCE) widens upfront while keeping aliases consistent.
+                val incomingOverflow =
+                    Utils.OverflowMap().apply {
+                        put("1", "canon")
+                        put("01", "leadingZero")
+                        maxIndex = 21L
+                    }
+                val treeForIncoming = TreeMap<Any?, Any?>(bigNumCmp).apply { put("5", "five") }
+                val outIncomingCollision =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to treeForIncoming,
+                            "b" to treeForIncoming,
+                            "[a]" to incomingOverflow,
+                        )
+                    )
+                val incA = outIncomingCollision["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+                (incA === outIncomingCollision["b"]) shouldBe true
+                incA shouldBe mapOf("5" to "five", "1" to "canon", "01" to "leadingZero")
+                treeForIncoming shouldBe mapOf("5" to "five")
+
+                val emptyNaturalTree = TreeMap<Any?, Any?>()
+                val mixedIncoming = linkedMapOf<Any?, Any?>("k" to "s", 42 to "n")
+                val outEmptyTree =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to emptyNaturalTree,
+                            "b" to emptyNaturalTree,
+                            "[a]" to mixedIncoming,
+                        )
+                    )
+                val emptyA = outEmptyTree["a"] as Map<*, *>
+                (emptyA === outEmptyTree["b"]) shouldBe true
+                emptyA shouldBe mapOf("k" to "s", 42 to "n")
+                emptyNaturalTree.isEmpty() shouldBe true
             }
 
             test(
