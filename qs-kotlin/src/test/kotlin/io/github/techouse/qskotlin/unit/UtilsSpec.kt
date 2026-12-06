@@ -2464,6 +2464,79 @@ class UtilsSpec :
                 legacyRes.entries.single { it.key == "flag0" }.value shouldBe true
                 legacyRes.entries.single { it.key == "flag1999" }.value shouldBe true
                 (legacyRes["tail"] as Map<*, *>)["end"] shouldBe "ok"
+
+                // 9. Compatible right-hand TreeMap preserves its comparator even when keys compare
+                // equal under Object.equals().
+                val rankRight =
+                    TreeMap<EqualBox, Any?>(compareBy { it.order }).apply {
+                        put(EqualBox("same", 1), "first")
+                        put(EqualBox("same", 2), "rhs")
+                    }
+                val rankLeft = linkedMapOf<Any?, Any?>(EqualBox("same", 2) to "lhs")
+                val rankOut =
+                    decode(linkedMapOf<String, Any?>("a" to rankLeft, "[a]" to rankRight))["a"]
+                        .shouldBeInstanceOf<TreeMap<*, *>>()
+                rankOut.size shouldBe 2
+                rankOut[EqualBox("same", 1)] shouldBe "first"
+                rankOut[EqualBox("same", 2)] shouldBe listOf("lhs", "rhs")
+
+                // 10. In-place insertion of the first String key into an aliased IdentityHashMap
+                // source upgrades the parent merge target to IdentityHashMap.
+                val aliasKey = Any()
+                val aliasRight = IdentityHashMap<Any?, Any?>()
+                aliasRight[aliasKey] = listOf("spawned")
+                val aliasLeft =
+                    linkedMapOf<Any?, Any?>(
+                        String("tag".toCharArray()) to "left",
+                        aliasKey to aliasRight,
+                    )
+                val aliasOut =
+                    decode(
+                            linkedMapOf<String, Any?>(
+                                "a" to aliasLeft,
+                                "[a]" to aliasRight,
+                                "a[tag]" to "later",
+                            )
+                        )["a"]
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                aliasOut.entries.count { it.key == "tag" } shouldBe 2
+
+                // 11. Generated overflow appends above MAX_SAFE_ARRAY_INDEX reuse metadata in
+                // place.
+                val genSeed =
+                    decode("a[9007199254740991]=seed")["a"].shouldBeInstanceOf<Map<*, *>>()
+                val genShared = IdentityHashMap<Any?, Any?>(scalarDepth * 2)
+                genShared["seed"] = genShared
+                var genNested: MutableMap<Any?, Any?> = linkedMapOf("end" to "ok")
+                for (i in scalarDepth - 1 downTo 0) {
+                    genShared[scalarKeys[i]] = genShared
+                    val wrap = LinkedHashMap<Any?, Any?>(4)
+                    wrap[scalarKeys[i]] = "gen$i"
+                    if (i + 1 < scalarDepth) {
+                        wrap[scalarKeys[i + 1]] = genNested
+                    } else {
+                        wrap["tail"] = genNested
+                    }
+                    genNested = wrap
+                }
+                val genRes =
+                    decode(
+                            linkedMapOf<String, Any?>(
+                                "a" to genShared,
+                                "[a]" to
+                                    linkedMapOf<Any?, Any?>(
+                                        "seed" to genSeed,
+                                        scalarKeys[0] to genNested,
+                                    ),
+                            )
+                        )["a"]
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                Utils.isOverflow(genRes) shouldBe true
+                genRes.entries.single { it.key == "9007199254740992" }.value shouldBe "gen0"
+                genRes.entries
+                    .single { it.key == (9_007_199_254_740_991L + scalarDepth).toString() }
+                    .value shouldBe "gen${scalarDepth - 1}"
+                (genRes["tail"] as Map<*, *>)["end"] shouldBe "ok"
             }
 
             test(

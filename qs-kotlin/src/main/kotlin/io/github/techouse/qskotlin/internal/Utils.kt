@@ -1303,6 +1303,8 @@ internal object Utils {
         }
 
         val liveUniqueNumericKeys = IdentityHashMap<Map<*, *>, HashMap<String, String?>>()
+        val identityMapsWithStringKeys: MutableSet<Map<*, *>> =
+            Collections.newSetFromMap(IdentityHashMap())
 
         fun isNumericStartingString(key: Any?): Boolean =
             key is String && key.isNotEmpty() && key[0] in '0'..'9'
@@ -1337,7 +1339,10 @@ internal object Utils {
                     liveUniqueNumericKeys[map] = unique
                 }
 
-        fun recordLiveNumericKey(map: Map<*, *>, key: Any?) {
+        fun recordWrittenKey(map: Map<*, *>, key: Any?) {
+            if (key is String && map is IdentityHashMap<*, *>) {
+                identityMapsWithStringKeys.add(map)
+            }
             if (!isNumericStartingString(key)) return
             val unique = liveUniqueNumericKeys[map] ?: return
             val s = key as String
@@ -1355,12 +1360,13 @@ internal object Utils {
         fun sourceNeedsHybridIdentity(source: Map<*, *>): Boolean =
             source is IdentityHashMap<*, *> ||
                 source is HybridIdentityMap ||
-                mapHasEqualDistinctKeys(source)
+                (source !is SortedMap<*, *> && mapHasEqualDistinctKeys(source))
 
         fun onTargetWidened(oldMap: Map<*, *>, newMap: MutableMap<Any?, Any?>) {
             if (oldMap === newMap) return
             liveUniqueNumericKeys.remove(oldMap)
             liveUniqueNumericKeys.remove(newMap)
+            identityMapsWithStringKeys.remove(oldMap)
             val indexMap = framesByActiveObj ?: return
             val affected = indexMap.remove(oldMap) ?: return
             val oldIsStandard =
@@ -1858,7 +1864,7 @@ internal object Utils {
                                             isOverflow = true,
                                             isConflict = false,
                                         )
-                                    recordLiveNumericKey(targetMap, nextStr)
+                                    recordWrittenKey(targetMap, nextStr)
                                     recordWidened(oldTargetMap, targetMap, copyState)
                                     onTargetWidened(oldTargetMap, targetMap)
                                     updateOverflowMaxIndex(targetMap, next)
@@ -1899,7 +1905,7 @@ internal object Utils {
                                             isOverflow = false,
                                             isConflict = true,
                                         )
-                                    recordLiveNumericKey(targetMap, nextStr)
+                                    recordWrittenKey(targetMap, nextStr)
                                     recordWidened(oldTargetMap, targetMap, copyState)
                                     onTargetWidened(oldTargetMap, targetMap)
                                     setConflictMaxIndex(targetMap, next)
@@ -1951,7 +1957,7 @@ internal object Utils {
                                         legacyKey,
                                         true,
                                     )
-                                recordLiveNumericKey(mutableTarget, legacyKey)
+                                recordWrittenKey(mutableTarget, legacyKey)
                                 recordWidened(oldMutableTarget, mutableTarget, copyState)
                                 onTargetWidened(oldMutableTarget, mutableTarget)
                                 finishFrame(frame, mutableTarget)
@@ -2071,69 +2077,71 @@ internal object Utils {
                                 isConflict = resultIsConflict,
                             )
                         }
-                    if (!reusedInPlace && targetIsCopied) {
-                        recordWidened(currentTarget, mergeTarget, copyState)
-                        onTargetWidened(currentTarget, mergeTarget)
-                    }
+                    if (!reusedInPlace) {
+                        if (targetIsCopied) {
+                            recordWidened(currentTarget, mergeTarget, copyState)
+                            onTargetWidened(currentTarget, mergeTarget)
+                        }
 
-                    if (targetIsOverflow) {
-                        val initMax = getOverflowMaxIndex(currentTarget)!!
-                        val targetGen = getOverflowGeneratedIndices(currentTarget)
-                        val initGen =
-                            if (!targetGen.isNullOrEmpty()) {
-                                val targetMaxDigits = initMax.toString().length
-                                val targetRefs = getOverflowGeneratedKeyRefs(currentTarget)
-                                val live = LinkedHashSet<Long>()
-                                for (k in normalizedTarget.keys) {
-                                    if (k is String) {
-                                        val parsed = parseGeneratedIndex(k, targetMaxDigits)
-                                        if (
-                                            parsed != null &&
-                                                parsed in targetGen &&
-                                                (currentTarget !is IdentityHashMap<*, *> ||
-                                                    (targetRefs != null && k in targetRefs))
-                                        ) {
-                                            live.add(parsed)
-                                        }
-                                    }
-                                }
-                                live.ifEmpty { null }
-                            } else {
-                                null
-                            }
-
-                        val initRefs =
-                            if (mergeTarget is IdentityHashMap<*, *> && initGen != null) {
-                                if (currentTarget is IdentityHashMap<*, *>) {
-                                    val srcRefs = getOverflowGeneratedKeyRefs(currentTarget)
-                                    val liveRefs =
-                                        Collections.newSetFromMap(
-                                            IdentityHashMap<String, Boolean>()
-                                        )
-                                    if (srcRefs != null) {
-                                        for (k in normalizedTarget.keys) {
-                                            if (k is String && k in srcRefs) {
-                                                liveRefs.add(k)
+                        if (targetIsOverflow) {
+                            val initMax = getOverflowMaxIndex(currentTarget)!!
+                            val targetGen = getOverflowGeneratedIndices(currentTarget)
+                            val initGen =
+                                if (!targetGen.isNullOrEmpty()) {
+                                    val targetMaxDigits = initMax.toString().length
+                                    val targetRefs = getOverflowGeneratedKeyRefs(currentTarget)
+                                    val live = LinkedHashSet<Long>()
+                                    for (k in normalizedTarget.keys) {
+                                        if (k is String) {
+                                            val parsed = parseGeneratedIndex(k, targetMaxDigits)
+                                            if (
+                                                parsed != null &&
+                                                    parsed in targetGen &&
+                                                    (currentTarget !is IdentityHashMap<*, *> ||
+                                                        (targetRefs != null && k in targetRefs))
+                                            ) {
+                                                live.add(parsed)
                                             }
                                         }
                                     }
-                                    liveRefs.ifEmpty { null }
+                                    live.ifEmpty { null }
                                 } else {
-                                    seedGeneratedKeyRefsFromKeys(
-                                        normalizedTarget.keys,
-                                        initMax,
-                                        initGen,
-                                    )
+                                    null
                                 }
-                            } else {
-                                null
-                            }
 
-                        setOverflowMeta(mergeTarget, initMax, initGen, initRefs)
-                    }
+                            val initRefs =
+                                if (mergeTarget is IdentityHashMap<*, *> && initGen != null) {
+                                    if (currentTarget is IdentityHashMap<*, *>) {
+                                        val srcRefs = getOverflowGeneratedKeyRefs(currentTarget)
+                                        val liveRefs =
+                                            Collections.newSetFromMap(
+                                                IdentityHashMap<String, Boolean>()
+                                            )
+                                        if (srcRefs != null) {
+                                            for (k in normalizedTarget.keys) {
+                                                if (k is String && k in srcRefs) {
+                                                    liveRefs.add(k)
+                                                }
+                                            }
+                                        }
+                                        liveRefs.ifEmpty { null }
+                                    } else {
+                                        seedGeneratedKeyRefsFromKeys(
+                                            normalizedTarget.keys,
+                                            initMax,
+                                            initGen,
+                                        )
+                                    }
+                                } else {
+                                    null
+                                }
 
-                    if (resultIsConflict) {
-                        setConflictMaxIndex(mergeTarget, getConflictMaxIndex(currentTarget)!!)
+                            setOverflowMeta(mergeTarget, initMax, initGen, initRefs)
+                        }
+
+                        if (resultIsConflict) {
+                            setConflictMaxIndex(mergeTarget, getConflictMaxIndex(currentTarget)!!)
+                        }
                     }
 
                     frame.mergeTarget = mergeTarget
@@ -2171,6 +2179,15 @@ internal object Utils {
                         frame.sourceRequiresPureIdentity = livePure
                         frame.sourceRequiresHybridIdentity =
                             !livePure && sourceNeedsHybridIdentity(liveSourceMap)
+                    }
+                    if (
+                        !frame.sourceRequiresPureIdentity &&
+                            identityMapsWithStringKeys.isNotEmpty() &&
+                            liveSourceMap is IdentityHashMap<*, *> &&
+                            liveSourceMap in identityMapsWithStringKeys
+                    ) {
+                        frame.sourceRequiresPureIdentity = true
+                        frame.sourceRequiresHybridIdentity = false
                     }
                     val needsPureIdentity =
                         frame.sourceRequiresPureIdentity && mergeTarget !is IdentityHashMap<*, *>
@@ -2282,7 +2299,7 @@ internal object Utils {
                         if (!widenNeeded && !contains && mergeTarget is SortedMap<*, *>) {
                             try {
                                 mergeTarget[effectiveKey] = entryValue
-                                recordLiveNumericKey(mergeTarget, effectiveKey)
+                                recordWrittenKey(mergeTarget, effectiveKey)
                             } catch (_: ClassCastException) {
                                 widenNeeded = true
                             } catch (_: NullPointerException) {
@@ -2290,7 +2307,7 @@ internal object Utils {
                             }
                         } else if (!widenNeeded && !contains) {
                             mergeTarget[effectiveKey] = entryValue
-                            recordLiveNumericKey(mergeTarget, effectiveKey)
+                            recordWrittenKey(mergeTarget, effectiveKey)
                         }
 
                         if (widenNeeded) {
@@ -2357,7 +2374,7 @@ internal object Utils {
                                                 as MutableMap<Any?, Any?>
                                         frame.mergeTarget = activeTarget
                                         activeTarget[writeKey] = value
-                                        recordLiveNumericKey(activeTarget, writeKey)
+                                        recordWrittenKey(activeTarget, writeKey)
                                         val activeSource =
                                             frame.sourceMap?.let {
                                                 resolveReplacement(it, copyState) as Map<*, *>
