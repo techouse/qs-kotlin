@@ -2537,6 +2537,24 @@ class UtilsSpec :
                     .single { it.key == (9_007_199_254_740_991L + scalarDepth).toString() }
                     .value shouldBe "gen${scalarDepth - 1}"
                 (genRes["tail"] as Map<*, *>)["end"] shouldBe "ok"
+
+                // 12. Repeatedly reusing an aliased IdentityHashMap with a late String marker
+                // caches hasStringKey in O(1) without rescanning at every depth.
+                val marker = String(charArrayOf('m'))
+                val objKeys = Array(2000) { Any() }
+                val aliasedId = IdentityHashMap<Any?, Any?>(2001)
+                aliasedId[marker] = "kept"
+                for (k in objKeys) aliasedId[k] = aliasedId
+                var objChain: Map<Any?, Any?> = linkedMapOf("done" to "yes")
+                for (i in objKeys.indices.reversed()) {
+                    objChain = linkedMapOf(objKeys[i] to objChain)
+                }
+                val aliasedRes =
+                    decode(linkedMapOf<String, Any?>("a" to aliasedId, "[a]" to objChain))["a"]
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                aliasedRes.size shouldBe 2002
+                aliasedRes[marker] shouldBe "kept"
+                aliasedRes.entries.single { it.key == "done" }.value shouldBe "yes"
             }
 
             test(

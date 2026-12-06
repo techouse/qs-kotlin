@@ -441,6 +441,9 @@ internal object Utils {
         isOverflow: Boolean = false,
         isConflict: Boolean = false,
         populateLeft: Boolean = true,
+        identityHasStringKey: (IdentityHashMap<*, *>) -> Boolean = {
+            it.keys.any { k -> k is String }
+        },
     ): MutableMap<Any?, Any?> {
         fun standardMap(): MutableMap<Any?, Any?> =
             when {
@@ -463,8 +466,8 @@ internal object Utils {
         val rightIsIdentity = right is IdentityHashMap<*, *>
         if (
             (right == null && leftIsIdentity) ||
-                (leftIsIdentity && left.keys.any { it is String }) ||
-                (rightIsIdentity && right.keys.any { it is String }) ||
+                (leftIsIdentity && identityHasStringKey(left)) ||
+                (rightIsIdentity && identityHasStringKey(right)) ||
                 mapHasEqualDistinctStringKeys(left) ||
                 (right != null && mapHasEqualDistinctStringKeys(right))
         ) {
@@ -542,6 +545,9 @@ internal object Utils {
         left: Map<*, *>,
         right: Map<*, *>?,
         resultIsOverflow: Boolean,
+        identityHasStringKey: (IdentityHashMap<*, *>) -> Boolean = {
+            it.keys.any { k -> k is String }
+        },
     ): Boolean {
         val leftIsIdentity = left is IdentityHashMap<*, *>
         val rightIsIdentity = right is IdentityHashMap<*, *>
@@ -549,8 +555,8 @@ internal object Utils {
         // Step 1: Pure identity required?
         if (
             (right == null && leftIsIdentity) ||
-                (leftIsIdentity && left.keys.any { it is String }) ||
-                (rightIsIdentity && right.keys.any { it is String }) ||
+                (leftIsIdentity && identityHasStringKey(left)) ||
+                (rightIsIdentity && identityHasStringKey(right)) ||
                 mapHasEqualDistinctStringKeys(left) ||
                 (right != null && mapHasEqualDistinctStringKeys(right))
         ) {
@@ -1305,6 +1311,20 @@ internal object Utils {
         val liveUniqueNumericKeys = IdentityHashMap<Map<*, *>, HashMap<String, String?>>()
         val identityMapsWithStringKeys: MutableSet<Map<*, *>> =
             Collections.newSetFromMap(IdentityHashMap())
+        val identityMapsWithoutStringKeys: MutableSet<Map<*, *>> =
+            Collections.newSetFromMap(IdentityHashMap())
+
+        fun identityMapHasStringKey(map: IdentityHashMap<*, *>): Boolean {
+            if (map in identityMapsWithStringKeys) return true
+            if (map in identityMapsWithoutStringKeys) return false
+            val hasStr = map.keys.any { it is String }
+            if (hasStr) {
+                identityMapsWithStringKeys.add(map)
+            } else {
+                identityMapsWithoutStringKeys.add(map)
+            }
+            return hasStr
+        }
 
         fun isNumericStartingString(key: Any?): Boolean =
             key is String && key.isNotEmpty() && key[0] in '0'..'9'
@@ -1341,6 +1361,7 @@ internal object Utils {
 
         fun recordWrittenKey(map: Map<*, *>, key: Any?) {
             if (key is String && map is IdentityHashMap<*, *>) {
+                identityMapsWithoutStringKeys.remove(map)
                 identityMapsWithStringKeys.add(map)
             }
             if (!isNumericStartingString(key)) return
@@ -1354,7 +1375,7 @@ internal object Utils {
         }
 
         fun sourceNeedsPureIdentity(source: Map<*, *>): Boolean =
-            (source is IdentityHashMap<*, *> && source.keys.any { it is String }) ||
+            (source is IdentityHashMap<*, *> && identityMapHasStringKey(source)) ||
                 mapHasEqualDistinctStringKeys(source)
 
         fun sourceNeedsHybridIdentity(source: Map<*, *>): Boolean =
@@ -1367,6 +1388,7 @@ internal object Utils {
             liveUniqueNumericKeys.remove(oldMap)
             liveUniqueNumericKeys.remove(newMap)
             identityMapsWithStringKeys.remove(oldMap)
+            identityMapsWithoutStringKeys.remove(oldMap)
             val indexMap = framesByActiveObj ?: return
             val affected = indexMap.remove(oldMap) ?: return
             val oldIsStandard =
@@ -1792,6 +1814,7 @@ internal object Utils {
                                                     currentTarget,
                                                     keyCheckMap,
                                                     targetIsOverflow,
+                                                    ::identityMapHasStringKey,
                                                 ))
                                     @Suppress("UNCHECKED_CAST")
                                     val mergeTarget: MutableMap<Any?, Any?> =
@@ -1803,6 +1826,8 @@ internal object Utils {
                                                     right = keyCheckMap,
                                                     isOverflow = targetIsOverflow,
                                                     isConflict = targetIsConflict,
+                                                    identityHasStringKey =
+                                                        ::identityMapHasStringKey,
                                                 )
                                                 .also { copyMapMetadata(currentTarget, it) }
                                         }
@@ -2063,7 +2088,12 @@ internal object Utils {
                     val reusedInPlace =
                         targetIsCopied &&
                             currentTarget is MutableMap<*, *> &&
-                            canReuseMapInPlace(currentTarget, currentSource, resultIsOverflow)
+                            canReuseMapInPlace(
+                                currentTarget,
+                                currentSource,
+                                resultIsOverflow,
+                                ::identityMapHasStringKey,
+                            )
 
                     @Suppress("UNCHECKED_CAST")
                     val mergeTarget: MutableMap<Any?, Any?> =
@@ -2075,6 +2105,7 @@ internal object Utils {
                                 right = currentSource,
                                 isOverflow = resultIsOverflow,
                                 isConflict = resultIsConflict,
+                                identityHasStringKey = ::identityMapHasStringKey,
                             )
                         }
                     if (!reusedInPlace) {
