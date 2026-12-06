@@ -1962,6 +1962,87 @@ class UtilsSpec :
                 (emptyA === outEmptyTree["b"]) shouldBe true
                 emptyA shouldBe mapOf("k" to "s", 42 to "n")
                 emptyNaturalTree.isEmpty() shouldBe true
+
+                // Top-level IdentityHashMap with distinct equal-text String keys retains both
+                // entries.
+                val k1 = String("a[leaf]".toCharArray())
+                val k2 = String("a[leaf]".toCharArray())
+                val topId =
+                    IdentityHashMap<Any?, Any?>().apply {
+                        put(k1, "one")
+                        put(k2, "two")
+                    }
+                decode(topId) shouldBe mapOf("a" to mapOf("leaf" to listOf("one", "two")))
+
+                // Widening inside an active meeting cycle migrates ancestor active pairs too.
+                val tCycle = linkedMapOf<String, Any?>("v" to "left")
+                tCycle["w"] = tCycle
+                tCycle["self"] = tCycle
+                val cycleMarker = Any()
+                val sCycle =
+                    linkedMapOf<String, Any?>(
+                        "w" to IdentityHashMap<Any?, Any?>().apply { put(cycleMarker, "z") },
+                        "v" to "right",
+                    )
+                sCycle["self"] = sCycle
+                val outCycle = decode(linkedMapOf<String, Any?>("a" to tCycle, "[a]" to sCycle))
+                val aCycle = outCycle["a"] as Map<*, *>
+                aCycle["v"] shouldBe listOf("left", "right")
+                aCycle[cycleMarker] shouldBe "z"
+                (aCycle["self"] === aCycle) shouldBe true
+                (aCycle["w"] === aCycle) shouldBe true
+
+                // Resumed ancestor merge preserves live overflow maxIndex updated during widening.
+                @Suppress("UNCHECKED_CAST")
+                val tOv = decode("a[20]=x")["a"] as MutableMap<Any?, Any?>
+                tOv["self"] = tOv
+                val ovObjKey = Any()
+                val ovRhs =
+                    IdentityHashMap<Any?, Any?>().apply {
+                        put(ovObjKey, "m")
+                        put("100", "y")
+                    }
+                val outOv =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to tOv,
+                            "[a]" to linkedMapOf<String, Any?>("self" to ovRhs),
+                            "alias" to tOv,
+                            "[alias]" to "tail",
+                        )
+                    )
+                val aOv = outOv["a"] as Map<*, *>
+                (aOv === outOv["alias"]) shouldBe true
+                val byValue = LinkedHashMap<Any?, Any?>(aOv)
+                (byValue["self"] === aOv) shouldBe true
+                byValue["20"] shouldBe "x"
+                byValue["100"] shouldBe "y"
+                byValue[ovObjKey] shouldBe "m"
+                byValue["101"] shouldBe "tail"
+                byValue.containsKey("21") shouldBe false
+
+                // Map-target / list-source merge reads live list updates (matching Node v6.17.1).
+                val listSource =
+                    mutableListOf<Any?>(
+                        linkedMapOf<String, Any?>(
+                            "m" to
+                                mutableListOf<Any?>(null, linkedMapOf<String, Any?>("x" to "new"))
+                        ),
+                        mutableListOf<Any?>("old"),
+                    )
+                val outMixed =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to
+                                linkedMapOf<String, Any?>(
+                                    "0" to linkedMapOf<String, Any?>("m" to listSource)
+                                ),
+                            "[a]" to listSource,
+                        )
+                    )
+                val mixedA = outMixed["a"] as Map<*, *>
+                mixedA["1"] shouldBe mapOf("0" to "old", "x" to "new")
+                listSource[1] shouldBe listOf("old")
             }
 
             test(

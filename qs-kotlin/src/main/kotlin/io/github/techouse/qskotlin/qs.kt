@@ -52,11 +52,9 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     val copyState: Utils.CopyState? = if (!decodeFromString) Utils.CopyState() else null
 
     val tempObj: MutableMap<String, Any?>? =
-        when (input) {
-            is String -> Decoder.parseQueryStringValues(input, options)
-            is Map<*, *> -> Utils.copyTopLevelInput(input, copyState!!)
-            else -> null
-        }
+        if (input is String) Decoder.parseQueryStringValues(input, options) else null
+    val structuredEntries: List<Pair<String, Any?>>? =
+        if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
 
     if (decodeFromString && tempObj?.isNotEmpty() == true) {
         val allowDots = options.getAllowDots
@@ -68,7 +66,11 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
 
     var obj = mutableMapOf<String, Any?>()
 
-    if (tempObj?.isNotEmpty() == true) {
+    val hasEntries =
+        if (decodeFromString) tempObj?.isNotEmpty() == true
+        else structuredEntries?.isNotEmpty() == true
+
+    if (hasEntries) {
         val structuredRoots =
             if (decodeFromString) {
                 fun leadingStructuredRoot(key: String): String {
@@ -88,7 +90,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 }
 
                 buildSet {
-                    for (key in tempObj.keys) {
+                    for (key in tempObj!!.keys) {
                         val bracketIndex = key.indexOf('[').takeIf { it >= 0 } ?: Int.MAX_VALUE
                         val hasPercent = key.indexOf('%') >= 0
                         val dotIndex =
@@ -121,13 +123,13 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 emptySet()
             }
 
-        for ((key, value) in tempObj) {
+        fun processEntry(key: String, value: Any?) {
             if (decodeFromString) {
                 val hasStructuredKeySyntax = hasStructuredSyntax(key, options.getAllowDots)
 
                 if (!hasStructuredKeySyntax && key !in structuredRoots) {
                     obj[key] = value
-                    continue
+                    return
                 }
             }
 
@@ -136,7 +138,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             if (obj.isEmpty() && parsed is MutableMap<*, *>) {
                 @Suppress("UNCHECKED_CAST")
                 obj = parsed as MutableMap<String, Any?>
-                continue
+                return
             }
 
             // Structured-input active-pair cycle guard (post-v6.17.1 safety exception from
@@ -146,6 +148,16 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             obj =
                 Utils.merge(obj, parsed, options, copyState, activePairs)
                     as MutableMap<String, Any?>
+        }
+
+        if (decodeFromString) {
+            for ((key, value) in tempObj!!) {
+                processEntry(key, value)
+            }
+        } else {
+            for ((key, value) in structuredEntries!!) {
+                processEntry(key, value)
+            }
         }
     }
 

@@ -252,12 +252,15 @@ internal object Utils {
         class ListTask(val source: List<*>, val target: MutableList<Any?>) : CopyTask
     }
 
-    internal fun copyTopLevelInput(input: Map<*, *>, state: CopyState): MutableMap<String, Any?> {
-        val result = LinkedHashMap<String, Any?>(input.size)
+    internal fun copyTopLevelInputEntries(
+        input: Map<*, *>,
+        state: CopyState,
+    ): List<Pair<String, Any?>> {
+        val entries = ArrayList<Pair<String, Any?>>(input.size)
         for ((k, v) in input) {
-            result[k.toString()] = copyInputValue(v, state)
+            entries.add(k.toString() to copyInputValue(v, state))
         }
-        return result
+        return entries
     }
 
     internal fun copyInputValue(rootValue: Any?, state: CopyState): Any? {
@@ -1174,6 +1177,7 @@ internal object Utils {
         var targetList: MutableList<Any?>? = null,
         var sourceList: List<Any?>? = null,
         var sourceListLength: Int = 0,
+        var sourceListIndices: IntArray? = null,
         var listIndex: Int = 0,
         var targetIsSet: Boolean = false,
         var sawUndefined: Boolean = false,
@@ -1181,10 +1185,6 @@ internal object Utils {
         var sourceMap: Map<*, *>? = null,
         var sourceKeys: List<Any?>? = null,
         var sourceKeyIndex: Int = 0,
-        var isOverflow: Boolean = false,
-        var isConflict: Boolean = false,
-        var overflowMax: Long? = null,
-        var conflictMax: Long? = null,
         var sourceGenIndices: Set<Long>? = null,
         var sourceGenKeyRefs: Set<String>? = null,
         var sourceGenMaxDigits: Int = 0,
@@ -1248,6 +1248,21 @@ internal object Utils {
             frame.onResult(value)
         }
 
+        fun migrateActivePairs(oldObj: Any, newObj: Any) {
+            if (activePairs == null || oldObj === newObj) return
+            for (f in stack) {
+                val pair = f.activePairKey ?: continue
+                if (pair.target === oldObj || pair.source === oldObj) {
+                    activePairs.remove(pair)
+                    val nextTarget = if (pair.target === oldObj) newObj else pair.target
+                    val nextSource = if (pair.source === oldObj) newObj else pair.source
+                    val migrated = MergePairKey(nextTarget, nextSource)
+                    activePairs.add(migrated)
+                    f.activePairKey = migrated
+                }
+            }
+        }
+
         stack.add(
             MergeFrame(
                 target = target,
@@ -1287,7 +1302,7 @@ internal object Utils {
 
         fun buildUniquePreExistingStringKeys(
             mergeTarget: MutableMap<Any?, Any?>,
-            currentSource: Map<*, *>,
+            currentSource: Map<*, *>?,
             isOverflow: Boolean,
             isConflict: Boolean,
         ): Map<String, String?>? {
@@ -1484,13 +1499,80 @@ internal object Utils {
                             }
 
                             is Map<*, *> -> {
+                                if (currentSource is List<*>) {
+                                    val definedIndices = ArrayList<Int>(currentSource.size)
+                                    val definedKeys = ArrayList<String>(currentSource.size)
+                                    for (i in currentSource.indices) {
+                                        if (currentSource[i] !is Undefined) {
+                                            definedIndices.add(i)
+                                            definedKeys.add(i.toString())
+                                        }
+                                    }
+                                    val targetIsOverflow = isOverflow(currentTarget)
+                                    val targetIsConflict =
+                                        !targetIsOverflow && isConflict(currentTarget)
+                                    val keyCheckMap: Map<*, *>? =
+                                        if (currentTarget is SortedMap<*, *>) {
+                                            LinkedHashMap<String, Any?>(definedKeys.size).apply {
+                                                for (k in definedKeys) put(k, null)
+                                            }
+                                        } else {
+                                            null
+                                        }
+                                    val targetIsCopied =
+                                        copyState != null &&
+                                            currentTarget in copyState.copiedContainers
+                                    val reusedInPlace =
+                                        targetIsCopied &&
+                                            currentTarget is MutableMap<*, *> &&
+                                            (keyCheckMap == null ||
+                                                canReuseMapInPlace(
+                                                    currentTarget,
+                                                    keyCheckMap,
+                                                    targetIsOverflow,
+                                                ))
+                                    @Suppress("UNCHECKED_CAST")
+                                    val mergeTarget: MutableMap<Any?, Any?> =
+                                        if (reusedInPlace) {
+                                            currentTarget as MutableMap<Any?, Any?>
+                                        } else {
+                                            createMergeTarget(
+                                                    left = currentTarget,
+                                                    right = keyCheckMap,
+                                                    isOverflow = targetIsOverflow,
+                                                    isConflict = targetIsConflict,
+                                                )
+                                                .also { copyMapMetadata(currentTarget, it) }
+                                        }
+                                    if (!reusedInPlace && targetIsCopied) {
+                                        recordWidened(currentTarget, mergeTarget, copyState)
+                                        migrateActivePairs(currentTarget, mergeTarget)
+                                    }
+                                    frame.mergeTarget = mergeTarget
+                                    frame.sourceMap = null
+                                    frame.sourceList = currentSource
+                                    frame.sourceListIndices = definedIndices.toIntArray()
+                                    frame.sourceKeys = definedKeys
+                                    frame.sourceKeyIndex = 0
+                                    frame.sourceGenIndices = null
+                                    frame.sourceGenKeyRefs = null
+                                    frame.sourceGenMaxDigits = 0
+                                    frame.preExistingUniqueStringKeys =
+                                        buildUniquePreExistingStringKeys(
+                                            mergeTarget,
+                                            null,
+                                            targetIsOverflow,
+                                            targetIsConflict,
+                                        )
+                                    frame.phase = MergePhase.MAP_ITER
+                                    continue
+                                }
                                 if (currentSource is Iterable<*>) {
-                                    val fromNonList = currentSource !is List<*>
                                     val indexedSource = linkedMapOf<String, Any?>()
                                     currentSource.forEachIndexed { index, item ->
                                         if (item !is Undefined) {
                                             indexedSource[index.toString()] =
-                                                unpackIfNeeded(item, fromNonList)
+                                                unpackIfNeeded(item, fromNonListIterable = true)
                                         }
                                     }
                                     frame.source = indexedSource
@@ -1515,6 +1597,7 @@ internal object Utils {
                                             isConflict = false,
                                         )
                                     recordWidened(oldTargetMap, targetMap, copyState)
+                                    migrateActivePairs(oldTargetMap, targetMap)
                                     updateOverflowMaxIndex(targetMap, next)
                                     if (next > MAX_SAFE_ARRAY_INDEX) {
                                         recordGeneratedOverflowKey(targetMap, next, nextStr)
@@ -1547,6 +1630,7 @@ internal object Utils {
                                             isConflict = true,
                                         )
                                     recordWidened(oldTargetMap, targetMap, copyState)
+                                    migrateActivePairs(oldTargetMap, targetMap)
                                     setConflictMaxIndex(targetMap, next)
                                     finishFrame(frame, targetMap)
                                     continue
@@ -1596,6 +1680,7 @@ internal object Utils {
                                         true,
                                     )
                                 recordWidened(oldMutableTarget, mutableTarget, copyState)
+                                migrateActivePairs(oldMutableTarget, mutableTarget)
                                 finishFrame(frame, mutableTarget)
                                 continue
                             }
@@ -1715,20 +1800,9 @@ internal object Utils {
                         }
                     if (!reusedInPlace && targetIsCopied) {
                         recordWidened(currentTarget, mergeTarget, copyState)
-                        val existingPair = frame.activePairKey
-                        if (
-                            activePairs != null &&
-                                existingPair != null &&
-                                existingPair.target === currentTarget
-                        ) {
-                            activePairs.remove(existingPair)
-                            val migrated = MergePairKey(mergeTarget, existingPair.source)
-                            activePairs.add(migrated)
-                            frame.activePairKey = migrated
-                        }
+                        migrateActivePairs(currentTarget, mergeTarget)
                     }
 
-                    var overflowMax: Long? = null
                     if (resultIsOverflow) {
                         var initMax =
                             if (targetIsOverflow) getOverflowMaxIndex(currentTarget)!!
@@ -1743,7 +1817,6 @@ internal object Utils {
                                 if (parsed != null && parsed > initMax) initMax = parsed
                             }
                         }
-                        overflowMax = initMax
 
                         val targetGen =
                             if (targetIsOverflow) getOverflowGeneratedIndices(currentTarget)
@@ -1802,10 +1875,8 @@ internal object Utils {
                         setOverflowMeta(mergeTarget, initMax, initGen, initRefs)
                     }
 
-                    var conflictMax: Long? = null
                     if (resultIsConflict) {
-                        conflictMax = getConflictMaxIndex(currentTarget)!!
-                        setConflictMaxIndex(mergeTarget, conflictMax)
+                        setConflictMaxIndex(mergeTarget, getConflictMaxIndex(currentTarget)!!)
                     }
 
                     val srcGen =
@@ -1821,12 +1892,10 @@ internal object Utils {
 
                     frame.mergeTarget = mergeTarget
                     frame.sourceMap = currentSource
+                    frame.sourceList = null
+                    frame.sourceListIndices = null
                     frame.sourceKeys = currentSource.keys.toList()
                     frame.sourceKeyIndex = 0
-                    frame.isOverflow = resultIsOverflow
-                    frame.isConflict = resultIsConflict
-                    frame.overflowMax = overflowMax
-                    frame.conflictMax = conflictMax
                     frame.sourceGenIndices = srcGen?.ifEmpty { null }
                     frame.sourceGenKeyRefs = srcRefs
                     frame.sourceGenMaxDigits = srcGenMaxDigits
@@ -1846,12 +1915,35 @@ internal object Utils {
                     val mergeTarget =
                         resolveReplacement(frame.mergeTarget!!, copyState) as MutableMap<Any?, Any?>
                     frame.mergeTarget = mergeTarget
+                    val targetIsOverflow = isOverflow(mergeTarget)
+                    val targetIsConflict = !targetIsOverflow && isConflict(mergeTarget)
+                    if (
+                        mergeTarget is IdentityHashMap<*, *> &&
+                            frame.sourceMap !is IdentityHashMap<*, *> &&
+                            (targetIsOverflow || targetIsConflict) &&
+                            frame.preExistingUniqueStringKeys == null
+                    ) {
+                        frame.preExistingUniqueStringKeys =
+                            buildUniquePreExistingStringKeys(
+                                mergeTarget,
+                                frame.sourceMap,
+                                targetIsOverflow,
+                                targetIsConflict,
+                            )
+                    }
                     val sourceKeys = frame.sourceKeys!!
                     if (frame.sourceKeyIndex < sourceKeys.size) {
-                        val key = sourceKeys[frame.sourceKeyIndex++]
-                        val liveSource =
-                            resolveReplacement(frame.sourceMap!!, copyState) as Map<*, *>
-                        val entryValue = resolveReplacement(liveSource[key], copyState)
+                        val keyPos = frame.sourceKeyIndex++
+                        val key = sourceKeys[keyPos]
+                        val rawEntryValue =
+                            if (frame.sourceMap != null) {
+                                val liveSource =
+                                    resolveReplacement(frame.sourceMap!!, copyState) as Map<*, *>
+                                liveSource[key]
+                            } else {
+                                frame.sourceList!![frame.sourceListIndices!![keyPos]]
+                            }
+                        val entryValue = resolveReplacement(rawEntryValue, copyState)
 
                         var effectiveKey: Any? = key
                         val uniquePre = frame.preExistingUniqueStringKeys
@@ -1878,7 +1970,7 @@ internal object Utils {
                             } catch (_: NullPointerException) {
                                 widenNeeded = true
                             }
-                            if (!widenNeeded && contains && frame.isOverflow) {
+                            if (!widenNeeded && contains && targetIsOverflow) {
                                 val matchedKey =
                                     try {
                                         findSortedMapMatchedKey(mergeTarget, effectiveKey)
@@ -1950,8 +2042,8 @@ internal object Utils {
                                             mergeTarget.keys,
                                             remainingKeys,
                                         ) -> HybridIdentityMap()
-                                    frame.isOverflow -> OverflowMap()
-                                    frame.isConflict -> ConflictMap()
+                                    targetIsOverflow -> OverflowMap()
+                                    targetIsConflict -> ConflictMap()
                                     else -> LinkedHashMap(mergeTarget.size + remainingKeys.size)
                                 }
                             for ((k, v) in mergeTarget) {
@@ -1960,52 +2052,38 @@ internal object Utils {
                             transferMetadataOnWiden(
                                 oldMap = mergeTarget,
                                 widened = widened,
-                                isOverflow = frame.isOverflow,
-                                isConflict = frame.isConflict,
-                                overrideOverflowMax = frame.overflowMax,
-                                overrideConflictMax = frame.conflictMax,
+                                isOverflow = targetIsOverflow,
+                                isConflict = targetIsConflict,
                             )
                             recordWidened(mergeTarget, widened, copyState)
-                            val existingPair = frame.activePairKey
-                            if (
-                                activePairs != null &&
-                                    existingPair != null &&
-                                    existingPair.target === mergeTarget
-                            ) {
-                                activePairs.remove(existingPair)
-                                val migrated = MergePairKey(widened, existingPair.source)
-                                activePairs.add(migrated)
-                                frame.activePairKey = migrated
-                            }
+                            migrateActivePairs(mergeTarget, widened)
                             frame.mergeTarget = widened
                             frame.preExistingUniqueStringKeys =
                                 buildUniquePreExistingStringKeys(
                                     widened,
-                                    frame.sourceMap!!,
-                                    frame.isOverflow,
-                                    frame.isConflict,
+                                    frame.sourceMap,
+                                    targetIsOverflow,
+                                    targetIsConflict,
                                 )
                             continue
                         }
 
                         val canonIdx = parseCanonicalIndex(key)
-                        if (
-                            frame.overflowMax != null &&
-                                canonIdx != null &&
-                                canonIdx > frame.overflowMax!!
-                        ) {
-                            frame.overflowMax = canonIdx
+                        if (targetIsOverflow && canonIdx != null) {
+                            val curMax = getOverflowMaxIndex(mergeTarget)
+                            if (curMax == null || canonIdx > curMax) {
+                                updateOverflowMaxIndex(mergeTarget, canonIdx)
+                            }
                         }
-                        if (
-                            frame.conflictMax != null &&
-                                canonIdx != null &&
-                                canonIdx > frame.conflictMax!!
-                        ) {
-                            frame.conflictMax = canonIdx
+                        if (targetIsConflict && canonIdx != null) {
+                            val curConflict = getConflictMaxIndex(mergeTarget)
+                            if (curConflict == null || canonIdx > curConflict) {
+                                setConflictMaxIndex(mergeTarget, canonIdx)
+                            }
                         }
 
                         val srcGen = frame.sourceGenIndices
-                        if (frame.isOverflow && srcGen != null && key is String) {
+                        if (targetIsOverflow && srcGen != null && key is String) {
                             val parsedGen = parseGeneratedIndex(key, frame.sourceGenMaxDigits)
                             val srcRefs = frame.sourceGenKeyRefs
                             if (
@@ -2017,8 +2095,9 @@ internal object Utils {
                                 if (effectiveKey is String) {
                                     recordGeneratedOverflowKey(mergeTarget, parsedGen, effectiveKey)
                                 }
-                                if (frame.overflowMax != null && parsedGen > frame.overflowMax!!) {
-                                    frame.overflowMax = parsedGen
+                                val curMax = getOverflowMaxIndex(mergeTarget)
+                                if (curMax == null || parsedGen > curMax) {
+                                    updateOverflowMaxIndex(mergeTarget, parsedGen)
                                 }
                             }
                         }
@@ -2037,7 +2116,21 @@ internal object Utils {
                                             resolveReplacement(frame.mergeTarget!!, copyState)
                                                 as MutableMap<Any?, Any?>
                                         frame.mergeTarget = activeTarget
-                                        activeTarget[targetKey] = value
+                                        var writeKey = targetKey
+                                        if (
+                                            activeTarget !== mergeTarget &&
+                                                activeTarget is IdentityHashMap<*, *> &&
+                                                writeKey is String &&
+                                                !activeTarget.containsKey(writeKey)
+                                        ) {
+                                            for (k in activeTarget.keys) {
+                                                if (k is String && k == writeKey) {
+                                                    writeKey = k
+                                                    break
+                                                }
+                                            }
+                                        }
+                                        activeTarget[writeKey] = value
                                     },
                                 )
                             )
@@ -2045,15 +2138,7 @@ internal object Utils {
                         continue
                     }
 
-                    val finalTarget = mergeTarget
-                    if (frame.isOverflow && frame.overflowMax != null) {
-                        updateOverflowMaxIndex(finalTarget, frame.overflowMax!!)
-                    }
-                    if (frame.isConflict && frame.conflictMax != null) {
-                        setConflictMaxIndex(finalTarget, frame.conflictMax!!)
-                    }
-
-                    finishFrame(frame, finalTarget)
+                    finishFrame(frame, mergeTarget)
                     continue
                 }
 
