@@ -16,6 +16,7 @@ import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.TreeMap
 
@@ -2113,6 +2114,114 @@ class UtilsSpec :
                 val shiftedLiveProv = Utils.merge("s", liveProvA) as Map<*, *>
                 shiftedLiveProv["0"] shouldBe "s"
                 shiftedLiveProv["9007199254740993"] shouldBe listOf("old", "generated")
+
+                // Source that widens to IdentityHashMap mid-merge preserves distinct equal-text
+                // generated key references instead of coalescing through stale pre-existing keys.
+                val targetGenRef = String("9007199254740992".toCharArray())
+                val srcGenRef = String("9007199254740992".toCharArray())
+                val widenTrigger =
+                    IdentityHashMap<Any?, Any?>().apply { put(String("tag".toCharArray()), "id") }
+                val srcWideningOv =
+                    Utils.OverflowMap().apply {
+                        put("first", widenTrigger)
+                        put(srcGenRef, "fromSource")
+                        maxIndex = 9_007_199_254_740_992L
+                        addGeneratedIndex(9_007_199_254_740_992L)
+                    }
+                val targetIdOv =
+                    IdentityHashMap<Any?, Any?>().apply {
+                        put("first", srcWideningOv)
+                        put(targetGenRef, "fromTarget")
+                    }
+                Utils.setOverflowMeta(
+                    targetIdOv,
+                    9_007_199_254_740_992L,
+                    linkedSetOf(9_007_199_254_740_992L),
+                    Collections.newSetFromMap(IdentityHashMap<String, Boolean>()).apply {
+                        add(targetGenRef)
+                    },
+                )
+                val outSrcWiden =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to targetIdOv,
+                            "[a]" to srcWideningOv,
+                        )
+                    )
+                val srcWidenA = outSrcWiden["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                srcWidenA[targetGenRef] shouldBe "fromTarget"
+                srcWidenA[srcGenRef] shouldBe "fromSource"
+
+                // Deferred overflow promotion on plain target with self-cycle at '20' matches Node.
+                val self20 = linkedMapOf<String, Any?>()
+                self20["20"] = self20
+                val outSelf20 = decode(linkedMapOf<String, Any?>("a" to self20, "a[20]" to "tail"))
+                val aSelf20 = outSelf20["a"] as Map<*, *>
+                aSelf20.keys.toList() shouldBe listOf("20")
+                val slot20 = aSelf20["20"] as List<*>
+                slot20.size shouldBe 2
+                (slot20[0] === aSelf20) shouldBe true
+                slot20[1] shouldBe "tail"
+                Utils.isOverflow(aSelf20) shouldBe true
+
+                // Pre-widening key snapshot prevents 3-way split on generated 9007199254740992
+                // and Map+List canonical '1' when child widens target to IdentityHashMap.
+                @Suppress("UNCHECKED_CAST")
+                val genTarget =
+                    decode("a[9007199254740991]=cap&a=generated")["a"] as MutableMap<Any?, Any?>
+                genTarget["w"] = genTarget
+                val expKey = String("9007199254740992".toCharArray())
+                val laterKey = String("9007199254740992".toCharArray())
+                val rhsPure = IdentityHashMap<Any?, Any?>().apply { put(expKey, "explicit") }
+                val outGenSplit =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to genTarget,
+                            "[a]" to linkedMapOf<Any?, Any?>("w" to rhsPure, laterKey to "later"),
+                        )
+                    )
+                val aGenSplit = outGenSplit["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                val genMatches = aGenSplit.entries.filter { it.key == "9007199254740992" }
+                genMatches.size shouldBe 2
+                genMatches.map { it.value }.toSet() shouldBe
+                    setOf(listOf("generated", "later"), "explicit")
+
+                val kOrig1 = String("1".toCharArray())
+                val kExp1 = String("1".toCharArray())
+                val mapListTarget = linkedMapOf<Any?, Any?>(kOrig1 to "left")
+                mapListTarget["0"] = mapListTarget
+                val listSrcWiden =
+                    mutableListOf<Any?>(
+                        IdentityHashMap<Any?, Any?>().apply { put(kExp1, "explicit") },
+                        "later",
+                    )
+                val outMapListWiden =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to mapListTarget,
+                            "[a]" to listSrcWiden,
+                        )
+                    )
+                val aMapListWiden = outMapListWiden["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                val oneMatches = aMapListWiden.entries.filter { it.key == "1" }
+                oneMatches.size shouldBe 2
+                oneMatches.map { it.value }.toSet() shouldBe
+                    setOf(listOf("left", "later"), "explicit")
+
+                // Large overlapping structured map merge runs in linear O(n) equality checks.
+                val bigLeft = LinkedHashMap<String, Any?>(2000)
+                val bigRight = LinkedHashMap<String, Any?>(2000)
+                for (i in 0 until 2000) {
+                    val k = "k$i"
+                    bigLeft[k] = "l$i"
+                    bigRight[k] = "r$i"
+                }
+                val bigOut =
+                    decode(linkedMapOf<String, Any?>("a" to bigLeft, "[a]" to bigRight))["a"]
+                        as Map<*, *>
+                bigOut.size shouldBe 2000
+                bigOut["k0"] shouldBe listOf("l0", "r0")
+                bigOut["k1999"] shouldBe listOf("l1999", "r1999")
             }
 
             test(

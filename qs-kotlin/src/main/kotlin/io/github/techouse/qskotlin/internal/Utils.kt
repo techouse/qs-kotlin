@@ -708,7 +708,8 @@ internal object Utils {
         }
 
     internal fun getOverflowMaxIndex(map: Map<*, *>): Long? =
-        if (map is OverflowMap) map.maxIndex else overflowMetaTable[map]?.maxIndex
+        if (map is OverflowMap) map.maxIndex.takeIf { it >= 0L }
+        else overflowMetaTable[map]?.maxIndex
 
     internal fun getOverflowGeneratedIndices(map: Map<*, *>): MutableSet<Long>? =
         if (map is OverflowMap) map.generatedIndices else overflowMetaTable[map]?.generatedIndices
@@ -1185,6 +1186,8 @@ internal object Utils {
         var sourceMap: Map<*, *>? = null,
         var sourceKeys: List<Any?>? = null,
         var sourceKeyIndex: Int = 0,
+        var hasPendingWriteKey: Boolean = false,
+        var pendingWriteKey: Any? = null,
         var preExistingUniqueStringKeys: Map<String, String?>? = null,
     )
 
@@ -1238,24 +1241,165 @@ internal object Utils {
     ): Any? {
         var result: Any? = null
         val stack = ArrayDeque<MergeFrame>()
+        val framesByActiveObj: IdentityHashMap<Any, ArrayList<MergeFrame>>? =
+            if (activePairs != null) IdentityHashMap() else null
+
+        fun indexActiveFrame(obj: Any, frame: MergeFrame) {
+            val map = framesByActiveObj ?: return
+            val bucket = map[obj] ?: ArrayList<MergeFrame>(2).also { map[obj] = it }
+            bucket.add(frame)
+        }
+
+        fun unindexActiveFrame(obj: Any, frame: MergeFrame) {
+            val map = framesByActiveObj ?: return
+            val bucket = map[obj] ?: return
+            for (i in bucket.lastIndex downTo 0) {
+                if (bucket[i] === frame) {
+                    val last = bucket.removeAt(bucket.lastIndex)
+                    if (i < bucket.size) {
+                        bucket[i] = last
+                    }
+                    break
+                }
+            }
+            if (bucket.isEmpty()) {
+                map.remove(obj)
+            }
+        }
 
         fun finishFrame(frame: MergeFrame, value: Any?) {
             stack.removeLast()
-            frame.activePairKey?.let { activePairs?.remove(it) }
+            val pair = frame.activePairKey
+            if (pair != null && activePairs != null) {
+                activePairs.remove(pair)
+                unindexActiveFrame(pair.target, frame)
+                if (pair.target !== pair.source) {
+                    unindexActiveFrame(pair.source, frame)
+                }
+                frame.activePairKey = null
+            }
             frame.onResult(value)
         }
 
-        fun migrateActivePairs(oldObj: Any, newObj: Any) {
-            if (activePairs == null || oldObj === newObj) return
-            for (f in stack) {
+        fun buildUniqueStringKeyMap(map: Map<*, *>): HashMap<String, String?> {
+            val unique = HashMap<String, String?>()
+            for (k in map.keys) {
+                if (k is String) {
+                    if (unique.containsKey(k)) {
+                        unique[k] = null
+                    } else {
+                        unique[k] = k
+                    }
+                }
+            }
+            return unique
+        }
+
+        fun onTargetWidened(oldMap: Map<*, *>, newMap: MutableMap<Any?, Any?>) {
+            val indexMap = framesByActiveObj ?: return
+            if (oldMap === newMap) return
+            val affected = indexMap.remove(oldMap) ?: return
+            val becameIdentity = newMap is IdentityHashMap<*, *> && oldMap !is IdentityHashMap<*, *>
+            var preWideningStringKeys: HashMap<String, String?>? = null
+
+            for (f in affected) {
+                if (f.mergeTarget === oldMap) {
+                    if (becameIdentity) {
+                        if (f.preExistingUniqueStringKeys == null) {
+                            val liveSrc =
+                                f.sourceMap?.let { resolveReplacement(it, copyState) as Map<*, *> }
+                            if (liveSrc !is IdentityHashMap<*, *>) {
+                                val snapshot =
+                                    preWideningStringKeys
+                                        ?: buildUniqueStringKeyMap(oldMap).also {
+                                            preWideningStringKeys = it
+                                        }
+                                f.preExistingUniqueStringKeys = snapshot
+                            }
+                        }
+                        if (f.hasPendingWriteKey) {
+                            val pendingKey = f.pendingWriteKey
+                            if (pendingKey is String) {
+                                val snapshot =
+                                    preWideningStringKeys
+                                        ?: buildUniqueStringKeyMap(oldMap).also {
+                                            preWideningStringKeys = it
+                                        }
+                                val stored = snapshot[pendingKey]
+                                if (stored != null) {
+                                    f.pendingWriteKey = stored
+                                }
+                            } else {
+                                for (k in oldMap.keys) {
+                                    if (k == pendingKey) {
+                                        f.pendingWriteKey = k
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    f.mergeTarget = newMap
+                }
+
                 val pair = f.activePairKey ?: continue
-                if (pair.target === oldObj || pair.source === oldObj) {
-                    activePairs.remove(pair)
-                    val nextTarget = if (pair.target === oldObj) newObj else pair.target
-                    val nextSource = if (pair.source === oldObj) newObj else pair.source
-                    val migrated = MergePairKey(nextTarget, nextSource)
-                    activePairs.add(migrated)
-                    f.activePairKey = migrated
+                activePairs!!.remove(pair)
+                val nextTarget = if (pair.target === oldMap) newMap else pair.target
+                val nextSource = if (pair.source === oldMap) newMap else pair.source
+                val migrated = MergePairKey(nextTarget, nextSource)
+                activePairs.add(migrated)
+                f.activePairKey = migrated
+                indexActiveFrame(newMap, f)
+            }
+        }
+
+        fun applyPostKeyMetadata(
+            activeTarget: MutableMap<Any?, Any?>,
+            liveSourceMap: Map<*, *>?,
+            rawKey: Any?,
+            writeKey: Any?,
+        ) {
+            if (liveSourceMap != null && isOverflow(liveSourceMap)) {
+                val srcMax = getOverflowMaxIndex(liveSourceMap)!!
+                if (!isOverflow(activeTarget)) {
+                    var initMax = srcMax
+                    for (k in activeTarget.keys) {
+                        val parsed = parseCanonicalIndex(k)
+                        if (parsed != null && parsed > initMax) initMax = parsed
+                    }
+                    setOverflowMeta(activeTarget, initMax, null, null)
+                } else {
+                    val curMax = getOverflowMaxIndex(activeTarget)
+                    if (curMax == null || srcMax > curMax) {
+                        updateOverflowMaxIndex(activeTarget, srcMax)
+                    }
+                }
+                if (rawKey is String && isLiveGeneratedKey(liveSourceMap, rawKey)) {
+                    val srcMaxDigits = srcMax.toString().length
+                    val parsedGen = parseGeneratedIndex(rawKey, srcMaxDigits)
+                    if (parsedGen != null) {
+                        if (writeKey is String) {
+                            recordGeneratedOverflowKey(activeTarget, parsedGen, writeKey)
+                        }
+                        val curMax = getOverflowMaxIndex(activeTarget)
+                        if (curMax == null || parsedGen > curMax) {
+                            updateOverflowMaxIndex(activeTarget, parsedGen)
+                        }
+                    }
+                }
+            }
+            val canonIdx = parseCanonicalIndex(writeKey)
+            if (canonIdx != null) {
+                if (isOverflow(activeTarget)) {
+                    val curMax = getOverflowMaxIndex(activeTarget)
+                    if (curMax == null || canonIdx > curMax) {
+                        updateOverflowMaxIndex(activeTarget, canonIdx)
+                    }
+                } else if (isConflict(activeTarget)) {
+                    val curConflict = getConflictMaxIndex(activeTarget)
+                    if (curConflict == null || canonIdx > curConflict) {
+                        setConflictMaxIndex(activeTarget, canonIdx)
+                    }
                 }
             }
         }
@@ -1297,50 +1441,19 @@ internal object Utils {
             return copy
         }
 
-        fun findStoredKey(map: Map<*, *>, key: Any?): Any? {
-            if (map is SortedMap<*, *>) {
-                return findSortedMapMatchedKey(map, key)
-            }
-            if (map is IdentityHashMap<*, *>) {
-                return key
-            }
-            if (copyState != null) {
-                for (existing in map.keys) {
-                    if (existing === key) return existing
-                    if (map is HybridIdentityMap) {
-                        if (existing is String && key is String && existing == key) return existing
-                    } else if (existing == key) {
-                        return existing
-                    }
-                }
-            }
-            return key
-        }
-
         fun buildUniquePreExistingStringKeys(
             mergeTarget: MutableMap<Any?, Any?>,
             currentSource: Map<*, *>?,
-            isOverflow: Boolean,
-            isConflict: Boolean,
+            forceForSynthesizedKeys: Boolean,
         ): Map<String, String?>? {
             if (
                 mergeTarget !is IdentityHashMap<*, *> ||
                     currentSource is IdentityHashMap<*, *> ||
-                    (!isOverflow && !isConflict)
+                    !forceForSynthesizedKeys
             ) {
                 return null
             }
-            val unique = HashMap<String, String?>()
-            for (k in mergeTarget.keys) {
-                if (k is String) {
-                    if (unique.containsKey(k)) {
-                        unique[k] = null
-                    } else {
-                        unique[k] = k
-                    }
-                }
-            }
-            return unique
+            return buildUniqueStringKeyMap(mergeTarget)
         }
 
         while (stack.isNotEmpty()) {
@@ -1368,6 +1481,10 @@ internal object Utils {
                             continue
                         }
                         frame.activePairKey = pairKey
+                        indexActiveFrame(currentTarget, frame)
+                        if (currentTarget !== currentSource) {
+                            indexActiveFrame(currentSource, frame)
+                        }
                     }
 
                     if (currentSource !is Map<*, *>) {
@@ -1563,7 +1680,7 @@ internal object Utils {
                                         }
                                     if (!reusedInPlace && targetIsCopied) {
                                         recordWidened(currentTarget, mergeTarget, copyState)
-                                        migrateActivePairs(currentTarget, mergeTarget)
+                                        onTargetWidened(currentTarget, mergeTarget)
                                     }
                                     frame.mergeTarget = mergeTarget
                                     frame.sourceMap = null
@@ -1575,8 +1692,7 @@ internal object Utils {
                                         buildUniquePreExistingStringKeys(
                                             mergeTarget,
                                             null,
-                                            targetIsOverflow,
-                                            targetIsConflict,
+                                            forceForSynthesizedKeys = true,
                                         )
                                     frame.phase = MergePhase.MAP_ITER
                                     continue
@@ -1611,7 +1727,7 @@ internal object Utils {
                                             isConflict = false,
                                         )
                                     recordWidened(oldTargetMap, targetMap, copyState)
-                                    migrateActivePairs(oldTargetMap, targetMap)
+                                    onTargetWidened(oldTargetMap, targetMap)
                                     updateOverflowMaxIndex(targetMap, next)
                                     if (next > MAX_SAFE_ARRAY_INDEX) {
                                         recordGeneratedOverflowKey(targetMap, next, nextStr)
@@ -1644,7 +1760,7 @@ internal object Utils {
                                             isConflict = true,
                                         )
                                     recordWidened(oldTargetMap, targetMap, copyState)
-                                    migrateActivePairs(oldTargetMap, targetMap)
+                                    onTargetWidened(oldTargetMap, targetMap)
                                     setConflictMaxIndex(targetMap, next)
                                     finishFrame(frame, targetMap)
                                     continue
@@ -1694,7 +1810,7 @@ internal object Utils {
                                         true,
                                     )
                                 recordWidened(oldMutableTarget, mutableTarget, copyState)
-                                migrateActivePairs(oldMutableTarget, mutableTarget)
+                                onTargetWidened(oldMutableTarget, mutableTarget)
                                 finishFrame(frame, mutableTarget)
                                 continue
                             }
@@ -1814,31 +1930,15 @@ internal object Utils {
                         }
                     if (!reusedInPlace && targetIsCopied) {
                         recordWidened(currentTarget, mergeTarget, copyState)
-                        migrateActivePairs(currentTarget, mergeTarget)
+                        onTargetWidened(currentTarget, mergeTarget)
                     }
 
-                    if (resultIsOverflow) {
-                        var initMax =
-                            if (targetIsOverflow) getOverflowMaxIndex(currentTarget)!!
-                            else Long.MIN_VALUE
-                        if (sourceIsOverflow) {
-                            val srcMax = getOverflowMaxIndex(currentSource)!!
-                            if (srcMax > initMax) initMax = srcMax
-                        }
-                        if (!targetIsOverflow && sourceIsOverflow) {
-                            for (k in normalizedTarget.keys) {
-                                val parsed = parseCanonicalIndex(k)
-                                if (parsed != null && parsed > initMax) initMax = parsed
-                            }
-                        }
-
-                        val targetGen =
-                            if (targetIsOverflow) getOverflowGeneratedIndices(currentTarget)
-                            else null
+                    if (targetIsOverflow) {
+                        val initMax = getOverflowMaxIndex(currentTarget)!!
+                        val targetGen = getOverflowGeneratedIndices(currentTarget)
                         val initGen =
                             if (!targetGen.isNullOrEmpty()) {
-                                val targetMaxDigits =
-                                    getOverflowMaxIndex(currentTarget)!!.toString().length
+                                val targetMaxDigits = initMax.toString().length
                                 val targetRefs = getOverflowGeneratedKeyRefs(currentTarget)
                                 val live = LinkedHashSet<Long>()
                                 for (k in normalizedTarget.keys) {
@@ -1878,7 +1978,7 @@ internal object Utils {
                                 } else {
                                     seedGeneratedKeyRefsFromKeys(
                                         normalizedTarget.keys,
-                                        getOverflowMaxIndex(currentTarget)!!,
+                                        initMax,
                                         initGen,
                                     )
                                 }
@@ -1903,8 +2003,7 @@ internal object Utils {
                         buildUniquePreExistingStringKeys(
                             mergeTarget,
                             currentSource,
-                            resultIsOverflow,
-                            resultIsConflict,
+                            forceForSynthesizedKeys = resultIsOverflow || resultIsConflict,
                         )
                     frame.phase = MergePhase.MAP_ITER
                     continue
@@ -1912,36 +2011,34 @@ internal object Utils {
 
                 MergePhase.MAP_ITER -> {
                     @Suppress("UNCHECKED_CAST")
-                    val mergeTarget =
+                    var mergeTarget =
                         resolveReplacement(frame.mergeTarget!!, copyState) as MutableMap<Any?, Any?>
                     frame.mergeTarget = mergeTarget
                     val liveSourceMap =
                         frame.sourceMap?.let { resolveReplacement(it, copyState) as Map<*, *> }
-                    val sourceIsOverflow = liveSourceMap != null && isOverflow(liveSourceMap)
-                    if (sourceIsOverflow && !isOverflow(mergeTarget)) {
-                        var initMax = getOverflowMaxIndex(liveSourceMap)!!
-                        for (k in mergeTarget.keys) {
-                            val parsed = parseCanonicalIndex(k)
-                            if (parsed != null && parsed > initMax) initMax = parsed
+                    if (
+                        liveSourceMap is IdentityHashMap<*, *> &&
+                            mergeTarget !is IdentityHashMap<*, *> &&
+                            liveSourceMap.keys.any { it is String }
+                    ) {
+                        val widened = IdentityHashMap<Any?, Any?>()
+                        for ((k, v) in mergeTarget) {
+                            widened[k] = v
                         }
-                        setOverflowMeta(mergeTarget, initMax, null, null)
+                        transferMetadataOnWiden(
+                            oldMap = mergeTarget,
+                            widened = widened,
+                            isOverflow = isOverflow(mergeTarget),
+                            isConflict = !isOverflow(mergeTarget) && isConflict(mergeTarget),
+                        )
+                        recordWidened(mergeTarget, widened, copyState)
+                        onTargetWidened(mergeTarget, widened)
+                        mergeTarget = widened
+                        frame.mergeTarget = widened
                     }
+                    val sourceIsOverflow = liveSourceMap != null && isOverflow(liveSourceMap)
                     val targetIsOverflow = isOverflow(mergeTarget)
                     val targetIsConflict = !targetIsOverflow && isConflict(mergeTarget)
-                    if (
-                        mergeTarget is IdentityHashMap<*, *> &&
-                            liveSourceMap !is IdentityHashMap<*, *> &&
-                            (targetIsOverflow || targetIsConflict) &&
-                            frame.preExistingUniqueStringKeys == null
-                    ) {
-                        frame.preExistingUniqueStringKeys =
-                            buildUniquePreExistingStringKeys(
-                                mergeTarget,
-                                liveSourceMap,
-                                targetIsOverflow,
-                                targetIsConflict,
-                            )
-                    }
                     val sourceKeys = frame.sourceKeys!!
                     if (frame.sourceKeyIndex < sourceKeys.size) {
                         val keyPos = frame.sourceKeyIndex++
@@ -1954,13 +2051,22 @@ internal object Utils {
                             }
                         val entryValue = resolveReplacement(rawEntryValue, copyState)
 
+                        val sourceKeyIsGenerated =
+                            sourceIsOverflow && isLiveGeneratedKey(liveSourceMap, key)
+
                         var effectiveKey: Any? = key
                         val uniquePre = frame.preExistingUniqueStringKeys
                         if (
                             uniquePre != null &&
+                                liveSourceMap !is IdentityHashMap<*, *> &&
                                 key is String &&
                                 !mergeTarget.containsKey(key) &&
+                                (frame.sourceMap == null ||
+                                    targetIsOverflow ||
+                                    sourceIsOverflow ||
+                                    targetIsConflict) &&
                                 (parseCanonicalIndex(key) != null ||
+                                    sourceKeyIsGenerated ||
                                     isKeyInGeneratedIndices(mergeTarget, key))
                         ) {
                             val existingRef = uniquePre[key]
@@ -1969,10 +2075,8 @@ internal object Utils {
                             }
                         }
 
-                        val sourceKeyIsGenerated =
-                            sourceIsOverflow && isLiveGeneratedKey(liveSourceMap, key)
-
                         var contains = false
+                        var matchedSortedKey: Any? = null
                         var widenNeeded = false
                         if (mergeTarget is SortedMap<*, *>) {
                             try {
@@ -1982,8 +2086,8 @@ internal object Utils {
                             } catch (_: NullPointerException) {
                                 widenNeeded = true
                             }
-                            if (!widenNeeded && contains && targetIsOverflow) {
-                                val matchedKey =
+                            if (!widenNeeded && contains) {
+                                matchedSortedKey =
                                     try {
                                         findSortedMapMatchedKey(mergeTarget, effectiveKey)
                                     } catch (_: ClassCastException) {
@@ -1993,15 +2097,19 @@ internal object Utils {
                                         widenNeeded = true
                                         null
                                     }
-                                if (!widenNeeded && matchedKey != effectiveKey) {
+                                if (
+                                    !widenNeeded &&
+                                        (targetIsOverflow || sourceIsOverflow) &&
+                                        matchedSortedKey != effectiveKey
+                                ) {
                                     val targetIsGenerated =
-                                        matchedKey is String &&
-                                            isKeyInGeneratedIndices(mergeTarget, matchedKey)
+                                        matchedSortedKey is String &&
+                                            isKeyInGeneratedIndices(mergeTarget, matchedSortedKey)
                                     if (
                                         sourceKeyIsGenerated ||
                                             targetIsGenerated ||
                                             parseCanonicalIndex(effectiveKey) != null ||
-                                            parseCanonicalIndex(matchedKey) != null
+                                            parseCanonicalIndex(matchedSortedKey) != null
                                     ) {
                                         widenNeeded = true
                                     }
@@ -2038,7 +2146,7 @@ internal object Utils {
                                             mergeTarget.keys,
                                             remainingKeys,
                                         ) -> HybridIdentityMap()
-                                    targetIsOverflow -> OverflowMap()
+                                    targetIsOverflow || sourceIsOverflow -> OverflowMap()
                                     targetIsConflict -> ConflictMap()
                                     else -> LinkedHashMap(mergeTarget.size + remainingKeys.size)
                                 }
@@ -2052,67 +2160,80 @@ internal object Utils {
                                 isConflict = targetIsConflict,
                             )
                             recordWidened(mergeTarget, widened, copyState)
-                            migrateActivePairs(mergeTarget, widened)
+                            onTargetWidened(mergeTarget, widened)
                             frame.mergeTarget = widened
-                            frame.preExistingUniqueStringKeys =
-                                buildUniquePreExistingStringKeys(
-                                    widened,
-                                    liveSourceMap,
-                                    targetIsOverflow,
-                                    targetIsConflict,
-                                )
+                            if (frame.preExistingUniqueStringKeys == null) {
+                                frame.preExistingUniqueStringKeys =
+                                    buildUniquePreExistingStringKeys(
+                                        widened,
+                                        liveSourceMap,
+                                        forceForSynthesizedKeys =
+                                            frame.sourceMap == null ||
+                                                targetIsOverflow ||
+                                                sourceIsOverflow ||
+                                                targetIsConflict,
+                                    )
+                            }
                             continue
                         }
 
-                        val canonIdx = parseCanonicalIndex(key)
-                        if (targetIsOverflow && canonIdx != null) {
-                            val curMax = getOverflowMaxIndex(mergeTarget)
-                            if (curMax == null || canonIdx > curMax) {
-                                updateOverflowMaxIndex(mergeTarget, canonIdx)
-                            }
-                        }
-                        if (targetIsConflict && canonIdx != null) {
-                            val curConflict = getConflictMaxIndex(mergeTarget)
-                            if (curConflict == null || canonIdx > curConflict) {
-                                setConflictMaxIndex(mergeTarget, canonIdx)
-                            }
-                        }
-
-                        if (targetIsOverflow && sourceKeyIsGenerated && key is String) {
-                            val srcMaxDigits =
-                                getOverflowMaxIndex(liveSourceMap)!!.toString().length
-                            val parsedGen = parseGeneratedIndex(key, srcMaxDigits)
-                            if (parsedGen != null) {
-                                if (effectiveKey is String) {
-                                    recordGeneratedOverflowKey(mergeTarget, parsedGen, effectiveKey)
-                                }
-                                val curMax = getOverflowMaxIndex(mergeTarget)
-                                if (curMax == null || parsedGen > curMax) {
-                                    updateOverflowMaxIndex(mergeTarget, parsedGen)
-                                }
-                            }
-                        }
-
                         if (contains) {
-                            val targetKey = findStoredKey(mergeTarget, effectiveKey)
+                            val targetKey =
+                                if (mergeTarget is SortedMap<*, *>) matchedSortedKey
+                                else effectiveKey
                             val childTarget = mergeTarget[targetKey]
+                            frame.hasPendingWriteKey = true
+                            frame.pendingWriteKey = targetKey
                             stack.add(
                                 MergeFrame(
                                     target = childTarget,
                                     source = entryValue,
                                     options = frame.options,
                                     onResult = { value ->
+                                        val writeKey = frame.pendingWriteKey
+                                        frame.hasPendingWriteKey = false
+                                        frame.pendingWriteKey = null
                                         @Suppress("UNCHECKED_CAST")
                                         val activeTarget =
                                             resolveReplacement(frame.mergeTarget!!, copyState)
                                                 as MutableMap<Any?, Any?>
                                         frame.mergeTarget = activeTarget
-                                        activeTarget[targetKey] = value
+                                        activeTarget[writeKey] = value
+                                        val activeSource =
+                                            frame.sourceMap?.let {
+                                                resolveReplacement(it, copyState) as Map<*, *>
+                                            }
+                                        applyPostKeyMetadata(
+                                            activeTarget,
+                                            activeSource,
+                                            key,
+                                            writeKey,
+                                        )
                                     },
                                 )
                             )
+                            continue
                         }
+
+                        applyPostKeyMetadata(mergeTarget, liveSourceMap, key, effectiveKey)
                         continue
+                    }
+
+                    if (liveSourceMap != null && isOverflow(liveSourceMap)) {
+                        val srcMax = getOverflowMaxIndex(liveSourceMap)!!
+                        if (!isOverflow(mergeTarget)) {
+                            var initMax = srcMax
+                            for (k in mergeTarget.keys) {
+                                val parsed = parseCanonicalIndex(k)
+                                if (parsed != null && parsed > initMax) initMax = parsed
+                            }
+                            setOverflowMeta(mergeTarget, initMax, null, null)
+                        } else {
+                            val curMax = getOverflowMaxIndex(mergeTarget)
+                            if (curMax == null || srcMax > curMax) {
+                                updateOverflowMaxIndex(mergeTarget, srcMax)
+                            }
+                        }
                     }
 
                     finishFrame(frame, mergeTarget)
@@ -2658,7 +2779,8 @@ internal object Utils {
      * @return True if the object is an overflow map, false otherwise.
      */
     fun isOverflow(value: Any?): Boolean =
-        value is OverflowMap || (value is Map<*, *> && overflowMetaTable[value] != null)
+        (value is OverflowMap && value.maxIndex >= 0L) ||
+            (value is Map<*, *> && overflowMetaTable[value] != null)
 
     /**
      * Combines two objects into a list or a map if the list limit is exceeded.
