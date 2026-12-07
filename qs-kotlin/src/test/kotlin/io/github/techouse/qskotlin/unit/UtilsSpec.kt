@@ -2716,6 +2716,14 @@ class UtilsSpec :
                 val neutralNext =
                     Utils.merge(neutralMerged, "next").shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 neutralNext.entries.single { it.key == "9007199254740993" }.value shouldBe "next"
+                val neutralShifted =
+                    Utils.merge("root", neutralMerged).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                Utils.isOverflow(neutralShifted) shouldBe true
+                neutralShifted[explicitKey] shouldBe "explicit"
+                neutralShifted.entries.single { it.key == "0" }.value shouldBe "root"
+                neutralShifted.entries.single { it.key == "9007199254740993" }.value shouldBe
+                    listOf("base", "base")
+                neutralShifted.entries.single { it.key == "9007199254740994" }.value shouldBe "gen"
 
                 val decodedNeutral =
                     decode(linkedMapOf<String, Any?>("a" to Undefined(), "[a]" to idAppended))["a"]
@@ -2730,6 +2738,15 @@ class UtilsSpec :
                     Utils.merge(decodedNeutral, "next").shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 decodedNeutralNext.entries.single { it.key == "9007199254740993" }.value shouldBe
                     "next"
+                val decodedNeutralShifted =
+                    Utils.merge("root", decodedNeutral).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                Utils.isOverflow(decodedNeutralShifted) shouldBe true
+                decodedNeutralShifted[explicitKey] shouldBe "explicit"
+                decodedNeutralShifted.entries.single { it.key == "0" }.value shouldBe "root"
+                decodedNeutralShifted.entries.single { it.key == "9007199254740993" }.value shouldBe
+                    listOf("base", "base")
+                decodedNeutralShifted.entries.single { it.key == "9007199254740994" }.value shouldBe
+                    "gen"
 
                 val idShifted =
                     Utils.merge("root", idAppended).shouldBeInstanceOf<IdentityHashMap<*, *>>()

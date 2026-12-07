@@ -1,3 +1,19 @@
+## 2.0.0
+
+* [BREAKING] add `Format.WHATWG` enum constant for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`) encoding; Kotlin exhaustive `when (format)` and Java exhaustive `switch` expressions without an `else`/`default` branch must handle `Format.WHATWG`
+* [BREAKING] preserve explicit `null` targets at index `"0"` when merging into maps and overflow maps (matching Node `qs` `6.17.1`, e.g., `a&a[b]=x` under `strictNullHandling = true` now produces `[null, {b=x}]` / `{0=null, 1={b=x}}` and `a&a[2]=x&[a]=y` under `listLimit = 1` produces `{0=null, 3=x, 4=y}` instead of dropping `null`); internal `Undefined` remains a neutral non-shifting target
+* [FEAT] add `Format.WHATWG` formatting across core and integration modules (spaces as `+`, `A-Za-z0-9-._*` unencoded, and `~`, `(`, `)` percent-encoded)
+* [FIX] align decode and encode behavior with Node `qs` `6.17.1`, including `strictMerge` conflict tracking across repeated object/scalar collisions, 2-element colliding-pair `listLimit` enforcement, sparse `Undefined` hole preservation in scalar-first list merges, falsy primitive merge-source skipping, `depth = 0` single-wrapping-bracket stripping, `allowDots` depth-0 normalization and stray `]` clamping, case-insensitive `%2e`/`%2E` handling, and astral/bounded HTML numeric entity decoding (Decision D4)
+* [FIX] cap canonical numeric bracket, overflow, and conflict indices at `9_007_199_254_740_991` (`2^53 - 1`) with checked 64-bit arithmetic, lazy generated-index & `IdentityHashMap` reference provenance, occupied-key skipping, and neutral `Undefined`-target preservation (Decision D9)
+* [FIX] harden structured `Map` input decoding with copy-on-entry isolation, active-pair cyclic merge termination (Decision D6, derived from upstream `6b64e77`), live aliased `IdentityHashMap`/`HybridIdentityMap`/`SortedMap` widening and O(1) `hasStringKey` caching, and canonical numeric-root `[]` list-length checks measuring `List` sizes and UTF-16 `String` lengths independent of `parseLists` (Decision D10)
+* [CHORE] pin Node `qs` comparison fixture to `6.17.1` and expand Kotest, Java interop, WPT, D9 boundary, and deterministic scaling coverage
+* [DOCS] document `qs` `6.17.1` parity, `Format.WHATWG`, canonical D9 index rules, D10 numeric-root list-length behavior, and bracket-grammar parser-differential security guidance
+
+### Migration Guide (`1.x` → `2.0.0`)
+
+- **Exhaustive `Format` branches (Kotlin `when` / Java `switch`):** Add a branch for `Format.WHATWG` (or an `else` / `default` branch) wherever `Format` values are matched exhaustively.
+- **`strictNullHandling = true` bare-key merges into maps or overflow maps:** Previously, `QS.decode("a&a[b]=x", DecodeOptions(strictNullHandling = true))` dropped the explicit `null` from `a`. In `2.0.0`, `null` is retained at index `0` (`listOf(null, mapOf("b" to "x"))`, or `mapOf("0" to null, "1" to mapOf("b" to "x"))` / `IndexOutOfBoundsException` when `listLimit = 1`), matching Node `qs` `6.17.1`.
+
 ## 1.7.1
 
 * [CHORE] refactor decoder scans, key-path materialization, and utility percent-unescape/numeric-entity parsing to use Kotlin tail-recursive helpers
