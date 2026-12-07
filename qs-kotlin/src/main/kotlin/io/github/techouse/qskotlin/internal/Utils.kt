@@ -1032,7 +1032,7 @@ internal object Utils {
         currentTarget: Any?,
         currentSource: Map<*, *>,
     ): MutableMap<Any?, Any?> {
-        val shift = if (currentTarget != null) 1L else 0L
+        val shift = if (currentTarget !is Undefined) 1L else 0L
         val sourceMax = getOverflowMaxIndex(currentSource)!!
         val sourceGenIndices = getOverflowGeneratedIndices(currentSource)
         val sourceGenKeyRefs = getOverflowGeneratedKeyRefs(currentSource)
@@ -1994,20 +1994,27 @@ internal object Utils {
                                     when (currentSource) {
                                         is Iterable<*> -> {
                                             val fromNonList = currentSource !is List<*>
+                                            val targetPrefix =
+                                                if (currentTarget is Undefined) emptyList()
+                                                else listOf(currentTarget)
                                             val combined =
                                                 if (fromNonList) {
-                                                    listOf(currentTarget) +
+                                                    targetPrefix +
                                                         currentSource
                                                             .filterNot { it is Undefined }
                                                             .map { unpackIfNeeded(it, true) }
                                                 } else {
-                                                    listOf(currentTarget) +
-                                                        (currentSource as List<*>)
+                                                    targetPrefix + (currentSource as List<*>)
                                                 }
                                             enforceListLimit(combined, options)
                                         }
 
-                                        else -> limitedPair(currentTarget, currentSource, options)
+                                        else ->
+                                            if (currentTarget is Undefined) {
+                                                enforceListLimit(listOf(currentSource), options)
+                                            } else {
+                                                limitedPair(currentTarget, currentSource, options)
+                                            }
                                     }
                                 finishFrame(frame, merged)
                                 continue
@@ -2045,7 +2052,10 @@ internal object Utils {
                             continue
                         }
 
-                        val mutableTarget = listOfNotNull(currentTarget).toMutableList<Any?>()
+                        val mutableTarget = mutableListOf<Any?>()
+                        if (currentTarget !is Undefined) {
+                            mutableTarget.add(currentTarget)
+                        }
                         when (currentSource) {
                             is Iterable<*> -> {
                                 val fromNonList = currentSource !is List<*>

@@ -743,19 +743,23 @@ class UtilsSpec :
                 map.maxIndex shouldBe 3L
             }
 
-            test("merge null with overflow map preserves indices") {
+            test("merge null with overflow map shifts indices and preserves null at 0") {
                 val overflow = Utils.combine(listOf("a", "b"), "c", limit = 2)
                 overflow.shouldBeInstanceOf<Utils.OverflowMap>()
 
                 val result = Utils.merge(null, overflow)
                 val map = result.shouldBeInstanceOf<Utils.OverflowMap>()
-                map["0"] shouldBe "a"
-                map["1"] shouldBe "b"
-                map["2"] shouldBe "c"
-                map.maxIndex shouldBe 2L
+                map.containsKey("0") shouldBe true
+                map["0"] shouldBe null
+                map["1"] shouldBe "a"
+                map["2"] shouldBe "b"
+                map["3"] shouldBe "c"
+                map.maxIndex shouldBe 3L
             }
 
-            test("merge null with mixed-key overflow map preserves numeric and string keys") {
+            test(
+                "merge null with mixed-key overflow map shifts numeric keys and preserves null at 0"
+            ) {
                 val overflow =
                     Utils.OverflowMap().apply {
                         this["0"] = "a"
@@ -765,9 +769,81 @@ class UtilsSpec :
 
                 val result = Utils.merge(null, overflow)
                 val map = result.shouldBeInstanceOf<Utils.OverflowMap>()
-                map["0"] shouldBe "a"
+                map.containsKey("0") shouldBe true
+                map["0"] shouldBe null
+                map["1"] shouldBe "a"
                 map["meta"] shouldBe "m"
-                map.maxIndex shouldBe 0L
+                map.maxIndex shouldBe 1L
+            }
+
+            test("merge Undefined target with overflow map preserves indices without shifting") {
+                val overflow = Utils.combine(listOf("a", "b"), "c", limit = 2)
+                overflow.shouldBeInstanceOf<Utils.OverflowMap>()
+
+                val result = Utils.merge(Undefined(), overflow)
+                val map = result.shouldBeInstanceOf<Utils.OverflowMap>()
+                map["0"] shouldBe "a"
+                map["1"] shouldBe "b"
+                map["2"] shouldBe "c"
+                map.maxIndex shouldBe 2L
+
+                val mixedOverflow =
+                    Utils.OverflowMap().apply {
+                        this["0"] = "a"
+                        this["meta"] = "m"
+                        maxIndex = 0L
+                    }
+                val mixedResult = Utils.merge(Undefined(), mixedOverflow)
+                val mixedMap = mixedResult.shouldBeInstanceOf<Utils.OverflowMap>()
+                mixedMap["0"] shouldBe "a"
+                mixedMap["meta"] shouldBe "m"
+                mixedMap.maxIndex shouldBe 0L
+            }
+
+            test("merge Undefined target does not charge sentinel prefix against listLimit") {
+                val strictLimitOne = DecodeOptions(listLimit = 1, throwOnLimitExceeded = true)
+                val softLimitZero = DecodeOptions(listLimit = 0, throwOnLimitExceeded = false)
+
+                Utils.merge(Undefined(), mapOf("b" to "x"), strictLimitOne) shouldBe
+                    listOf(mapOf("b" to "x"))
+                Utils.merge(Undefined(), listOf("a"), strictLimitOne) shouldBe listOf("a")
+                Utils.merge(Undefined(), setOf("a"), strictLimitOne) shouldBe listOf("a")
+                Utils.merge(Undefined(), "x", strictLimitOne) shouldBe listOf("x")
+
+                val softScalar =
+                    Utils.merge(Undefined(), "x", softLimitZero)
+                        .shouldBeInstanceOf<Utils.OverflowMap>()
+                softScalar shouldBe mapOf("0" to "x")
+                softScalar.maxIndex shouldBe 0L
+            }
+
+            test("merge null target with plain map enforces listLimit and retains null") {
+                val strictLimitOne = DecodeOptions(listLimit = 1, throwOnLimitExceeded = true)
+                val softLimitOne = DecodeOptions(listLimit = 1, throwOnLimitExceeded = false)
+                val limitTwo = DecodeOptions(listLimit = 2, throwOnLimitExceeded = true)
+
+                shouldThrow<IndexOutOfBoundsException> {
+                    Utils.merge(null, mapOf("b" to "x"), strictLimitOne)
+                }
+
+                val soft =
+                    Utils.merge(null, mapOf("b" to "x"), softLimitOne)
+                        .shouldBeInstanceOf<Utils.OverflowMap>()
+                soft.containsKey("0") shouldBe true
+                soft["0"] shouldBe null
+                soft["1"] shouldBe mapOf("b" to "x")
+                soft.maxIndex shouldBe 1L
+
+                Utils.merge(null, mapOf("b" to "x"), limitTwo) shouldBe
+                    listOf(null, mapOf("b" to "x"))
+
+                // null as merge source remains a no-op
+                val target = mapOf("k" to "v")
+                Utils.merge(target, null) shouldBe target
+                // null as occupied list element vs absent map key insertion
+                Utils.merge(listOf(null), "y", limitTwo) shouldBe listOf(null, "y")
+                Utils.merge(mapOf("a" to "1"), mapOf("b" to null)) shouldBe
+                    mapOf("a" to "1", "b" to null)
             }
 
             test("merge map into overflow map preserves maxIndex") {

@@ -2840,6 +2840,92 @@ class DecodeSpec :
                             )
                         shared shouldBe mapOf("x" to "1")
                     }
+
+                it("preserves explicit null targets when merging into maps and overflow maps") {
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "a&a[b]=x",
+                            DecodeOptions(
+                                strictNullHandling = true,
+                                listLimit = 1,
+                                throwOnLimitExceeded = true,
+                            ),
+                        )
+                    }
+                    decode(
+                        "a&a[b]=x",
+                        DecodeOptions(strictNullHandling = true, listLimit = 1),
+                    ) shouldBe mapOf("a" to mapOf("0" to null, "1" to mapOf("b" to "x")))
+                    decode(
+                        "a&a[b]=x",
+                        DecodeOptions(strictNullHandling = true, listLimit = 2),
+                    ) shouldBe mapOf("a" to listOf(null, mapOf("b" to "x")))
+
+                    decode(
+                        "a&a[2]=x&[a]=y",
+                        DecodeOptions(strictNullHandling = true, listLimit = 1),
+                    ) shouldBe mapOf("a" to mapOf("0" to null, "3" to "x", "4" to "y"))
+
+                    // null as occupied list element vs absent key insertion vs null source no-op
+                    decode(
+                        "a&a=y",
+                        DecodeOptions(strictNullHandling = true, listLimit = 2),
+                    ) shouldBe mapOf("a" to listOf(null, "y"))
+                    decode("a=1&b", DecodeOptions(strictNullHandling = true)) shouldBe
+                        mapOf("a" to "1", "b" to null)
+                    decode(linkedMapOf("a" to "keep", "[a]" to null)) shouldBe mapOf("a" to "keep")
+                }
+
+                it(
+                    "enforces canonical numeric-root currentListLength for lists and UTF-16 strings independent of parseLists (D10)"
+                ) {
+                    val strict = DecodeOptions(listLimit = 1, throwOnLimitExceeded = true)
+                    val strictNoLists =
+                        DecodeOptions(
+                            listLimit = 1,
+                            throwOnLimitExceeded = true,
+                            parseLists = false,
+                        )
+
+                    for (opts in listOf(strict, strictNoLists)) {
+                        shouldThrow<IndexOutOfBoundsException> {
+                            decode(mapOf("0[]" to listOf(listOf("a", "b"))), opts)
+                        }
+                        shouldThrow<IndexOutOfBoundsException> {
+                            decode(mapOf("0[]" to listOf("ab")), opts)
+                        }
+                        shouldThrow<IndexOutOfBoundsException> {
+                            decode(mapOf("0[]" to listOf("😀")), opts)
+                        }
+                    }
+
+                    // Non-canonical, bracketed, non-numeric, or out-of-range parent keys do not
+                    // trigger
+                    decode(mapOf("[0][]" to listOf(listOf("a", "b"))), strict) shouldBe
+                        mapOf("0" to listOf(listOf("a", "b")))
+                    decode(mapOf("a[0][]" to listOf(listOf("a", "b"))), strict) shouldBe
+                        mapOf("a" to listOf(listOf(listOf("a", "b"))))
+                    decode(mapOf("00[]" to listOf(listOf("a", "b"))), strict) shouldBe
+                        mapOf("00" to listOf(listOf("a", "b")))
+                    decode(mapOf("+0[]" to listOf(listOf("a", "b"))), strict) shouldBe
+                        mapOf("+0" to listOf(listOf("a", "b")))
+                    decode(
+                        mapOf("9007199254740992[]" to listOf(listOf("a", "b"))),
+                        strict,
+                    ) shouldBe mapOf("9007199254740992" to listOf(listOf("a", "b")))
+
+                    // Non-list/non-string entries and Decision D10 (map "length" / "map[]") do not
+                    // throw
+                    decode(mapOf("0[]" to listOf(1)), strict) shouldBe mapOf("0" to listOf(1))
+                    decode(mapOf("0[]" to listOf(null)), strict) shouldBe mapOf("0" to listOf(null))
+                    decode(mapOf("0[]" to listOf(true)), strict) shouldBe mapOf("0" to listOf(true))
+                    decode(mapOf("0[]" to listOf(mapOf("a" to 1, "b" to 2))), strict) shouldBe
+                        mapOf("0" to listOf(mapOf("a" to 1, "b" to 2)))
+                    decode(mapOf("0[]" to listOf(mapOf("length" to 1))), strict) shouldBe
+                        mapOf("0" to listOf(mapOf("length" to 1)))
+                    decode(mapOf("map[]" to listOf("x")), strict) shouldBe
+                        mapOf("map" to listOf("x"))
+                }
             }
         }
     })

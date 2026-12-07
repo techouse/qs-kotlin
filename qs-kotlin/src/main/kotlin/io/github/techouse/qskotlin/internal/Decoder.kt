@@ -312,9 +312,13 @@ internal object Decoder {
     ): Any? {
         val currentListLength =
             if (chain.isNotEmpty() && chain.last() == "[]") {
-                val parentKey = chain.dropLast(1).joinToString("").toIntOrNull()
-                if (parentKey != null && value is List<*> && value.indices.contains(parentKey)) {
-                    (value[parentKey] as? List<*>)?.size ?: 0
+                val parentKey = Utils.parseCanonicalIndex(chain.dropLast(1).joinToString(""))
+                if (parentKey != null && value is List<*> && parentKey < value.size.toLong()) {
+                    when (val entry = value[parentKey.toInt()]) {
+                        is List<*> -> entry.size
+                        is String -> entry.length
+                        else -> 0
+                    }
                 } else 0
             } else 0
 
