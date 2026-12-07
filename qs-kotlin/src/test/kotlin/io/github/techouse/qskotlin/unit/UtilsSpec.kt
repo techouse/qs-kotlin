@@ -2619,45 +2619,76 @@ class UtilsSpec :
                     .value shouldBe "gen${scalarDepth - 1}"
                 (genRes["tail"] as Map<*, *>)["end"] shouldBe "ok"
 
-                // 12. Repeatedly reusing an aliased IdentityHashMap whose String marker sits in
-                // the final 3% of iteration order caches hasStringKey in O(1) without rescanning.
+                // 12a. Controlled-iteration-order IdentityHashMap subclass puts the String marker
+                // strictly last (deterministic regardless of JVM -XX:hashCode) and proves
+                // identityMapHasStringKey caches its scan instead of rescanning at every depth.
                 val objKeys = Array(2000) { Any() }
-                val aliasedId = IdentityHashMap<Any?, Any?>(2001)
-                for (k in objKeys) aliasedId[k] = aliasedId
-                val minLatePos = (objKeys.size * 97) / 100
-                var marker: String? = null
-                var markerPos = -1
-                for (attempt in 0 until 2048) {
-                    val candidate = String("m$attempt".toCharArray())
-                    aliasedId[candidate] = "kept"
-                    var pos = 0
-                    for (k in aliasedId.keys) {
-                        if (k === candidate) break
-                        pos++
+                val controlledMarker = String(charArrayOf('m'))
+                var keysIterCount = 0
+                val orderedKeyList =
+                    ArrayList<Any?>(objKeys.size + 1).apply {
+                        addAll(objKeys)
+                        add(controlledMarker)
                     }
-                    if (pos >= minLatePos) {
-                        marker = candidate
-                        markerPos = pos
-                        break
+                val controlledId =
+                    object : IdentityHashMap<Any?, Any?>(2001) {
+                        override val keys: MutableSet<Any?>
+                            get() {
+                                val backing = super.keys
+                                return object : AbstractMutableSet<Any?>() {
+                                    override val size: Int
+                                        get() = backing.size
+
+                                    override fun add(element: Any?): Boolean =
+                                        throw UnsupportedOperationException()
+
+                                    override fun iterator(): MutableIterator<Any?> {
+                                        keysIterCount++
+                                        val iter = orderedKeyList.iterator()
+                                        return object : MutableIterator<Any?> {
+                                            override fun hasNext(): Boolean = iter.hasNext()
+
+                                            override fun next(): Any? = iter.next()
+
+                                            override fun remove() =
+                                                throw UnsupportedOperationException()
+                                        }
+                                    }
+                                }
+                            }
                     }
-                    aliasedId.remove(candidate)
-                }
-                (marker != null) shouldBe true
-                (markerPos >= minLatePos) shouldBe true
+                for (k in objKeys) controlledId[k] = controlledId
+                controlledId[controlledMarker] = "kept"
                 var objChain: Map<Any?, Any?> = linkedMapOf("done" to "yes")
                 for (i in objKeys.indices.reversed()) {
                     objChain = linkedMapOf(objKeys[i] to objChain)
                 }
+                val controlledCopyState =
+                    Utils.CopyState().apply { copiedContainers.add(controlledId) }
+                val controlledRes =
+                    Utils.merge(controlledId, objChain, copyState = controlledCopyState)
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                keysIterCount shouldBe 1
+                controlledRes.size shouldBe 2002
+                controlledRes[controlledMarker] shouldBe "kept"
+                controlledRes.entries.single { it.key == "done" }.value shouldBe "yes"
+
+                // 12b. Real IdentityHashMap through public decode preserves alias & key references.
+                val realMarker = String(charArrayOf('m'))
+                val aliasedId = IdentityHashMap<Any?, Any?>(2001)
+                aliasedId[realMarker] = "kept"
+                for (k in objKeys) aliasedId[k] = aliasedId
                 val aliasedRes =
                     decode(linkedMapOf<String, Any?>("a" to aliasedId, "[a]" to objChain))["a"]
                         .shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 aliasedRes.size shouldBe 2002
-                aliasedRes[marker] shouldBe "kept"
+                aliasedRes[realMarker] shouldBe "kept"
                 aliasedRes.entries.single { it.key == "done" }.value shouldBe "yes"
 
                 // 13. Generated-key reference provenance on IdentityHashMap: an explicit
                 // non-canonical "9007199254740992" String instance stays unshifted while the
-                // distinct generated "9007199254740992" key shifts monotonically without collision.
+                // distinct generated "9007199254740992" key shifts monotonically without collision,
+                // and a neutral Undefined target preserves both references and maxIndex unchanged.
                 val explicitKey = String("9007199254740992".toCharArray())
                 val idSeed = IdentityHashMap<Any?, Any?>()
                 idSeed["9007199254740991"] = "base"
@@ -2670,6 +2701,36 @@ class UtilsSpec :
                 val idAppended =
                     Utils.merge(idSeedOv, "gen").shouldBeInstanceOf<IdentityHashMap<Any?, Any?>>()
                 idAppended[explicitKey] = "explicit"
+
+                // Neutral Undefined target (direct merge & structured decode) must NOT relocate
+                // the generated 9007199254740992 key or advance maxIndex; next append lands at
+                // 9007199254740993.
+                val neutralMerged =
+                    Utils.merge(Undefined(), idAppended).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                Utils.isOverflow(neutralMerged) shouldBe true
+                Utils.getOverflowMaxIndex(neutralMerged) shouldBe 9_007_199_254_740_992L
+                neutralMerged[explicitKey] shouldBe "explicit"
+                neutralMerged.entries
+                    .single { it.key == "9007199254740992" && it.key !== explicitKey }
+                    .value shouldBe "gen"
+                val neutralNext =
+                    Utils.merge(neutralMerged, "next").shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                neutralNext.entries.single { it.key == "9007199254740993" }.value shouldBe "next"
+
+                val decodedNeutral =
+                    decode(linkedMapOf<String, Any?>("a" to Undefined(), "[a]" to idAppended))["a"]
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                Utils.isOverflow(decodedNeutral) shouldBe true
+                Utils.getOverflowMaxIndex(decodedNeutral) shouldBe 9_007_199_254_740_992L
+                decodedNeutral[explicitKey] shouldBe "explicit"
+                decodedNeutral.entries
+                    .single { it.key == "9007199254740992" && it.key !== explicitKey }
+                    .value shouldBe "gen"
+                val decodedNeutralNext =
+                    Utils.merge(decodedNeutral, "next").shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                decodedNeutralNext.entries.single { it.key == "9007199254740993" }.value shouldBe
+                    "next"
+
                 val idShifted =
                     Utils.merge("root", idAppended).shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 Utils.isOverflow(idShifted) shouldBe true

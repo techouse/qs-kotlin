@@ -962,9 +962,10 @@ when `parseLists = false`; the number of top-level parameters does not change it
 >   overwrites at `2^53`, and overflow appends/shifts skip occupied explicit keys using checked
 >   64-bit arithmetic.
 > - When decoding structured `Map` inputs whose key ends in `[]` with a canonical numeric root
->   (such as `mapOf("0[]" to listOf(listOf("a", "b")))`), `currentListLength` measures `List` sizes
->   and UTF-16 `String` lengths (independent of `parseLists`); map-owned `"length"` keys and JS
->   `Array.prototype` properties are intentionally not duck-typed as list lengths.
+>   (such as `mapOf("0[]" to listOf(listOf("a", "b")))`), with `throwOnLimitExceeded = true` the
+>   existing `List` size or UTF-16 `String` length at that index counts toward `listLimit`
+>   (independent of `parseLists`); map-owned `"length"` keys and JS `Array.prototype` properties
+>   are intentionally not duck-typed as list lengths (Decision D10).
 
 Disable list parsing:
 

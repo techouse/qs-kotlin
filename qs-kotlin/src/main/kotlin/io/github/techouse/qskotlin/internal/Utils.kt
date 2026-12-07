@@ -1045,7 +1045,15 @@ internal object Utils {
         currentTarget: Any?,
         currentSource: Map<*, *>,
     ): MutableMap<Any?, Any?> {
-        val shift = if (currentTarget !is Undefined) 1L else 0L
+        if (currentTarget is Undefined) {
+            val resultMap = allocateEmptyTargetForShift(currentSource)
+            for ((k, v) in currentSource) {
+                resultMap[k] = v
+            }
+            copyMapMetadata(currentSource, resultMap)
+            return resultMap
+        }
+        val shift = 1L
         val sourceMax = getOverflowMaxIndex(currentSource)!!
         val sourceGenIndices = getOverflowGeneratedIndices(currentSource)
         val sourceGenKeyRefs = getOverflowGeneratedKeyRefs(currentSource)
@@ -1099,7 +1107,7 @@ internal object Utils {
                     base
                 }
             var destStr = dest.toString()
-            while (destStr in explicitStringKeys || (shift == 1L && destStr == "0")) {
+            while (destStr in explicitStringKeys || destStr == "0") {
                 dest = Math.addExact(dest, 1L)
                 destStr = dest.toString()
             }
@@ -1117,11 +1125,8 @@ internal object Utils {
             }
         }
 
-        val plannedEntries =
-            ArrayList<Pair<Any?, Any?>>(sourceEntries.size + if (shift == 1L) 1 else 0)
-        if (shift == 1L) {
-            plannedEntries.add("0" to currentTarget)
-        }
+        val plannedEntries = ArrayList<Pair<Any?, Any?>>(sourceEntries.size + 1)
+        plannedEntries.add("0" to currentTarget)
         for (entryPos in sourceEntries.indices) {
             val entry = sourceEntries[entryPos]
             val outKey = destKeyByEntryPos[entryPos] ?: entry.key
