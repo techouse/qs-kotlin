@@ -24,8 +24,21 @@ import java.util.concurrent.ConcurrentHashMap
 internal object Utils {
     /**
      * Maximum canonical numeric array/overflow/conflict index (`2^53 - 1`, the exact lossless
-     * integer domain of JS `Number`). Keys `>= 2^53` remain ordinary non-index string keys
-     * (Decision D9).
+     * integer domain of JS `Number`).
+     *
+     * ### Canonical Numeric Index Domain (Decision D9)
+     * - Canonical bracket, overflow, and conflict indices are strictly non-negative ASCII decimal
+     *   strings without leading zeros in `0..MAX_SAFE_ARRAY_INDEX` (`9_007_199_254_740_991`).
+     * - Keys `>= 2^53` stay ordinary string map keys across all sibling ports (`qs_rust`,
+     *   `qs-kotlin`, `qs.dart`, `qs.py`) instead of reproducing JS IEEE-754 precision-loss
+     *   overwrites (`2^53 + 1 === 2^53`).
+     * - [parseCanonicalIndex] bounds length to `<= 16` ASCII digits before parsing `Long`, and
+     *   [parseGeneratedIndex] bounds digit width to the active overflow `maxIndex` width.
+     * - Overflow appends and scalar-first shifts use checked `Long` arithmetic (`Math.addExact`),
+     *   skip any occupied explicit string key without overwriting user data, and lazily record
+     *   generated indices `> MAX_SAFE_ARRAY_INDEX` (plus exact `String` key references for pure
+     *   `IdentityHashMap`s) so subsequent shifts move generated slots monotonically while leaving
+     *   explicit keys untouched.
      */
     internal const val MAX_SAFE_ARRAY_INDEX = 9_007_199_254_740_991L
 
@@ -2004,7 +2017,7 @@ internal object Utils {
                                                             .filterNot { it is Undefined }
                                                             .map { unpackIfNeeded(it, true) }
                                                 } else {
-                                                    targetPrefix + (currentSource as List<*>)
+                                                    targetPrefix + currentSource
                                                 }
                                             enforceListLimit(combined, options)
                                         }

@@ -954,6 +954,17 @@ when `parseLists = false`; the number of top-level parameters does not change it
 > When deploying `qs-kotlin` behind a proxy, WAF, or router that uses standard `URLSearchParams`
 > splitting on the first `=`, validate authorization-sensitive parameters with the same parser or
 > reject unexpected bracket syntax to avoid parser differentials.
+>
+> **Canonical index cap & structured-input compatibility notes (v6.17.1):**
+> - Canonical numeric bracket, overflow, and conflict indices are capped at `9_007_199_254_740_991`
+>   (`2^53 - 1`, matching the exact lossless IEEE-754 integer domain across sibling ports). Larger
+>   digit strings remain ordinary string map keys instead of reproducing JavaScript precision-loss
+>   overwrites at `2^53`, and overflow appends/shifts skip occupied explicit keys using checked
+>   64-bit arithmetic.
+> - When decoding structured `Map` inputs whose key ends in `[]` with a canonical numeric root
+>   (such as `mapOf("0[]" to listOf(listOf("a", "b")))`), `currentListLength` measures `List` sizes
+>   and UTF-16 `String` lengths (independent of `parseLists`); map-owned `"length"` keys and JS
+>   `Array.prototype` properties are intentionally not duck-typed as list lengths.
 
 Disable list parsing:
 

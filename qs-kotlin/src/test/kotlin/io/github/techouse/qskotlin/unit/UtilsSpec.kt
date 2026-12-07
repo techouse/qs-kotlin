@@ -2619,13 +2619,31 @@ class UtilsSpec :
                     .value shouldBe "gen${scalarDepth - 1}"
                 (genRes["tail"] as Map<*, *>)["end"] shouldBe "ok"
 
-                // 12. Repeatedly reusing an aliased IdentityHashMap with a late String marker
-                // caches hasStringKey in O(1) without rescanning at every depth.
-                val marker = String(charArrayOf('m'))
+                // 12. Repeatedly reusing an aliased IdentityHashMap whose String marker sits in
+                // the final 3% of iteration order caches hasStringKey in O(1) without rescanning.
                 val objKeys = Array(2000) { Any() }
                 val aliasedId = IdentityHashMap<Any?, Any?>(2001)
-                aliasedId[marker] = "kept"
                 for (k in objKeys) aliasedId[k] = aliasedId
+                val minLatePos = (objKeys.size * 97) / 100
+                var marker: String? = null
+                var markerPos = -1
+                for (attempt in 0 until 2048) {
+                    val candidate = String("m$attempt".toCharArray())
+                    aliasedId[candidate] = "kept"
+                    var pos = 0
+                    for (k in aliasedId.keys) {
+                        if (k === candidate) break
+                        pos++
+                    }
+                    if (pos >= minLatePos) {
+                        marker = candidate
+                        markerPos = pos
+                        break
+                    }
+                    aliasedId.remove(candidate)
+                }
+                (marker != null) shouldBe true
+                (markerPos >= minLatePos) shouldBe true
                 var objChain: Map<Any?, Any?> = linkedMapOf("done" to "yes")
                 for (i in objKeys.indices.reversed()) {
                     objChain = linkedMapOf(objKeys[i] to objChain)
@@ -2636,6 +2654,30 @@ class UtilsSpec :
                 aliasedRes.size shouldBe 2002
                 aliasedRes[marker] shouldBe "kept"
                 aliasedRes.entries.single { it.key == "done" }.value shouldBe "yes"
+
+                // 13. Generated-key reference provenance on IdentityHashMap: an explicit
+                // non-canonical "9007199254740992" String instance stays unshifted while the
+                // distinct generated "9007199254740992" key shifts monotonically without collision.
+                val explicitKey = String("9007199254740992".toCharArray())
+                val idSeed = IdentityHashMap<Any?, Any?>()
+                idSeed["9007199254740991"] = "base"
+                val idSeedOv =
+                    Utils.merge(
+                            idSeed,
+                            decode("a[9007199254740991]=base")["a"]!!,
+                        )
+                        .shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                val idAppended =
+                    Utils.merge(idSeedOv, "gen").shouldBeInstanceOf<IdentityHashMap<Any?, Any?>>()
+                idAppended[explicitKey] = "explicit"
+                val idShifted =
+                    Utils.merge("root", idAppended).shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                Utils.isOverflow(idShifted) shouldBe true
+                idShifted.entries.single { it.key == "0" }.value shouldBe "root"
+                idShifted[explicitKey] shouldBe "explicit"
+                idShifted.entries.single { it.key == "9007199254740993" }.value shouldBe
+                    listOf("base", "base")
+                idShifted.entries.single { it.key == "9007199254740994" }.value shouldBe "gen"
             }
 
             test(
