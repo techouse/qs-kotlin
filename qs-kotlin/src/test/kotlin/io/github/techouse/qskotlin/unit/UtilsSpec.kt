@@ -1182,6 +1182,22 @@ class UtilsSpec :
                 backing shouldBe mapOf("old" to "v")
             }
 
+            test("an iterable-to-map conversion leaves other aliases on the detached original") {
+                val source = linkedMapOf<String, Any?>("old" to "v")
+                val iterable = IterableMap(source)
+                val decoded =
+                    decode(
+                        linkedMapOf(
+                            "a" to iterable,
+                            "[a]" to mapOf("extra" to "w"),
+                            "b[]" to iterable,
+                        )
+                    )
+
+                decoded shouldBe mapOf("a" to mapOf("0" to "v", "extra" to "w"), "b" to listOf("v"))
+                source shouldBe mapOf("old" to "v")
+            }
+
             test("retains an explicit values projection when an alias widens to an identity map") {
                 val original = linkedMapOf<String, Any?>("old" to "v")
                 val wrapper = IterableMap(original)

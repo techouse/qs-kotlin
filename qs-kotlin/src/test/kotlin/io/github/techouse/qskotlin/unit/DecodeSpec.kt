@@ -1359,6 +1359,23 @@ class DecodeSpec :
                     mapOf("a" to (0..9).associate { it.toString() to (it + 1).toString() })
             }
 
+            it("keeps an oversized later flat comma group as its own map, matching qs 6.17.1") {
+                val options = DecodeOptions(comma = true, listLimit = 1)
+                val query = "a=x,y&a=z,w"
+                val first = mapOf("0" to "x", "1" to "y")
+                val last = mapOf("0" to "z", "1" to "w")
+
+                decode(query, options) shouldBe mapOf("a" to first + ("2" to last))
+                decode(query, options.copy(duplicates = Duplicates.FIRST)) shouldBe
+                    mapOf("a" to first)
+                decode(query, options.copy(duplicates = Duplicates.LAST)) shouldBe
+                    mapOf("a" to last)
+                decode("a=x&a=y,z", options) shouldBe
+                    mapOf("a" to mapOf("0" to "x", "1" to mapOf("0" to "y", "1" to "z")))
+                decode("a[]=x,y&a[]=z,w", options) shouldBe
+                    mapOf("a" to mapOf("0" to listOf("x", "y"), "1" to listOf("z", "w")))
+            }
+
             it("preserves one nesting level for bracket comma groups appended after overflow") {
                 decode(
                     "a[]=1&a[]=2&a[]=3&a[]=4,5",
@@ -2746,6 +2763,117 @@ class DecodeSpec :
                     member["added"] shouldBe "value"
                     result.contains(member) shouldBe true
                     (hashes <= 2) shouldBe true
+                }
+
+                it("indexes shared acyclic graphs without rehashing repeated edges") {
+                    for (turnIntoMap in listOf(true, false)) {
+                        var hashes = 0
+                        val leafKey =
+                            object {
+                                override fun hashCode(): Int {
+                                    hashes++
+                                    return 11
+                                }
+                            }
+                        fun sharedGraph(): Map<*, *> {
+                            var node: Map<*, *> = linkedMapOf(leafKey to "value")
+                            repeat(12) { node = linkedMapOf("left" to node, "right" to node) }
+                            return node
+                        }
+                        val first = sharedGraph()
+                        val equal = sharedGraph()
+                        val candidates = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                        candidates.add(first)
+                        candidates.add(equal)
+                        hashes = 0
+                        val input = linkedMapOf("a" to candidates, "[a]" to "tail")
+                        if (turnIntoMap) input["a[tag]"] = "value"
+
+                        val result = decode(input)["a"]
+                        val member =
+                            if (turnIntoMap) {
+                                    val map = result.shouldBeInstanceOf<Map<*, *>>()
+                                    map.keys.toList() shouldBe listOf("0", "1", "tag")
+                                    map["1"] shouldBe "tail"
+                                    map["tag"] shouldBe "value"
+                                    map["0"]
+                                } else {
+                                    val set = result.shouldBeInstanceOf<Set<*>>()
+                                    set.size shouldBe 2
+                                    set.contains(equal) shouldBe true
+                                    set.contains("tail") shouldBe true
+                                    set.first()
+                                }
+                                .shouldBeInstanceOf<Map<*, *>>()
+                        member["left"] shouldBeSameInstanceAs member["right"]
+                        (hashes <= 32) shouldBe true
+                    }
+                }
+
+                it("indexes deep acyclic maps and lists without using the JVM call stack") {
+                    fun nested(): Pair<Any, Int> {
+                        var value: Any = "leaf"
+                        var hash = value.hashCode()
+                        repeat(2500) {
+                            value = listOf(linkedMapOf("next" to value))
+                            hash = 31 + ("next".hashCode() xor hash)
+                        }
+                        return value to hash
+                    }
+                    val (original, hash) = nested()
+                    val (equal, _) = nested()
+                    val set =
+                        decode(linkedMapOf("a" to setOf(original), "[a]" to "tail"))["a"]
+                            .shouldBeInstanceOf<Set<*>>()
+
+                    set.size shouldBe 2
+                    set.contains(equal) shouldBe true
+                    set.hashCode() shouldBe hash + "tail".hashCode()
+                }
+
+                it("deduplicates unordered nested Sets by value even with colliding hashes") {
+                    val first = mapOf("values" to linkedSetOf("AaAa", "BBBB"), "missing" to null)
+                    val equal = mapOf("values" to linkedSetOf("BBBB", "AaAa"), "missing" to null)
+                    val other = mapOf("values" to linkedSetOf("AaBB", "BBAa"), "missing" to null)
+                    first.hashCode() shouldBe other.hashCode()
+                    val input = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                    input.add(first)
+                    input.add(equal)
+                    input.add(other)
+                    val decoded = decode(linkedMapOf("a" to input, "[a]" to "tail"))
+                    val set = decoded["a"].shouldBeInstanceOf<Set<*>>()
+                    set.size shouldBe 3
+                    set.contains(first) shouldBe true
+                    set.contains(equal) shouldBe true
+                    set.contains(other) shouldBe true
+                    set.hashCode() shouldBe setOf(first, other, "tail").hashCode()
+                }
+
+                it("keeps unequal container members with the same structural hash") {
+                    val pairs =
+                        listOf(
+                            mapOf("a" to "") to mapOf("a" to "", "extra" to "extra"),
+                            mapOf("Aa" to null) to mapOf("BB" to null),
+                            emptyList<Int>() to listOf(-30),
+                            listOf(0, 31) to listOf(1, 0),
+                            emptySet<Int>() to setOf(0),
+                            setOf(1, 4) to setOf(2, 3),
+                        )
+                    for ((first, second) in pairs) {
+                        first.hashCode() shouldBe second.hashCode()
+                        val candidates = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                        candidates.add(first)
+                        candidates.add(second)
+                        val merged =
+                            decode(linkedMapOf("a" to candidates, "[a]" to "tail"))["a"]
+                                .shouldBeInstanceOf<Set<*>>()
+
+                        merged.size shouldBe 3
+                        merged.contains(first) shouldBe true
+                        merged.contains(second) shouldBe true
+                        merged.hashCode() shouldBe
+                            first.hashCode() + second.hashCode() + "tail".hashCode()
+                    }
                 }
 
                 it("keeps the Set ordered and mutable after final deduplication") {

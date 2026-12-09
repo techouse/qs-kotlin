@@ -271,7 +271,7 @@ class MergeContractsSpec :
             entry.equals(SimpleEntry(first, "different")) shouldBe false
             entry.equals("not an entry") shouldBe false
             it.remove()
-            map.remove(first) shouldBe null
+            map.containsKey(first) shouldBe false
             map.size shouldBe 1
             map[second] shouldBe "value"
             shouldThrow<UnsupportedOperationException> { map.entries.add(SimpleEntry(first, null)) }
@@ -693,16 +693,67 @@ class MergeContractsSpec :
             }
         }
 
-        test("nested prior Set results retain distinct members when reused in later Set merges") {
+        test("discards repeated immutable Set members while keeping pending maps") {
             val state = Utils.CopyState()
+            val first = linkedMapOf("item" to "old")
+            val second = linkedMapOf("item" to "old")
+            var merged: Set<*> = state.mergeSet(listOf(first, "x", second, true, 1))
+            repeat(128) {
+                merged =
+                    Utils.merge(merged, listOf("x", true, 1), copyState = state)
+                        .shouldBeInstanceOf<Set<*>>()
+                Utils.setMergeCandidates(merged).size shouldBe 5
+            }
+            val output = Utils.compact(linkedMapOf("a" to merged), copyState = state)
+            output["a"] shouldBe setOf(first, "x", true, 1)
+        }
+
+        test("keeps equal right-hand Set candidates until alias updates finish") {
+            val state = Utils.CopyState()
+            val first = linkedMapOf("item" to "old")
+            val second = linkedMapOf("item" to "old")
+            val input = java.util.Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+            input.add(first)
+            input.add(second)
             val left = Utils.merge(setOf("left"), "initial", copyState = state)
-            val right = Utils.merge(setOf("initial"), "right", copyState = state)
+            val right = Utils.merge(input, "right", copyState = state)
             val merged = Utils.merge(left, right, copyState = state)
+            @Suppress("UNCHECKED_CAST")
+            val detached = Utils.copyInputValue(second, state) as MutableMap<Any?, Any?>
+            detached["item"] = "updated"
             val output = Utils.compact(linkedMapOf("a" to merged, "b" to right), copyState = state)
 
-            output["a"].shouldBeInstanceOf<Set<*>>().toList() shouldBe
-                listOf("left", "initial", "right")
-            output["b"].shouldBeInstanceOf<Set<*>>().toList() shouldBe listOf("initial", "right")
+            val both = setOf(mapOf("item" to "old"), mapOf("item" to "updated"))
+            output["a"] shouldBe both + setOf("left", "initial", "right")
+            output["b"] shouldBe both + setOf("right")
+            output["a"].shouldBeInstanceOf<Set<*>>().single {
+                it == detached
+            } shouldBeSameInstanceAs detached
+            second shouldBe first
+        }
+
+        test("a comparator-compatible sorted merge probes its key policy only once") {
+            var comparisons = 0
+            val comparator =
+                Comparator<Any?> { a, b ->
+                    comparisons++
+                    a.toString().compareTo(b.toString())
+                }
+            val flat = (1..128).associate { "field$it" to "value$it" }
+            val sorted = TreeMap<Any?, Any?>(comparator).apply { put("tail", "last") }
+            comparisons = 0
+            val expected = Utils.merge(flat, sorted).shouldBeInstanceOf<SortedMap<*, *>>()
+            val oneProbe = comparisons
+            comparisons = 0
+
+            val result = decode(linkedMapOf("a" to flat, "[a]" to sorted, "alias" to flat))
+            val map = result["a"].shouldBeInstanceOf<SortedMap<*, *>>()
+            val decodeComparisons = comparisons
+            map shouldBe expected
+            map.comparator() shouldBeSameInstanceAs comparator
+            result["alias"] shouldBeSameInstanceAs map
+            // Decode also copies the single right entry and combines its outer key.
+            (decodeComparisons <= oneProbe + 4) shouldBe true
         }
 
         test("auxiliary map metadata associates and removes equal containers by reference") {

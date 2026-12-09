@@ -276,18 +276,179 @@ internal object Utils {
         }
     }
 
+    private enum class CollectionShape {
+        MAP,
+        LIST,
+        SET,
+    }
+
+    // These implementations use the JVM collection contracts for both equality and hashing.
+    // Leave caller-defined implementations and comparator/identity key policies to their owners.
+    private val standardListClasses =
+        setOf<Class<*>>(
+            ArrayList::class.java,
+            java.util.LinkedList::class.java,
+            ConflictList::class.java,
+            emptyList<Any?>().javaClass,
+            listOf(Unit).javaClass,
+            listOf(Unit, Unit).javaClass,
+        )
+
+    private val standardSetClasses =
+        setOf<Class<*>>(
+            HashSet::class.java,
+            LinkedHashSet::class.java,
+            emptySet<Any?>().javaClass,
+            setOf(Unit).javaClass,
+        )
+
+    private val emptyMapClass = emptyMap<Any?, Any?>().javaClass
+    private val singletonMapClass = mapOf(Unit to Unit).javaClass
+
+    private fun collectionShape(value: Any?): CollectionShape? =
+        when (value) {
+            is Map<*, *> ->
+                if (
+                    isStandardValueEqualityMap(value) ||
+                        value.javaClass === emptyMapClass ||
+                        value.javaClass === singletonMapClass
+                )
+                    CollectionShape.MAP
+                else null
+            is List<*> -> if (value.javaClass in standardListClasses) CollectionShape.LIST else null
+            is Set<*> -> if (value.javaClass in standardSetClasses) CollectionShape.SET else null
+            else -> null
+        }
+
+    /** Computes ordinary JVM collection hashes once per identity while building a Set index. */
+    private class SetContentHashes {
+        private val memo = IdentityHashMap<Any, Int>()
+        private val active = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+
+        private val hash =
+            DeepRecursiveFunction<Any?, Int> { value ->
+                if (value == null) return@DeepRecursiveFunction 0
+                memo[value]?.let {
+                    return@DeepRecursiveFunction it
+                }
+                val shape = collectionShape(value) ?: return@DeepRecursiveFunction value.hashCode()
+                // Indexing already excludes cycles. Guard the public hash operation as well in
+                // case a caller mutates an acyclic member after insertion.
+                if (!active.add(value)) return@DeepRecursiveFunction System.identityHashCode(value)
+
+                var result = if (shape == CollectionShape.LIST) 1 else 0
+                when (shape) {
+                    CollectionShape.MAP ->
+                        for ((key, item) in value as Map<*, *>) {
+                            result += callRecursive(key) xor callRecursive(item)
+                        }
+                    CollectionShape.LIST ->
+                        for (item in value as List<*>) result = 31 * result + callRecursive(item)
+                    CollectionShape.SET ->
+                        for (item in value as Set<*>) result += callRecursive(item)
+                }
+                active.remove(value)
+                memo[value] = result
+                result
+            }
+
+        fun of(value: Any?): Int = hash(value)
+    }
+
+    private fun contentEquals(left: Any?, right: Any?): Boolean {
+        if (left === right) return true
+        val shape = collectionShape(left)
+        if (shape == null || shape != collectionShape(right)) return left == right
+
+        val compared = IdentityHashMap<Any?, IdentityHashMap<Any?, Boolean>>()
+        val hashes = SetContentHashes()
+        val compare =
+            DeepRecursiveFunction<Pair<Any?, Any?>, Boolean> { (a, b) ->
+                if (a === b) return@DeepRecursiveFunction true
+                val kind = collectionShape(a)
+                if (kind == null || kind != collectionShape(b)) return@DeepRecursiveFunction a == b
+                val previous = compared.getOrPut(a) { IdentityHashMap() }
+                previous[b]?.let {
+                    return@DeepRecursiveFunction it
+                }
+
+                // Remember active comparisons in case the caller changes an indexed member.
+                // Cyclic members normally use identity keys.
+                previous[b] = true
+                val equal =
+                    when (kind) {
+                        CollectionShape.MAP -> {
+                            val first = a as Map<*, *>
+                            val second = b as Map<*, *>
+                            first.size == second.size &&
+                                first.entries.all { (key, value) ->
+                                    val other = second[key]
+                                    (other != null || second.containsKey(key)) &&
+                                        callRecursive(value to other)
+                                }
+                        }
+                        CollectionShape.LIST -> {
+                            val first = a as List<*>
+                            val second = b as List<*>
+                            val other = second.iterator()
+                            first.size == second.size &&
+                                first.all { callRecursive(it to other.next()) }
+                        }
+                        CollectionShape.SET -> {
+                            val first = a as Set<*>
+                            val second = b as Set<*>
+                            if (first.size != second.size) {
+                                false
+                            } else {
+                                val byHash = HashMap<Int, MutableList<Any?>>()
+                                for (item in first) byHash
+                                    .getOrPut(hashes.of(item)) { ArrayList() }
+                                    .add(item)
+                                second.all { item ->
+                                    val bucket = byHash[hashes.of(item)] ?: return@all false
+                                    val match = bucket.indexOfFirst { callRecursive(item to it) }
+                                    if (match < 0) false
+                                    else {
+                                        bucket.removeAt(match)
+                                        true
+                                    }
+                                }
+                            }
+                        }
+                    }
+                previous[b] = equal
+                equal
+            }
+        return compare(left to right)
+    }
+
+    private class SetContentKey(val value: Any, private val hash: Int) {
+        override fun hashCode(): Int = hash
+
+        override fun equals(other: Any?): Boolean =
+            other is SetContentKey && contentEquals(value, other.value)
+    }
+
+    private fun setContentKey(value: Any?, hashes: SetContentHashes? = null): Any? =
+        when (value) {
+            is Map<*, *>,
+            is List<*>,
+            is Set<*> -> SetContentKey(value, (hashes ?: SetContentHashes()).of(value))
+            else -> value
+        }
+
     // A one-member Set does not need to hash its element until a second member is added.
     private class SingletonValueKey(val value: Any?) {
         override fun hashCode(): Int = 0
 
         override fun equals(other: Any?): Boolean =
-            other is SingletonValueKey && value == other.value
+            other is SingletonValueKey && contentEquals(value, other.value)
     }
 
-    // Retain every candidate for Set-to-Set merges until the graph stops changing. Consumers
+    // Keep candidates whose equality may change until the graph stops changing. Consumers
     // that convert a Set to another collection see its distinct members at that point.
     private class MergedSet(val owner: Any, elements: List<Any?>) : AbstractMutableSet<Any?>() {
-        val candidates = elements.toMutableList()
+        val candidates = retainSetCandidates(elements)
         private var members: LinkedHashMap<Any?, Any?>? = null
         private var singletonKeyMode = false
 
@@ -311,10 +472,14 @@ internal object Utils {
 
         private fun indexCandidates(reachesCycle: (Any?) -> Boolean): LinkedHashMap<Any?, Any?> {
             val index = LinkedHashMap<Any?, Any?>()
+            val hashes = SetContentHashes()
             for (value in candidates) {
                 val key =
-                    if (value != null && reachesCycle(value)) IdentityKey(value)
-                    else if (candidates.size == 1) SingletonValueKey(value) else value
+                    when {
+                        value != null && reachesCycle(value) -> IdentityKey(value)
+                        candidates.size == 1 -> SingletonValueKey(value)
+                        else -> setContentKey(value, hashes)
+                    }
                 index.putIfAbsent(key, value)
             }
             return index
@@ -329,7 +494,7 @@ internal object Utils {
                 if (graph.reachesCycle(value)) return identity
             }
             val singleton = if (members == null) candidates.size == 1 else singletonKeyMode
-            return if (singleton) SingletonValueKey(value) else value
+            return if (singleton) SingletonValueKey(value) else setContentKey(value)
         }
 
         override fun contains(element: Any?): Boolean {
@@ -345,8 +510,12 @@ internal object Utils {
             if (singletonKeyMode && index.isNotEmpty()) {
                 // Promote only when the caller adds a second distinct member.
                 val entry = index.entries.single()
-                val memberKey = if (entry.key is SingletonValueKey) entry.value else entry.key
-                val promotedKey = if (key is SingletonValueKey) element else key
+                val hashes = SetContentHashes()
+                val memberKey =
+                    if (entry.key is SingletonValueKey) setContentKey(entry.value, hashes)
+                    else entry.key
+                val promotedKey =
+                    if (key is SingletonValueKey) setContentKey(element, hashes) else key
                 members = linkedMapOf(memberKey to entry.value, promotedKey to element)
                 singletonKeyMode = false
             } else {
@@ -360,11 +529,16 @@ internal object Utils {
             return index.keys.remove(lookupKey(element, index))
         }
 
-        override fun hashCode(): Int =
-            currentIndex().keys.sumOf { key ->
-                val member = if (key is SingletonValueKey) key.value else key
-                member?.hashCode() ?: 0
+        override fun hashCode(): Int {
+            val hashes = SetContentHashes()
+            return currentIndex().keys.sumOf { key ->
+                when (key) {
+                    is SingletonValueKey -> hashes.of(key.value)
+                    is SetContentKey -> hashes.of(key.value)
+                    else -> key?.hashCode() ?: 0
+                }
             }
+        }
 
         fun finalizeMembers(reachesCycle: (Any?) -> Boolean) {
             singletonKeyMode = candidates.size == 1
@@ -372,6 +546,30 @@ internal object Utils {
             candidates.clear()
         }
     }
+
+    private fun retainSetCandidates(elements: List<Any?>): MutableList<Any?> {
+        val seen = HashSet<Any?>()
+        return elements.filterTo(ArrayList(elements.size)) { element ->
+            when (element) {
+                null,
+                is Undefined,
+                is String,
+                is Boolean,
+                is Char,
+                is Enum<*>,
+                is Byte,
+                is Short,
+                is Int,
+                is Long,
+                is Float,
+                is Double -> seen.add(element)
+                else -> true
+            }
+        }
+    }
+
+    internal fun setMergeCandidates(value: Set<*>): Collection<*> =
+        if (value is MergedSet) value.mergeCandidates() else value
 
     internal fun iterableFacet(value: Any?, state: CopyState?): Iterable<*>? =
         when (val current = resolveReplacement(value, state)) {
@@ -716,11 +914,9 @@ internal object Utils {
         isOverflow: Boolean,
         isConflict: Boolean,
         populateLeft: Boolean = true,
-        identityHasStringKey: (IdentityHashMap<*, *>) -> Boolean = { map ->
-            map.keys.any { it is String }
-        },
+        policy: MapKeyPolicy =
+            mapKeyPolicy(left, right, isOverflow) { map -> map.keys.any { it is String } },
     ): MutableMap<Any?, Any?> {
-        val policy = mapKeyPolicy(left, right, isOverflow, identityHasStringKey)
         val target: MutableMap<Any?, Any?> =
             when (policy) {
                 MapKeyPolicy.IDENTITY -> IdentityHashMap()
@@ -744,13 +940,8 @@ internal object Utils {
         return target
     }
 
-    private fun canReuseMapInPlace(
-        left: Map<*, *>,
-        right: Map<*, *>?,
-        resultIsOverflow: Boolean,
-        identityHasStringKey: (IdentityHashMap<*, *>) -> Boolean,
-    ): Boolean =
-        when (mapKeyPolicy(left, right, resultIsOverflow, identityHasStringKey)) {
+    private fun canReuseMapInPlace(left: Map<*, *>, policy: MapKeyPolicy): Boolean =
+        when (policy) {
             MapKeyPolicy.IDENTITY -> left is IdentityHashMap<*, *>
             MapKeyPolicy.LEFT_SORTED -> true
             MapKeyPolicy.RIGHT_SORTED -> false
@@ -1837,12 +2028,12 @@ internal object Utils {
 
                             targetIterable != null -> {
                                 val targetValues =
-                                    if (currentTarget is MergedSet) currentTarget.mergeCandidates()
+                                    if (currentTarget is Set<*>) setMergeCandidates(currentTarget)
                                     else targetIterable
                                 if (currentSource is Iterable<*>) {
                                     val sourceValues =
-                                        if (currentTarget is Set<*> && currentSource is MergedSet)
-                                            currentSource.mergeCandidates()
+                                        if (currentTarget is Set<*> && currentSource is Set<*>)
+                                            setMergeCandidates(currentSource)
                                         else currentSource
                                     val sourceItems =
                                         if (sourceValues is List<*>) sourceValues
@@ -1967,16 +2158,19 @@ internal object Utils {
                                     val targetIsCopied =
                                         copyState != null &&
                                             currentTarget in copyState.copiedContainers
+                                    val keyPolicy = keyCheckMap?.let {
+                                        mapKeyPolicy(
+                                            currentTarget,
+                                            it,
+                                            targetIsOverflow,
+                                            ::identityMapHasStringKey,
+                                        )
+                                    }
                                     val reusedInPlace =
                                         targetIsCopied &&
                                             currentTarget is MutableMap<*, *> &&
-                                            (keyCheckMap == null ||
-                                                canReuseMapInPlace(
-                                                    currentTarget,
-                                                    keyCheckMap,
-                                                    targetIsOverflow,
-                                                    ::identityMapHasStringKey,
-                                                ))
+                                            (keyPolicy == null ||
+                                                canReuseMapInPlace(currentTarget, keyPolicy))
                                     @Suppress("UNCHECKED_CAST")
                                     val mergeTarget: MutableMap<Any?, Any?> =
                                         if (reusedInPlace) {
@@ -1987,8 +2181,14 @@ internal object Utils {
                                                     right = keyCheckMap,
                                                     isOverflow = targetIsOverflow,
                                                     isConflict = targetIsConflict,
-                                                    identityHasStringKey =
-                                                        ::identityMapHasStringKey,
+                                                    policy =
+                                                        keyPolicy
+                                                            ?: mapKeyPolicy(
+                                                                currentTarget,
+                                                                null,
+                                                                targetIsOverflow,
+                                                                ::identityMapHasStringKey,
+                                                            ),
                                                 )
                                                 .also { copyMapMetadata(currentTarget, it) }
                                         }
@@ -2249,15 +2449,17 @@ internal object Utils {
                         copyState != null &&
                             currentTarget === normalizedTarget &&
                             currentTarget in copyState.copiedContainers
+                    val keyPolicy =
+                        mapKeyPolicy(
+                            normalizedTarget,
+                            currentSource,
+                            resultIsOverflow,
+                            ::identityMapHasStringKey,
+                        )
                     val reusedInPlace =
                         targetIsCopied &&
                             currentTarget is MutableMap<*, *> &&
-                            canReuseMapInPlace(
-                                currentTarget,
-                                currentSource,
-                                resultIsOverflow,
-                                ::identityMapHasStringKey,
-                            )
+                            canReuseMapInPlace(currentTarget, keyPolicy)
 
                     @Suppress("UNCHECKED_CAST")
                     val mergeTarget: MutableMap<Any?, Any?> =
@@ -2269,7 +2471,7 @@ internal object Utils {
                                 right = currentSource,
                                 isOverflow = resultIsOverflow,
                                 isConflict = resultIsConflict,
-                                identityHasStringKey = ::identityMapHasStringKey,
+                                policy = keyPolicy,
                             )
                         }
                     if (!reusedInPlace) {
