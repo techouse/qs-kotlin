@@ -117,9 +117,10 @@ data class DecodeOptions(
      * By default, when nesting Maps QS will only decode up to 5 children deep. This depth can be
      * overridden by setting the depth. Setting `depth = 0` keeps keys flat (including
      * percent-encoded brackets). When [allowDots] is enabled, dot normalization runs first, so
-     * `a.b=c` yields `{"a[b]": "c"}`. If the resulting key starts with `[` and ends with `]`, both
-     * characters are stripped regardless of bracket balance (`[a[b]=v` → `{"a[b": "v"}`). Otherwise
-     * the resulting key is used as-is. A small depth limit helps bound nesting in user input.
+     * `a.b=c` yields `{"a[b]": "c"}`. The key `[]` keeps its list meaning, so `[]=x` yields `{"0":
+     * "x"}`. For ordinary keys starting with `[` and ending with `]`, the decoder strips both
+     * characters regardless of bracket balance (`[a]=b` → `{"a": "b"}` and `[a[b]=v` → `{"a[b":
+     * "v"}`). It uses other keys as-is. A small depth limit helps bound nesting in user input.
      */
     val depth: Int = 5,
 

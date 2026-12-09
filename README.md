@@ -572,9 +572,10 @@ QS.decode(
 
 Setting `depth = 0` keeps keys flat, including percent-encoded brackets such as
 `a%5Bb%5D=c` → `{"a[b]": "c"}`. When `allowDots = true`, the decoder normalizes
-dots first, so `a.b=c` also gives `{"a[b]": "c"}`. If the resulting key starts with
-`[` and ends with `]`, the decoder strips those two characters regardless of
-bracket balance. For example, `[a]=b` gives `{"a": "b"}`, `[[toString]]=foo` gives
+dots first, so `a.b=c` also gives `{"a[b]": "c"}`. The key `[]` keeps its list
+meaning, so `[]=x` gives `{"0": "x"}`. For ordinary keys starting with `[` and
+ending with `]`, the decoder strips those two characters regardless of bracket
+balance. For example, `[a]=b` gives `{"a": "b"}`, `[[toString]]=foo` gives
 `{"[toString]": "foo"}`, and `[a[b]=v` gives `{"a[b": "v"}`. The decoder keeps the
 resulting key as-is when either endpoint is missing, as in `[abc` or `[a]b`.
 
@@ -1679,6 +1680,7 @@ QS.encode(
 - **Performance:** The implementation mirrors `qs` v6.17.1 semantics but is optimized for Kotlin/JVM. Deep parsing, merging, copying, and cycle-safe compaction are implemented iteratively.
 - **Perf snapshot:** For local optimization checks, run `./gradlew :comparison:run --args perf` to print encode/decode timing and allocation snapshots.
 - **Safety:** Defaults (`depth`, `parameterLimit`, `listLimit`) help mitigate abuse in user-supplied inputs; you can loosen them when you fully trust the source. Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers without mutating the input, and uses an active-pair cycle guard on structured-input merges (an intentional post-`v6.17.1` safety exception derived from upstream commit `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping until OOM.
+- **Iterable maps:** Implement `io.github.techouse.qskotlin.models.IterableValuesMap` when map iteration is the values view. Structured decoding then expands the current values of the detached copy, including updates made through aliases. Other iterable maps use their own iterator.
 - **Intentional JVM divergences from JS `qs` v6.17.1:**
   - Canonical numeric bracket/overflow/conflict indices are capped at `2^53 - 1` (`9_007_199_254_740_991`); larger numeric-looking keys remain ordinary string keys rather than suffering JS IEEE-754 precision-loss overwrites.
   - Out-of-range HTML numeric entities (`> 0x10FFFF`) and non-ASCII digits remain literal using bounded ASCII decimal parsing.

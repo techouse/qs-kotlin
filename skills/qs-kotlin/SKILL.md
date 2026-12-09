@@ -212,10 +212,11 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
   lists (`a[]=` with `allowEmptyLists = true`) still succeed at `listLimit <= 0`.
 - With `depth = 0`, keys stay flat, including percent-encoded brackets.
   When `allowDots = true`, dot normalization runs first, so `a.b=c` yields
-  `{"a[b]": "c"}`. If the resulting key starts with `[` and ends with `]`,
-  both characters are stripped regardless of bracket balance (`[a]=b` →
-  `{"a": "b"}` and `[a[b]=v` → `{"a[b": "v"}`). Otherwise the resulting
-  key is used as-is.
+  `{"a[b]": "c"}`. The key `[]` keeps its list meaning, so `[]=x` yields
+  `{"0": "x"}`. For ordinary keys starting with `[` and ending with `]`,
+  the parser strips both characters regardless of bracket balance
+  (`[a]=b` yields `{"a": "b"}` and `[a[b]=v` yields `{"a[b": "v"}`).
+  It uses other keys as-is.
 - Comma-separated values such as `a=b,c`: `comma = true`.
 - Object/scalar conflicts such as `a[b]=c&a=d`: `strictMerge = true` wraps the
   conflict in a list; set `strictMerge = false` for legacy key-as-true behavior.
@@ -450,7 +451,9 @@ Warn or adjust before giving code for these cases:
   `{"a=b": {"c": "d"}}`); align proxies/WAFs or reject unexpected brackets when
   security-sensitive query parameters are inspected upstream.
 - Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers
-  without mutating the caller's input (and guards cyclic merges).
+  without mutating the caller's input (and guards cyclic merges). Custom maps
+  that implement `IterableValuesMap` expand the detached copy's live values.
+  Other iterable maps supply their own projection.
 - Built-in charset handling supports only `StandardCharsets.UTF_8` and
   `StandardCharsets.ISO_8859_1`; other encodings require a custom `encoder` or
   `decoder`.
