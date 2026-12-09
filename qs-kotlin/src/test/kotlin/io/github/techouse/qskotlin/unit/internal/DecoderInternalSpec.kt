@@ -1,5 +1,6 @@
 package io.github.techouse.qskotlin.unit.internal
 
+import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.internal.Decoder
 import io.github.techouse.qskotlin.models.DecodeOptions
@@ -193,6 +194,36 @@ class DecoderInternalSpec :
                     }
 
                 thrown.cause.shouldBeInstanceOf<IndexOutOfBoundsException>()
+            }
+
+            it("scans an unbounded regex-delimited query that has no charset sentinel") {
+                val parsed =
+                    Decoder.parseQueryStringValues(
+                        ";;a=%E9;;flag;;b=2;;",
+                        DecodeOptions(
+                            charset = StandardCharsets.ISO_8859_1,
+                            charsetSentinel = true,
+                            delimiter = RegexDelimiter(";"),
+                            parameterLimit = Int.MAX_VALUE,
+                            strictNullHandling = true,
+                        ),
+                    )
+
+                parsed shouldBe mapOf("a" to "é", "flag" to null, "b" to "2")
+            }
+
+            it("drops bare keys when a decoder returns null for their key") {
+                val parsed =
+                    Decoder.parseQueryStringValues(
+                        "hide&keep&value=hide",
+                        DecodeOptions(
+                            decoder = { text, _, kind ->
+                                if (kind == DecodeKind.KEY && text == "hide") null else text
+                            }
+                        ),
+                    )
+
+                parsed shouldBe mapOf("keep" to "", "value" to "hide")
             }
 
             it("regex delimiter limits number of parts") {

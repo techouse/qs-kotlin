@@ -196,16 +196,27 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
   `decodeDotInKeys = true`.
 - Duplicate keys: `duplicates = Duplicates.COMBINE` keeps all values as a list;
   use `Duplicates.FIRST` or `Duplicates.LAST` to collapse plain duplicate keys.
-  Bracket-list keys such as `items[]` always combine.
+  An `items[]=...` token forces combination with earlier values. A bare
+  `items[]` token follows the configured duplicate policy.
 - Bracket lists: enabled by default; set `parseLists = false` to treat list
   syntax as map keys.
 - Empty list tokens such as `foo[]`: `allowEmptyLists = true`.
-- List limits: default `listLimit` is `20`; indices greater than or equal to the
-  limit become map keys. Duplicate keys, mixed notation, and flat comma values
-  contribute cumulatively. Exact-limit results remain lists; soft overflow
-  preserves every value in a numeric-keyed map, while
-  `throwOnLimitExceeded = true` throws. A negative limit always overflows or
-  throws.
+- List limits: default `listLimit` is `20` and applies separately to each list,
+  including nested lists and comma groups. Canonical numeric indices
+  (`0..9_007_199_254_740_991`) greater than or equal to the limit become map
+  keys. Duplicate keys, mixed notation, and flat comma values contribute
+  cumulatively (`a[]=b,c&a[]=d` produces `[["b", "c"], "d"]`, whereas
+  `a=b,c&a=d` produces `["b", "c", "d"]`). Exact-limit results remain lists;
+  soft overflow preserves every value in a numeric-keyed map, while
+  `throwOnLimitExceeded = true` throws. Scalars and explicitly allowed empty
+  lists (`a[]=` with `allowEmptyLists = true`) still succeed at `listLimit <= 0`.
+- With `depth = 0`, keys stay flat, including percent-encoded brackets.
+  When `allowDots = true`, dot normalization runs first, so `a.b=c` yields
+  `{"a[b]": "c"}`. The key `[]` keeps its list meaning, so `[]=x` yields
+  `{"0": "x"}`. For ordinary keys starting with `[` and ending with `]`,
+  the parser strips both characters regardless of bracket balance
+  (`[a]=b` yields `{"a": "b"}` and `[a[b]=v` yields `{"a[b": "v"}`).
+  It uses other keys as-is.
 - Comma-separated values such as `a=b,c`: `comma = true`.
 - Object/scalar conflicts such as `a[b]=c&a=d`: `strictMerge = true` wraps the
   conflict in a list; set `strictMerge = false` for legacy key-as-true behavior.
@@ -269,7 +280,8 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   `encode = false`.
 - Emit `null` without `=`: `strictNullHandling = true`.
 - Omit `null` keys: `skipNulls = true`.
-- Emit empty lists as `foo[]`: `allowEmptyLists = true`.
+- Emit empty lists as `foo[]`: `allowEmptyLists = true` (encodes and formats the
+  key prefix while leaving the trailing `[]` literal).
 - Bound encoding traversal: `EncodeOptions(depth = n)` in Kotlin or
   `EncodeOptions.builder().depth(n)` in Java. The default is `Int.MAX_VALUE`.
   Each top-level value starts at zero; each child visit adds one, including
@@ -277,8 +289,10 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   runs; null children omitted by `skipNulls` are not visited.
 - Omit selected values: use `skipNulls = true` for `null` values, return `null`
   from a `FunctionFilter`, or remove those entries before calling `encode`.
-- Legacy form spaces as `+`: `format = Format.RFC1738`; the default is
-  `Format.RFC3986`, which emits spaces as `%20`.
+- Encoding format: `Format.RFC3986` (default, spaces as `%20`),
+  `Format.RFC1738` (spaces as `+`, parentheses unencoded), or `Format.WHATWG`
+  (matches `URLSearchParams` in UTF-8: spaces as `+`, `A-Za-z0-9-._*`
+  unencoded, `~` and parentheses percent-encoded).
 - Legacy charset output: `charset = StandardCharsets.ISO_8859_1`; use
   `charsetSentinel = true` to prepend the `utf8=...` sentinel.
 - Custom behavior: use `encoder`, `dateSerializer`, `sort`, or `filter` when
@@ -428,11 +442,19 @@ Warn or adjust before giving code for these cases:
   and list overflows fall back to numeric-keyed maps. All comma groups, including
   bracketed groups, are checked before value decoding under strict limits.
   A group assigned through `[]=` still counts as one outer list element; in
-  non-throwing mode, an oversized inner group remains a nested list. Collections
-  appended to an existing overflow map spread one level, preserving bracketed
-  inner groups rather than adding another nesting layer.
+  non-throwing mode, an oversized inner group remains a nested list.
+  A later flat group within the limit spreads one level when appended to an
+  existing overflow map. An oversized later flat group appends as one numeric-keyed map.
 - `strictDepth = true` throws on well-formed depth overflow; with the default
   `false`, the remainder beyond `depth` is kept as a trailing key segment.
+- Key/value splitting prefers `]=` over an earlier bare `=` (e.g. `a=b[c]=d` →
+  `{"a=b": {"c": "d"}}`); align proxies/WAFs or reject unexpected brackets when
+  security-sensitive query parameters are inspected upstream.
+- Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers
+  without mutating the caller's input (and guards cyclic merges). Custom maps
+  that implement `IterableValuesMap` expand values after in-place updates or
+  tracked map widenings. An iterable-to-map conversion leaves other aliases on
+  the original detached values. Other iterable maps supply their own projection.
 - Built-in charset handling supports only `StandardCharsets.UTF_8` and
   `StandardCharsets.ISO_8859_1`; other encodings require a custom `encoder` or
   `decoder`.

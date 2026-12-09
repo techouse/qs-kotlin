@@ -13,19 +13,23 @@ import org.junit.jupiter.api.Test;
 public class FormatInteropTest {
 
   @Test
-  @DisplayName("RFC3986.format is identity / RFC1738.format replaces %20 with +")
+  @DisplayName("RFC3986.format is identity / RFC1738 & WHATWG format replace %20 with +")
   void enumFormatImplementations() {
     String input = "a%20b%20c";
     assertEquals("a%20b%20c", Format.RFC3986.format(input));
     assertEquals("a+b+c", Format.RFC1738.format(input));
+    assertEquals("a+b+c", Format.WHATWG.format(input));
 
     // idempotency / existing plus signs
     assertEquals("a+b+c", Format.RFC1738.format("a+b%20c"));
+    assertEquals("a+b+c", Format.WHATWG.format("a+b%20c"));
     // multiple %20 sequences and boundaries
     assertEquals("+1+", Format.RFC1738.format("%201%20"));
+    assertEquals("+1+", Format.WHATWG.format("%201%20"));
 
-    // chaining identity then RFC1738
+    // chaining identity then RFC1738 / WHATWG
     assertEquals(Format.RFC1738.format(input), Format.RFC1738.format(Format.RFC3986.format(input)));
+    assertEquals(Format.WHATWG.format(input), Format.WHATWG.format(Format.RFC3986.format(input)));
   }
 
   @Test

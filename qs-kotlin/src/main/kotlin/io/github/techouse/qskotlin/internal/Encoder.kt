@@ -71,8 +71,7 @@ internal object Encoder {
         var index: Int = 0,
         var adjustedPath: KeyPathNode = path,
         var effectiveCommaLength: Int? = null,
-        var iterableList: List<Any?>? = null,
-        var tracked: Boolean = false,
+        var iterableList: List<Any?> = emptyList(),
         var trackedObject: Any? = null,
     )
 
@@ -165,13 +164,11 @@ internal object Encoder {
             )
         )
 
-        var lastResult: Any? = null
+        var lastResult: Any = emptyList<Any?>()
 
-        fun finishFrame(result: Any?) {
+        fun finishFrame(result: Any) {
             val completed = stack.removeLast()
-            if (completed.tracked) {
-                completed.trackedObject?.let { seen.remove(it) }
-            }
+            completed.trackedObject?.let { seen.remove(it) }
             lastResult = result
         }
 
@@ -252,15 +249,10 @@ internal object Encoder {
                             throw IndexOutOfBoundsException("Cyclic object value")
                         }
                         seen.add(objRef)
-                        frame.tracked = true
                         frame.trackedObject = objRef
                     }
 
-                    if (
-                        Utils.isNonNullishPrimitive(obj, context.skipNulls) ||
-                            obj is ByteArray ||
-                            obj is ByteBuffer
-                    ) {
+                    if (Utils.isNonNullishPrimitive(obj, context.skipNulls)) {
                         val fragment =
                             if (context.encoder != null) {
                                 val keyValue =
@@ -300,20 +292,24 @@ internal object Encoder {
 
                     val objKeys: List<Any?> =
                         when {
-                            context.isCommaGenerator && obj is Iterable<*> -> {
-                                val items = obj as? List<*> ?: frame.iterableList!!
-
+                            context.isCommaGenerator && obj is List<*> -> {
                                 val filtered =
-                                    if (context.commaCompactNulls) items.filterNotNull() else items
+                                    if (context.commaCompactNulls) obj.filterNotNull() else obj
 
                                 frame.effectiveCommaLength = filtered.size
 
                                 val joinSource =
                                     if (context.encodeValuesOnly && context.encoder != null) {
                                         filtered.map { el ->
-                                            el?.let {
-                                                context.encoder.invoke(it.toString(), null, null)
-                                            } ?: ""
+                                            if (el == null || el is Undefined) {
+                                                ""
+                                            } else {
+                                                context.encoder.invoke(
+                                                    el,
+                                                    context.charset,
+                                                    context.format,
+                                                )
+                                            }
                                         }
                                     } else {
                                         filtered.map { el ->
@@ -322,6 +318,7 @@ internal object Encoder {
                                                 is ByteBuffer ->
                                                     Utils.bytesToString(el, context.charset) ?: ""
 
+                                                is Undefined -> ""
                                                 else -> el?.toString() ?: ""
                                             }
                                         }
@@ -344,11 +341,7 @@ internal object Encoder {
                                     when (obj) {
                                         is Map<*, *> -> obj.keys
                                         is List<*> -> obj.indices
-                                        is Array<*> -> obj.indices
-                                        is Iterable<*> -> {
-                                            val list = frame.iterableList ?: obj.toList()
-                                            list.indices
-                                        }
+                                        is Iterable<*> -> frame.iterableList.indices
 
                                         else -> emptyList()
                                     }
@@ -361,25 +354,15 @@ internal object Encoder {
                             }
                         }
 
-                    val pathForChildren: KeyPathNode =
-                        if (context.encodeDotInKeys) frame.path.asDotEncoded() else frame.path
+                    val pathForChildren: KeyPathNode = frame.path
 
                     val adjustedPath: KeyPathNode =
                         if (
                             context.commaRoundTrip &&
                                 obj is Iterable<*> &&
-                                (if (
-                                    context.isCommaGenerator && frame.effectiveCommaLength != null
-                                ) {
-                                    frame.effectiveCommaLength == 1
-                                } else {
-                                    val count =
-                                        when (obj) {
-                                            is Collection<*> -> obj.size
-                                            else -> frame.iterableList?.size ?: obj.count()
-                                        }
-                                    count == 1
-                                })
+                                (frame.effectiveCommaLength
+                                    ?: if (obj is Collection<*>) obj.size
+                                    else frame.iterableList.size) == 1
                         )
                             pathForChildren.append("[]")
                         else pathForChildren
@@ -388,14 +371,25 @@ internal object Encoder {
                         if (obj is Iterable<*>) {
                             when (obj) {
                                 is Collection<*> -> obj.isEmpty()
-                                else -> frame.iterableList?.isEmpty() ?: !obj.iterator().hasNext()
+                                else -> frame.iterableList.isEmpty()
                             }
                         } else {
                             false
                         }
 
                     if (context.allowEmptyLists && obj is Iterable<*> && iterableEmpty) {
-                        finishFrame(adjustedPath.append("[]").materialize())
+                        val adjustedPrefix = adjustedPath.materialize()
+                        val keyPrefix =
+                            if (context.encoder != null && !context.encodeValuesOnly) {
+                                context.encoder.invoke(
+                                    adjustedPrefix,
+                                    context.charset,
+                                    context.format,
+                                )
+                            } else {
+                                adjustedPrefix
+                            }
+                        finishFrame("${context.formatter(keyPrefix)}[]")
                         continue
                     }
 
@@ -431,19 +425,10 @@ internal object Encoder {
                                         val list =
                                             when (obj) {
                                                 is List<*> -> obj
-                                                else -> frame.iterableList ?: obj.toList()
+                                                else -> frame.iterableList
                                             }
                                         if (index != null && index >= 0 && index < list.size) {
                                             Pair(list[index], false)
-                                        } else {
-                                            Pair(null, true)
-                                        }
-                                    }
-
-                                    is Array<*> -> {
-                                        val index = key as? Int
-                                        if (index != null && index >= 0 && index < obj.size) {
-                                            Pair(obj[index], false)
                                         } else {
                                             Pair(null, true)
                                         }
@@ -507,7 +492,7 @@ internal object Encoder {
             }
         }
 
-        return lastResult ?: emptyList<Any?>()
+        return lastResult
     }
 
     private fun checkDepth(currentDepth: Int, depth: Int) {
@@ -561,11 +546,12 @@ internal object Encoder {
             }
 
             val entry = current.entries.first()
-            if (entry.value == null && context.skipNulls) return emptyList<Any?>()
+            val value = entry.value
+            if (value == null && context.skipNulls) return emptyList<Any?>()
             val key = entry.key.toString()
             val encodedKey =
                 if (context.allowDots && context.encodeDotInKeys) key.replace(".", "%2E") else key
-            val pathForChildren = if (context.encodeDotInKeys) path.asDotEncoded() else path
+            val pathForChildren = path
 
             path =
                 if (context.allowDots) {
@@ -574,7 +560,7 @@ internal object Encoder {
                     pathForChildren.append("[$encodedKey]")
                 }
 
-            current = entry.value
+            current = value
             currentDepth += 1
         }
 
@@ -585,9 +571,6 @@ internal object Encoder {
         }
 
         if (leaf == null) {
-            if (context.skipNulls) {
-                return emptyList<Any?>()
-            }
             if (context.strictNullHandling) {
                 val keyOnly =
                     if (context.encoder != null && !context.encodeValuesOnly) {
@@ -604,11 +587,7 @@ internal object Encoder {
             return emptyList<Any?>()
         }
 
-        if (
-            Utils.isNonNullishPrimitive(leaf, context.skipNulls) ||
-                leaf is ByteArray ||
-                leaf is ByteBuffer
-        ) {
+        if (Utils.isNonNullishPrimitive(leaf, context.skipNulls)) {
             val fragment =
                 if (context.encoder != null) {
                     val keyValue =

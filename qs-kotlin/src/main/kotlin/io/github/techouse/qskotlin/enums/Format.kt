@@ -13,7 +13,16 @@ enum class Format(val formatter: Formatter) {
     RFC3986({ value: String -> value }),
 
     /** RFC 1738 format https://datatracker.ietf.org/doc/html/rfc1738 */
-    RFC1738({ value: String -> value.replace("%20", "+") });
+    RFC1738({ value: String -> value.replace("%20", "+") }),
+
+    /**
+     * WHATWG `application/x-www-form-urlencoded` format (matching `URLSearchParams`)
+     * https://url.spec.whatwg.org/#application/x-www-form-urlencoded
+     *
+     * Note: adding this enum constant requires Kotlin callers with an exhaustive `when (format)`
+     * expression (without an `else` branch) to handle [WHATWG] when recompiling.
+     */
+    WHATWG({ value: String -> value.replace("%20", "+") });
 
     /**
      * Apply this format to a percent-encoded value. Java-friendly helper so callers can do:

@@ -12,6 +12,7 @@ import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
 import io.github.techouse.qskotlin.models.FunctionFilter
 import io.github.techouse.qskotlin.models.IterableFilter
+import io.github.techouse.qskotlin.models.ValueEncoder
 import java.nio.charset.StandardCharsets
 
 private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
@@ -25,6 +26,10 @@ private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
 
 /**
  * Decode a query [String] or a [Map] into a [Map<String, Any?>].
+ *
+ * Top-level map keys are converted to strings. When a non-string key collides after conversion, the
+ * last value wins. Distinct equal-text string keys from identity maps are merged in the map's
+ * iteration order.
  *
  * @param input [Any?] the query string or Map to decode
  * @param options [DecodeOptions] optional decoder settings
@@ -48,14 +53,14 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         return emptyMap()
     }
 
-    val tempObj: MutableMap<String, Any?>? =
-        when (input) {
-            is String -> Decoder.parseQueryStringValues(input, options)
-            is Map<*, *> -> input.mapKeys { it.key.toString() }.toMutableMap()
-            else -> null
-        }
-
     val decodeFromString = input is String
+    val copyState: Utils.CopyState? = if (!decodeFromString) Utils.CopyState() else null
+
+    val tempObj: MutableMap<String, Any?>? =
+        if (input is String) Decoder.parseQueryStringValues(input, options) else null
+    val structuredEntries: List<Pair<String, Any?>>? =
+        if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
+
     if (decodeFromString && tempObj?.isNotEmpty() == true) {
         val allowDots = options.getAllowDots
         val hasAnyStructuredSyntax = tempObj.keys.any { key -> hasStructuredSyntax(key, allowDots) }
@@ -66,7 +71,11 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
 
     var obj = mutableMapOf<String, Any?>()
 
-    if (tempObj?.isNotEmpty() == true) {
+    val hasEntries =
+        if (decodeFromString) tempObj?.isNotEmpty() == true
+        else structuredEntries?.isNotEmpty() == true
+
+    if (hasEntries) {
         val structuredRoots =
             if (decodeFromString) {
                 fun leadingStructuredRoot(key: String): String {
@@ -80,14 +89,13 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                     val first = segments.firstOrNull() ?: return key
                     if (!first.startsWith('[')) return first
 
-                    val last = first.lastIndexOf(']')
-                    val cleanRoot = if (last > 0) first.substring(1, last) else first.substring(1)
+                    val cleanRoot = Decoder.stripWrappingBrackets(first)
                     // `[]` parses as a top-level list, which merges through index "0".
                     return cleanRoot.ifEmpty { "0" }
                 }
 
                 buildSet {
-                    for (key in tempObj.keys) {
+                    for (key in tempObj!!.keys) {
                         val bracketIndex = key.indexOf('[').takeIf { it >= 0 } ?: Int.MAX_VALUE
                         val hasPercent = key.indexOf('%') >= 0
                         val dotIndex =
@@ -120,30 +128,45 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 emptySet()
             }
 
-        for ((key, value) in tempObj) {
+        fun processEntry(key: String, value: Any?) {
             if (decodeFromString) {
                 val hasStructuredKeySyntax = hasStructuredSyntax(key, options.getAllowDots)
 
                 if (!hasStructuredKeySyntax && key !in structuredRoots) {
                     obj[key] = value
-                    continue
+                    return
                 }
             }
 
-            val parsed = Decoder.parseKeys(key, value, options, decodeFromString)
+            val parsed = Decoder.parseKeys(key, value, options, decodeFromString, copyState)
 
             if (obj.isEmpty() && parsed is MutableMap<*, *>) {
                 @Suppress("UNCHECKED_CAST")
                 obj = parsed as MutableMap<String, Any?>
-                continue
+                return
             }
 
+            // Structured-input active-pair cycle guard (post-v6.17.1 safety exception from
+            // 6b64e77, Decision D6); disabled (null) on query-string decodes.
+            val activePairs = if (!decodeFromString) HashSet<Utils.MergePairKey>() else null
             @Suppress("UNCHECKED_CAST")
-            obj = Utils.merge(obj, parsed, options) as MutableMap<String, Any?>
+            obj =
+                Utils.merge(obj, parsed, options, copyState, activePairs)
+                    as MutableMap<String, Any?>
+        }
+
+        if (decodeFromString) {
+            for ((key, value) in tempObj!!) {
+                processEntry(key, value)
+            }
+        } else {
+            for ((key, value) in structuredEntries!!) {
+                processEntry(key, value)
+            }
         }
     }
 
-    return Utils.compact(obj, options.allowSparseLists)
+    return Utils.compact(obj, options.allowSparseLists, copyState)
 }
 
 /**
@@ -188,6 +211,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     }
 
     var objKeys: List<*>? = null
+    var effectiveFilter = options.filter
 
     when (val filter = options.filter) {
         is FunctionFilter -> {
@@ -203,7 +227,9 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
         }
 
         is IterableFilter -> {
-            objKeys = filter.iterable.toList()
+            val copied = filter.iterable.toList()
+            objKeys = if (options.sort != null) copied.sortedWith(options.sort) else copied
+            effectiveFilter = IterableFilter(objKeys)
         }
 
         else -> {
@@ -213,11 +239,18 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
 
     if (objKeys == null) {
         objKeys = obj.keys.toList()
+        if (options.sort != null) {
+            objKeys = objKeys.sortedWith(options.sort)
+        }
     }
 
-    if (options.sort != null) {
-        objKeys = objKeys.sortedWith(options.sort)
-    }
+    val valueEncoder: ValueEncoder? =
+        when {
+            !options.encode -> null
+            options.getListFormat == ListFormat.COMMA && options.encodeValuesOnly ->
+                options::encodeCommaElement
+            else -> options::getEncoder
+        }
 
     for (i: Int in objKeys.indices) {
         val key: Any? = objKeys[i]
@@ -243,12 +276,9 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
                 strictNullHandling = options.strictNullHandling,
                 skipNulls = options.skipNulls,
                 encodeDotInKeys = options.encodeDotInKeys,
-                encoder =
-                    if (options.encode)
-                        { value, charset, format -> options.getEncoder(value, charset, format) }
-                    else null,
+                encoder = valueEncoder,
                 serializeDate = { date -> options.getDateSerializer(date) },
-                filter = options.filter,
+                filter = effectiveFilter,
                 sort = options.sort,
                 allowDots = options.getAllowDots,
                 format = options.format,

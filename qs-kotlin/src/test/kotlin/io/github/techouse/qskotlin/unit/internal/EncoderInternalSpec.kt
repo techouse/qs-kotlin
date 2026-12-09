@@ -116,6 +116,34 @@ class EncoderInternalSpec :
                 result shouldBe "ts=X2024-05-01"
             }
 
+            it("uses the default date representation in scalar, comma, and linear-chain encoding") {
+                val stamp = LocalDateTime.parse("2024-05-01T10:15:00")
+                val value = stamp.toString()
+                Encoder.encode(data = stamp, undefined = false, prefix = "ts") shouldBe "ts=$value"
+                Encoder.encode(
+                    data = listOf(stamp, "plain"),
+                    undefined = false,
+                    prefix = "ts",
+                    generateArrayPrefix = ListFormat.COMMA.generator,
+                    encodeValuesOnly = true,
+                ) shouldBe listOf("ts=$value,plain")
+                Encoder.encode(
+                    data = mapOf("nested" to stamp),
+                    undefined = false,
+                    prefix = "ts",
+                ) shouldBe listOf("ts[nested]=$value")
+            }
+
+            it("resolves only valid integer filter indices on an iterable snapshot") {
+                val input = Iterable { listOf("zero", "one").iterator() }
+                Encoder.encode(
+                    data = input,
+                    undefined = false,
+                    prefix = "list",
+                    filter = IterableFilter(listOf(-1, "1", 1, 3)),
+                ) shouldBe listOf("list[1]=one")
+            }
+
             it("pre-encodes comma lists when encodeValuesOnly is true") {
                 val seenValues = mutableListOf<String>()
                 val result =
@@ -263,6 +291,48 @@ class EncoderInternalSpec :
                 result shouldBe listOf("items[][0]=solo")
             }
 
+            it("uses collection size for commaRoundTrip with an indexed set") {
+                Encoder.encode(
+                    data = setOf("solo"),
+                    undefined = false,
+                    prefix = "items",
+                    generateArrayPrefix = ListFormat.INDICES.generator,
+                    commaRoundTrip = true,
+                ) shouldBe listOf("items[][0]=solo")
+            }
+
+            it("leaves scalar keys unchanged when commaRoundTrip is enabled") {
+                Encoder.encode(
+                    data = mapOf("nested" to mapOf("leaf" to "value"), "null" to null),
+                    undefined = false,
+                    prefix = "items",
+                    commaRoundTrip = true,
+                    strictNullHandling = true,
+                    encodeValuesOnly = true,
+                    encoder = { value, _, _ -> "encoded-$value" },
+                ) shouldBe listOf("items[nested][leaf]=encoded-value", "items[null]")
+            }
+
+            it("preserves a map-shaped filter key that is not a comma value") {
+                val key = mapOf("group" to "nested")
+                Encoder.encode(
+                    data = mapOf(key to "value"),
+                    undefined = false,
+                    prefix = "items",
+                    filter = IterableFilter(listOf(key)),
+                ) shouldBe listOf("items[{group=nested}]=value")
+            }
+
+            it("skips filter entries on an empty scalar when skipNulls is enabled") {
+                Encoder.encode(
+                    data = "",
+                    undefined = false,
+                    prefix = "items",
+                    skipNulls = true,
+                    filter = IterableFilter(listOf("missing")),
+                ) shouldBe emptyList<String>()
+            }
+
             it("stringifies temporal comma lists when no serializer supplied") {
                 val instant = Instant.parse("2020-01-01T00:00:00Z")
                 val date = LocalDateTime.parse("2020-01-01T00:00:00")
@@ -398,20 +468,22 @@ class EncoderInternalSpec :
                 result shouldBe emptyList<Any?>()
             }
 
-            it("preserves allowDots + encodeDotInKeys in linear chains") {
+            it(
+                "preserves allowDots + encodeDotInKeys in linear chains without re-encoding separator dots"
+            ) {
                 val data = mapOf("k.v" to mapOf("n.m" to "x"))
 
                 val result =
                     Encoder.encode(
                         data = data,
                         undefined = false,
-                        prefix = "p.q",
+                        prefix = "p%2Eq",
                         allowDots = true,
                         encodeDotInKeys = true,
                         formatter = { value -> value },
                     )
 
-                result shouldBe listOf("p%2Eq%2Ek%2Ev.n%2Em=x")
+                result shouldBe listOf("p%2Eq.k%2Ev.n%2Em=x")
             }
 
             it("propagates undefined flag by returning empty mutable list") {

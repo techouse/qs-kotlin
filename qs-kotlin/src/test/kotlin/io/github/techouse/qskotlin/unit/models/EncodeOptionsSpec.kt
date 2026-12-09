@@ -198,6 +198,16 @@ class EncodeOptionsSpec :
                     "D:2024-12-31"
             }
 
+            it("passes explicit charset and format overrides to the configured encoder") {
+                val latin1 = StandardCharsets.ISO_8859_1
+                val options = EncodeOptions(format = Format.RFC1738)
+                val custom =
+                    options.copy(encoder = { value, charset, format -> "$value|$charset|$format" })
+                options.getEncoder("é(", latin1, Format.RFC3986) shouldBe "%E9%28"
+                custom.getEncoder("é(", latin1, Format.RFC3986) shouldBe "é(|ISO-8859-1|RFC3986"
+                custom.getEncoder("é(") shouldBe "é(|UTF-8|RFC1738"
+            }
+
             it("exposes deprecated indices property for compatibility") {
                 val options = EncodeOptions(indices = true)
                 @Suppress("DEPRECATION")

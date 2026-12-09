@@ -31,14 +31,18 @@ internal object Decoder {
         if (value is String && value.isNotEmpty() && options.comma && value.contains(',')) {
             if (options.throwOnLimitExceeded) {
                 if (options.listLimit < 0 || commaCountReachesLimit(value, options.listLimit)) {
-                    Utils.throwListLimitExceeded(options.listLimit)
+                    throw Utils.listLimitExceeded(options.listLimit)
                 }
             }
             return splitCommaValue(value)
         }
 
-        if (options.throwOnLimitExceeded && currentListLength >= options.listLimit) {
-            Utils.throwListLimitExceeded(options.listLimit)
+        if (
+            options.throwOnLimitExceeded &&
+                currentListLength > 0 &&
+                currentListLength >= options.listLimit
+        ) {
+            throw Utils.listLimitExceeded(options.listLimit)
         }
 
         return value
@@ -74,7 +78,7 @@ internal object Decoder {
     private fun collectNonEmptyParts(
         input: String,
         delimiter: Delimiter,
-        maxParts: Int? = null,
+        maxParts: Int?,
     ): List<String> =
         when (delimiter) {
             is StringDelimiter -> collectNonEmptyStringParts(input, delimiter.value, maxParts)
@@ -86,9 +90,6 @@ internal object Decoder {
         delimiter: String,
         maxParts: Int?,
     ): List<String> {
-        require(delimiter.isNotEmpty()) { "Delimiter must not be empty." }
-        if (maxParts != null && maxParts <= 0) return emptyList()
-
         val parts = newSplitBuffer(maxParts)
         var start = 0
         while (true) {
@@ -112,8 +113,6 @@ internal object Decoder {
         parts: Iterable<String>,
         maxParts: Int?,
     ): List<String> {
-        if (maxParts != null && maxParts <= 0) return emptyList()
-
         val out = newSplitBuffer(maxParts)
         for (part in parts) {
             if (part.isEmpty()) continue
@@ -124,11 +123,8 @@ internal object Decoder {
     }
 
     private fun newSplitBuffer(maxParts: Int?): ArrayList<String> =
-        when {
-            maxParts == null -> ArrayList()
-            maxParts <= 0 -> ArrayList()
-            else -> ArrayList(minOf(maxParts, MAX_PREALLOCATED_SPLIT_PARTS))
-        }
+        if (maxParts == null) ArrayList()
+        else ArrayList(minOf(maxParts, MAX_PREALLOCATED_SPLIT_PARTS))
 
     /**
      * Parses a query string into a map of key-value pairs, handling various options for decoding.
@@ -137,7 +133,6 @@ internal object Decoder {
      * @param str The query string to parse.
      * @param options The decoding options that affect how the string is parsed.
      * @return A mutable map containing the parsed key-value pairs.
-     * @throws IllegalArgumentException if the parameter limit is not a positive integer.
      * @throws IndexOutOfBoundsException if the parameter limit is exceeded and
      *   `throwOnLimitExceeded` is true.
      */
@@ -158,10 +153,6 @@ internal object Decoder {
             }
 
         val limit = if (options.parameterLimit == Int.MAX_VALUE) null else options.parameterLimit
-
-        if (limit != null && limit <= 0) {
-            throw IllegalArgumentException("Parameter limit must be a positive integer.")
-        }
 
         val takeCount =
             if (limit != null) {
@@ -199,11 +190,12 @@ internal object Decoder {
             if (i == skipIndex) continue
 
             val part = parts[i]
-            if (part.isEmpty()) continue
             val bracketEqualsPos = part.indexOf("]=")
             val pos = if (bracketEqualsPos == -1) part.indexOf('=') else bracketEqualsPos + 1
             val keySlice = if (pos == -1) part else part.take(pos)
-            val isBracketListValue = keySlice.endsWith("[]")
+            // `[]` belongs to the key only when immediately preceding `=`, not in values or bare
+            // keys.
+            val isEmptyBracketKey = pos > 1 && part[pos - 2] == '[' && part[pos - 1] == ']'
 
             val key: String
             var value: Any?
@@ -217,15 +209,17 @@ internal object Decoder {
                 // Decode the key slice as a key; values decode as values
                 key = options.decodeKey(keySlice, charset).orEmpty()
                 val rawValue = part.substring(pos + 1)
-                val parsedValue =
-                    parseListValue(
-                        rawValue,
-                        options,
-                        if (obj.containsKey(key) && obj[key] is List<*>) {
-                            (obj[key] as List<*>).size
-                        } else 0,
-                    )
-                parsedCommaList = rawValue.isNotEmpty() && options.comma && rawValue.contains(',')
+                val currentListLength =
+                    if (
+                        (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) &&
+                            obj[key] is List<*>
+                    ) {
+                        (obj[key] as List<*>).size
+                    } else {
+                        0
+                    }
+                val parsedValue = parseListValue(rawValue, options, currentListLength)
+                parsedCommaList = parsedValue is List<*>
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
                         options.decodeValue(v as String?, charset)
@@ -234,38 +228,36 @@ internal object Decoder {
             if (key.isEmpty()) continue
 
             if (
-                value != null &&
-                    !Utils.isEmpty(value) &&
+                !Utils.isFalsyPrimitiveForMerge(value) &&
                     options.interpretNumericEntities &&
                     charset == StandardCharsets.ISO_8859_1
             ) {
                 value =
-                    Utils.interpretNumericEntities(
-                        if (value is Iterable<*>) value.joinToString(",") { it.toString() }
-                        else value.toString()
-                    )
+                    Utils.apply<Any?>(value) { element ->
+                        if (Utils.isFalsyPrimitiveForMerge(element)) {
+                            element
+                        } else {
+                            Utils.interpretNumericEntities(element.toString())
+                        }
+                    }
             }
 
-            if (isBracketListValue) {
+            if (isEmptyBracketKey) {
                 value = if (value is Iterable<*>) listOf(value) else value
             }
 
-            if (parsedCommaList && value is List<*> && value.size > options.listLimit) {
-                if (options.throwOnLimitExceeded) {
-                    Utils.throwListLimitExceeded(options.listLimit)
+            // Strict comma limits are checked before splitting. Applying a decoder or wrapping
+            // the result as an append group cannot grow the list at this point.
+            if (parsedCommaList && !options.throwOnLimitExceeded) {
+                val items = value as List<*>
+                if (items.size > options.listLimit) {
+                    value = Utils.combine(emptyList<Any?>(), items, options.listLimit)
                 }
-                value =
-                    Utils.combine(
-                        emptyList<Any?>(),
-                        value,
-                        options.listLimit,
-                        options.throwOnLimitExceeded,
-                    )
             }
 
             val existing = obj.containsKey(key)
             when {
-                existing && (options.duplicates == Duplicates.COMBINE || isBracketListValue) -> {
+                existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
                     obj[key] =
                         Utils.combine(
                             obj[key],
@@ -298,12 +290,17 @@ internal object Decoder {
         value: Any?,
         options: DecodeOptions,
         valuesParsed: Boolean,
+        copyState: Utils.CopyState?,
     ): Any? {
         val currentListLength =
             if (chain.isNotEmpty() && chain.last() == "[]") {
-                val parentKey = chain.dropLast(1).joinToString("").toIntOrNull()
-                if (parentKey != null && value is List<*> && value.indices.contains(parentKey)) {
-                    (value[parentKey] as? List<*>)?.size ?: 0
+                val parentKey = Utils.parseCanonicalIndex(chain.dropLast(1).joinToString(""))
+                if (parentKey != null && value is List<*> && parentKey < value.size.toLong()) {
+                    when (val entry = value[parentKey.toInt()]) {
+                        is List<*> -> entry.size
+                        is String -> entry.length
+                        else -> 0
+                    }
                 } else 0
             } else 0
 
@@ -321,33 +318,35 @@ internal object Decoder {
                             mutableListOf<Any?>()
 
                         Utils.isOverflow(leaf) -> leaf
-                        else ->
+                        else -> {
+                            val iterable = Utils.iterableFacet(leaf, copyState)
+                            val unpackedLeaf =
+                                if (copyState != null && iterable != null && iterable !is List<*>) {
+                                    iterable.map { Utils.copyInputValue(it, copyState) }
+                                } else {
+                                    leaf
+                                }
                             Utils.combine(
                                 emptyList<Any?>(),
-                                leaf,
+                                unpackedLeaf,
                                 options.listLimit,
                                 options.throwOnLimitExceeded,
                             )
+                        }
                     }
             } else {
                 // Always build *string-keyed* maps here
                 val mutableObj = LinkedHashMap<String, Any?>(1)
 
-                val cleanRoot =
-                    if (root.startsWith("[")) {
-                        val last = root.lastIndexOf(']')
-                        if (last > 0) root.substring(1, last) else root.substring(1)
-                    } else root
+                val cleanRoot = stripWrappingBrackets(root)
 
                 val decodedRoot =
                     if (options.getDecodeDotInKeys && cleanRoot.contains("%2E", ignoreCase = true))
                         cleanRoot.replace("%2E", ".", ignoreCase = true)
                     else cleanRoot
 
-                val isPureNumeric = decodedRoot.isNotEmpty() && decodedRoot.all { it.isDigit() }
-                val idx: Int? = if (isPureNumeric) decodedRoot.toInt() else null
-                val isBracketedNumeric =
-                    idx != null && root != decodedRoot && idx.toString() == decodedRoot
+                val idx: Long? = Utils.parseCanonicalIndex(decodedRoot)
+                val isBracketedNumeric = idx != null && root != decodedRoot
 
                 when {
                     // If list parsing is disabled, always make a map with string key.
@@ -358,17 +357,18 @@ internal object Decoder {
                     }
 
                     // Proper list index (e.g., "[3]") and allowed by listLimit -> build a list.
-                    isBracketedNumeric && idx >= 0 && idx < options.listLimit -> {
-                        val list = MutableList<Any?>(idx + 1) { Undefined.Companion() }
-                        list[idx] = leaf
+                    isBracketedNumeric && idx < options.listLimit.toLong() -> {
+                        val intIdx = idx.toInt()
+                        val list = MutableList<Any?>(intIdx + 1) { Undefined.Companion() }
+                        list[intIdx] = leaf
                         obj = list
                     }
 
-                    isBracketedNumeric && idx >= 0 && options.throwOnLimitExceeded -> {
-                        Utils.throwListLimitExceeded(options.listLimit)
+                    isBracketedNumeric && options.throwOnLimitExceeded -> {
+                        throw Utils.listLimitExceeded(options.listLimit)
                     }
 
-                    isBracketedNumeric && idx >= 0 -> {
+                    isBracketedNumeric -> {
                         val overflow = Utils.OverflowMap()
                         overflow[decodedRoot] = leaf
                         overflow.maxIndex = idx
@@ -389,6 +389,13 @@ internal object Decoder {
         return leaf
     }
 
+    internal fun stripWrappingBrackets(key: String): String =
+        if (key.length >= 2 && key.startsWith('[') && key.endsWith(']')) {
+            key.substring(1, key.length - 1)
+        } else {
+            key
+        }
+
     /**
      * Parses a key and its associated value into an object, handling nested structures and lists.
      *
@@ -403,6 +410,7 @@ internal object Decoder {
         value: Any?,
         options: DecodeOptions,
         valuesParsed: Boolean,
+        copyState: Utils.CopyState? = null,
     ): Any? {
         if (givenKey.isNullOrEmpty()) return null
 
@@ -414,7 +422,7 @@ internal object Decoder {
                 strictDepth = options.strictDepth,
             )
 
-        return parseObject(segments, value, options, valuesParsed)
+        return parseObject(segments, value, options, valuesParsed, copyState)
     }
 
     /**

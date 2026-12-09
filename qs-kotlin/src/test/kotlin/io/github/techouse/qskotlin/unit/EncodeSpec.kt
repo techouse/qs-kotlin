@@ -2249,9 +2249,9 @@ class EncodeSpec :
                             listFormat = ListFormat.BRACKETS,
                         ),
                     )
-                // Implementation encodes each dot to %2E even across dot-notation concatenation,
-                // yielding fully encoded dot chain
-                out shouldBe "a%2Eb%2Ec%2Ed[]=val"
+                // Structural separator dots stay literal while dots inside key segments encode to
+                // %2E
+                out shouldBe "a%2Eb.c%2Ed[]=val"
             }
 
             it("serializeDate custom + COMMA list ensures pre-join date serialization branch") {
@@ -2435,6 +2435,222 @@ class EncodeSpec :
                 )
 
             out shouldBe "tags%5B%5D=x" // tags[]=x
+        }
+
+        describe("qs v6.17.1 encoder parity") {
+            it("keeps nested collection values in COMMA values-only encoding") {
+                val list = listOf("x")
+                val map = mapOf("k" to "v")
+                val input = mapOf("a" to listOf(list, map, "y"))
+                val options = EncodeOptions(listFormat = ListFormat.COMMA, encodeValuesOnly = true)
+
+                encode(input, options) shouldBe "a=%5Bx%5D,%7Bk%3Dv%7D,y"
+
+                val seen = mutableListOf<Any?>()
+                val custom =
+                    options.copy(
+                        encoder = { value, _, _ ->
+                            seen.add(value)
+                            "value"
+                        }
+                    )
+                encode(input, custom) shouldBe "a=value,value,value"
+                (seen[0] === list) shouldBe true
+                (seen[1] === map) shouldBe true
+                seen[2] shouldBe "y"
+            }
+
+            it("encodes literal '+' as %2B in ISO-8859-1 keys and values") {
+                val isoOpts = EncodeOptions(charset = StandardCharsets.ISO_8859_1)
+                encode(mapOf("a+b" to "c+d"), isoOpts) shouldBe "a%2Bb=c%2Bd"
+                io.github.techouse.qskotlin.decode(
+                    encode(mapOf("a+b" to "c+d"), isoOpts),
+                    DecodeOptions(charset = StandardCharsets.ISO_8859_1),
+                ) shouldBe mapOf("a+b" to "c+d")
+            }
+
+            it("preserves empty slots when encoding an entire comma value") {
+                val input = mapOf("a" to listOf("first", Undefined(), "last"))
+                val comma = EncodeOptions(listFormat = ListFormat.COMMA)
+                encode(input, comma) shouldBe "a=first%2C%2Clast"
+                encode(input, comma.copy(encode = false)) shouldBe "a=first,,last"
+            }
+
+            it(
+                "passes raw value, charset, and format under COMMA + encodeValuesOnly and skips nulls"
+            ) {
+                val calls = mutableListOf<Triple<Any?, Any?, Format?>>()
+                val out =
+                    encode(
+                        mapOf("a" to listOf(1, null, "b c", Undefined())),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encodeValuesOnly = true,
+                            charset = StandardCharsets.ISO_8859_1,
+                            format = Format.WHATWG,
+                            encoder = { value, charset, format ->
+                                calls += Triple(value, charset, format)
+                                Utils.encode(value, charset, format)
+                            },
+                        ),
+                    )
+
+                out shouldBe "a=1,,b+c,"
+                calls shouldBe
+                    listOf(
+                        Triple(1, StandardCharsets.ISO_8859_1, Format.WHATWG),
+                        Triple("b c", StandardCharsets.ISO_8859_1, Format.WHATWG),
+                    )
+
+                encode(
+                    mapOf("a" to listOf("b c", "d~e", "(f)", "*g*")),
+                    EncodeOptions(
+                        listFormat = ListFormat.COMMA,
+                        encodeValuesOnly = true,
+                        format = Format.WHATWG,
+                    ),
+                ) shouldBe "a=b+c,d%7Ee,%28f%29,*g*"
+                encode(
+                    mapOf("a" to listOf("b c", "(f)")),
+                    EncodeOptions(
+                        listFormat = ListFormat.COMMA,
+                        encodeValuesOnly = true,
+                        format = Format.RFC1738,
+                    ),
+                ) shouldBe "a=b+c,(f)"
+                encode(
+                    mapOf("a" to listOf("a+b", "☺")),
+                    EncodeOptions(
+                        listFormat = ListFormat.COMMA,
+                        encodeValuesOnly = true,
+                        charset = StandardCharsets.ISO_8859_1,
+                    ),
+                ) shouldBe "a=a%2Bb,%26%239786%3B"
+                encode(
+                    mapOf("a" to listOf("b", "c")),
+                    EncodeOptions(listFormat = ListFormat.COMMA),
+                ) shouldBe "a=b%2Cc"
+            }
+
+            it("preserves structural separator dots with encodeDotInKeys at depth >= 3") {
+                val nested = mapOf("a.b" to mapOf("c.d" to mapOf("e.f" to "x")))
+                val withDots =
+                    encode(nested, EncodeOptions(allowDots = true, encodeDotInKeys = true))
+                withDots shouldBe "a%252Eb.c%252Ed.e%252Ef=x"
+                io.github.techouse.qskotlin.decode(
+                    withDots,
+                    DecodeOptions(allowDots = true, decodeDotInKeys = true),
+                ) shouldBe nested
+
+                encode(nested, EncodeOptions(allowDots = false, encodeDotInKeys = true)) shouldBe
+                    "a%252Eb%5Bc.d%5D%5Be.f%5D=x"
+
+                encode(
+                    mapOf("a" to mapOf("b" to mapOf("c" to "d"))),
+                    EncodeOptions(allowDots = true, encodeDotInKeys = true),
+                ) shouldBe "a.b.c=d"
+
+                val prefixes = mutableListOf<String>()
+                encode(
+                    nested,
+                    EncodeOptions(
+                        allowDots = true,
+                        encodeDotInKeys = true,
+                        filter =
+                            FunctionFilter { prefix, value ->
+                                prefixes += prefix
+                                value
+                            },
+                    ),
+                ) shouldBe "a%252Eb.c%252Ed.e%252Ef=x"
+                prefixes shouldBe listOf("", "a%2Eb", "a%2Eb.c%2Ed", "a%2Eb.c%2Ed.e%2Ef")
+            }
+
+            it("encodes and formats key prefixes for allowEmptyLists while keeping [] literal") {
+                encode(
+                    mapOf("a b" to emptyList<Any>()),
+                    EncodeOptions(allowEmptyLists = true),
+                ) shouldBe "a%20b[]"
+                encode(
+                    mapOf("a&b=c" to emptyList<Any>()),
+                    EncodeOptions(allowEmptyLists = true),
+                ) shouldBe "a%26b%3Dc[]"
+                encode(
+                    mapOf("a b" to emptyList<Any>()),
+                    EncodeOptions(allowEmptyLists = true, format = Format.RFC1738),
+                ) shouldBe "a+b[]"
+                encode(
+                    mapOf("a b" to emptyList<Any>()),
+                    EncodeOptions(allowEmptyLists = true, format = Format.WHATWG),
+                ) shouldBe "a+b[]"
+                encode(
+                    mapOf("a%20b" to emptyList<Any>()),
+                    EncodeOptions(allowEmptyLists = true, encode = false, format = Format.RFC1738),
+                ) shouldBe "a+b[]"
+                encode(
+                    mapOf("a%20b" to emptyList<Any>()),
+                    EncodeOptions(
+                        allowEmptyLists = true,
+                        encodeValuesOnly = true,
+                        format = Format.RFC1738,
+                    ),
+                ) shouldBe "a+b[]"
+                encode(
+                    mapOf("a" to mapOf("b" to emptyList<Any>())),
+                    EncodeOptions(allowEmptyLists = true),
+                ) shouldBe "a%5Bb%5D[]"
+            }
+
+            it("supports Format.WHATWG in UTF-8 and ISO-8859-1") {
+                val sample = "*~()@/_ +é😀"
+                encode(mapOf("a" to sample), EncodeOptions(format = Format.WHATWG)) shouldBe
+                    "a=*%7E%28%29%40%2F_+%2B%C3%A9%F0%9F%98%80"
+                encode(
+                    mapOf("a" to sample),
+                    EncodeOptions(format = Format.WHATWG, charset = StandardCharsets.ISO_8859_1),
+                ) shouldBe "a=*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B"
+                encode(
+                    mapOf("a b" to "c~d*(e)"),
+                    EncodeOptions(format = Format.WHATWG),
+                ) shouldBe "a+b=c%7Ed*%28e%29"
+                encode(
+                    mapOf("a b" to "c~d*(e)"),
+                    EncodeOptions(format = Format.RFC3986),
+                ) shouldBe "a%20b=c~d%2A%28e%29"
+                encode(
+                    mapOf("a b" to "c~d*(e)"),
+                    EncodeOptions(format = Format.RFC1738),
+                ) shouldBe "a+b=c~d%2A(e)"
+            }
+
+            it(
+                "sorts nested keys and list indices selected by IterableFilter without mutating caller list"
+            ) {
+                val callerKeys = mutableListOf<Any?>("c", "a", "z", "b")
+                val out =
+                    encode(
+                        mapOf("a" to linkedMapOf("z" to "1", "b" to "2"), "c" to "3"),
+                        EncodeOptions(
+                            filter = IterableFilter(callerKeys),
+                            sort = { x, y -> x.toString().compareTo(y.toString()) },
+                            encode = false,
+                        ),
+                    )
+
+                out shouldBe "a[b]=2&a[z]=1&c=3"
+                callerKeys shouldBe listOf("c", "a", "z", "b")
+
+                val callerListFilter = mutableListOf<Any?>("a", 1, 0)
+                encode(
+                    mapOf("a" to listOf("x", "y")),
+                    EncodeOptions(
+                        filter = IterableFilter(callerListFilter),
+                        sort = { x, y -> x.toString().compareTo(y.toString()) },
+                        encode = false,
+                    ),
+                ) shouldBe "a[0]=x&a[1]=y"
+                callerListFilter shouldBe listOf("a", 1, 0)
+            }
         }
     })
 
