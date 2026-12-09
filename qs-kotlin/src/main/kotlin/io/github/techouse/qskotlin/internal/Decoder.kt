@@ -308,7 +308,7 @@ internal object Decoder {
         value: Any?,
         options: DecodeOptions,
         valuesParsed: Boolean,
-        copyState: Utils.CopyState? = null,
+        copyState: Utils.CopyState?,
     ): Any? {
         val currentListLength =
             if (chain.isNotEmpty() && chain.last() == "[]") {

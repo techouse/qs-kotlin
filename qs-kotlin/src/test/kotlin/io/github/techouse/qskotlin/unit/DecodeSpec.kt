@@ -24,6 +24,7 @@ import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.LinkedList
 import java.util.SortedMap
 import java.util.TreeMap
 import kotlin.time.Duration.Companion.seconds
@@ -2121,6 +2122,9 @@ class DecodeSpec :
                     "strips wrapping brackets at depth=0 only when both '[' and ']' wrap the key (U20)"
                 ) {
                     decode("[a]=b", DecodeOptions(depth = 0)) shouldBe mapOf("a" to "b")
+                    decode("[]=x", DecodeOptions(depth = 0)) shouldBe mapOf("0" to "x")
+                    decode("[]=x", DecodeOptions(depth = 0, parseLists = false)) shouldBe
+                        mapOf("0" to "x")
                     decode("[[toString]]=foo", DecodeOptions(depth = 0)) shouldBe
                         mapOf("[toString]" to "foo")
                     decode("x[toString]=foo", DecodeOptions(depth = 0)) shouldBe
@@ -2608,6 +2612,142 @@ class DecodeSpec :
                     }
                 }
 
+                it("numbers distinct Set members in encounter order when a merge produces a map") {
+                    val repeated =
+                        decode(linkedMapOf("a" to setOf("x"), "[a]" to "x", "a[tag]" to "z"))
+                    repeated["a"] shouldBe mapOf("0" to "x", "tag" to "z")
+                    val distinct =
+                        decode(linkedMapOf("a" to setOf("x"), "[a]" to "y", "a[tag]" to "z"))
+                    distinct["a"] shouldBe mapOf("0" to "x", "1" to "y", "tag" to "z")
+                    val equalMaps =
+                        decode(
+                            linkedMapOf(
+                                "a" to setOf(mapOf("value" to "x")),
+                                "[a]" to listOf("separator", mapOf("value" to "x")),
+                                "a[tag]" to "z",
+                            )
+                        )
+                    equalMaps["a"] shouldBe
+                        mapOf("0" to mapOf("value" to "x"), "1" to "separator", "tag" to "z")
+                }
+
+                it("retains pending equal candidates across consecutive Set merges") {
+                    val first = linkedMapOf("x" to "v")
+                    val second = linkedMapOf("x" to "v")
+                    val both = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                    both.add(first)
+                    both.add(second)
+                    val decoded =
+                        decode(
+                            linkedMapOf(
+                                "a.items" to both,
+                                "a[items]" to "first tail",
+                                "[a][items]" to "second tail",
+                                "b" to second,
+                                "b[y]" to "z",
+                            ),
+                            DecodeOptions(allowDots = true),
+                        )
+                    val nested = decoded["a"].shouldBeInstanceOf<Map<*, *>>()
+                    nested["items"] shouldBe
+                        setOf(first, mapOf("x" to "v", "y" to "z"), "first tail", "second tail")
+                }
+
+                it("uses distinct Set positions before a sparse merge with lists disabled") {
+                    val member = mapOf("x" to "v")
+                    val both = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                    both.add(member)
+                    both.add(linkedMapOf("x" to "v"))
+                    val decoded =
+                        decode(
+                            linkedMapOf(
+                                "a.items" to both,
+                                "a[items]" to emptyList<Any?>(),
+                                "[a][items]" to listOf(Undefined(), mapOf("new" to "value")),
+                            ),
+                            DecodeOptions(allowDots = true, parseLists = false),
+                        )
+                    val nested = decoded["a"].shouldBeInstanceOf<Map<*, *>>()
+                    nested["items"] shouldBe mapOf("0" to member, "1" to mapOf("new" to "value"))
+                }
+
+                it("looks up absent and reinserted cyclic Set members without hashing them") {
+                    val original = linkedMapOf<String, Any?>("x" to "v")
+                    val decoded =
+                        decode(
+                            linkedMapOf(
+                                "a" to setOf(original),
+                                "[a]" to listOf("tail", mapOf("stable" to "v")),
+                                "b" to original,
+                                "b[self]" to original,
+                            )
+                        )
+                    val set = decoded["a"].shouldBeInstanceOf<MutableSet<Any?>>()
+                    val shared = decoded["b"].shouldBeInstanceOf<Map<*, *>>()
+                    val anotherCycle = linkedMapOf<String, Any?>()
+                    anotherCycle["self"] = anotherCycle
+
+                    set.remove(shared) shouldBe true
+                    set.contains(shared) shouldBe false
+                    set.remove(shared) shouldBe false
+                    set.add(shared) shouldBe true
+                    set.contains(shared) shouldBe true
+                    set.contains(anotherCycle) shouldBe false
+                    set.add(anotherCycle) shouldBe true
+                    set.contains(anotherCycle) shouldBe true
+                    set.contains(mapOf("stable" to "v")) shouldBe true
+                }
+
+                it("walks caller-owned sequential lists without indexed reads") {
+                    var indexedReads = 0
+                    val list =
+                        object : LinkedList<Any?>() {
+                            override fun get(index: Int): Any? {
+                                indexedReads++
+                                return super.get(index)
+                            }
+                        }
+                    repeat(256) { list.add(it) }
+                    val original = setOf(list)
+                    val result =
+                        decode(
+                            linkedMapOf("a" to setOf("first"), "[a]" to "second", "b" to original)
+                        )
+
+                    result["a"] shouldBe setOf("first", "second")
+                    result["b"] shouldBeSameInstanceAs original
+                    original.single() shouldBeSameInstanceAs list
+                    indexedReads shouldBe 0
+                }
+
+                it("finalizes a singleton Set without hashing its shared acyclic graph") {
+                    var hashes = 0
+                    val leafKey =
+                        object {
+                            override fun hashCode(): Int {
+                                hashes++
+                                return 11
+                            }
+                        }
+                    var original: Map<*, *> = linkedMapOf(leafKey to "value")
+                    repeat(12) { original = linkedMapOf("left" to original, "right" to original) }
+                    hashes = 0
+
+                    val decoded =
+                        decode(
+                            linkedMapOf(
+                                "a" to setOf(original),
+                                "[a]" to listOf(mapOf("added" to "value")),
+                            )
+                        )
+                    val result = decoded["a"].shouldBeInstanceOf<Set<*>>()
+                    val member = result.single().shouldBeInstanceOf<Map<*, *>>()
+                    member["left"] shouldBeSameInstanceAs member["right"]
+                    member["added"] shouldBe "value"
+                    result.contains(member) shouldBe true
+                    (hashes <= 2) shouldBe true
+                }
+
                 it("keeps the Set ordered and mutable after final deduplication") {
                     val first = linkedMapOf("x" to "v")
                     val second = linkedMapOf("x" to "v")
@@ -2626,6 +2766,23 @@ class DecodeSpec :
                     set.add(null) shouldBe false
                     set.toList() shouldBe listOf("tail", null)
                     input.size shouldBe 2
+                }
+
+                it("supports adding a second member to a singleton merged Set") {
+                    val original = setOf(mapOf("old" to "value"))
+                    val decoded =
+                        decode(
+                            linkedMapOf("a" to original, "[a]" to listOf(mapOf("new" to "value")))
+                        )
+                    val set = decoded["a"].shouldBeInstanceOf<MutableSet<Any?>>()
+                    val expected = mapOf("old" to "value", "new" to "value")
+
+                    set.add(expected) shouldBe false
+                    set.add("tail") shouldBe true
+                    set.toList() shouldBe listOf(expected, "tail")
+                    set.hashCode() shouldBe setOf(expected, "tail").hashCode()
+                    set.remove(expected) shouldBe true
+                    set.contains(expected) shouldBe false
                 }
 
                 it("uses occupied entries when applying list limits to structured list merges") {
@@ -2678,11 +2835,17 @@ class DecodeSpec :
                         decode(
                             linkedMapOf("a" to setOf(original), "[a]" to listOf(mapOf("y" to "z")))
                         )
-                    val set = decoded["a"].shouldBeInstanceOf<Set<*>>()
+                    val set = decoded["a"].shouldBeInstanceOf<MutableSet<Any?>>()
                     val merged = set.single().shouldBeInstanceOf<Map<*, *>>()
 
                     merged["self"] shouldBeSameInstanceAs merged
                     merged["y"] shouldBe "z"
+                    set.contains(merged) shouldBe true
+                    set.remove(merged) shouldBe true
+                    set.isEmpty() shouldBe true
+                    set.add(merged) shouldBe true
+                    set.add("tail") shouldBe true
+                    set.first() shouldBeSameInstanceAs merged
                     set.contains(merged) shouldBe true
                     original.containsKey("y") shouldBe false
                 }
@@ -3105,6 +3268,9 @@ class DecodeSpec :
                         mapOf("a" to listOf(listOf(listOf("a", "b"))))
                     decode(mapOf("00[]" to listOf(listOf("a", "b"))), strict) shouldBe
                         mapOf("00" to listOf(listOf("a", "b")))
+                    decode(mapOf("1[]" to listOf(listOf("a", "b"))), strict) shouldBe
+                        mapOf("1" to listOf(listOf("a", "b")))
+                    decode(mapOf("0[]" to "abc"), strict) shouldBe mapOf("0" to listOf("abc"))
                     decode(mapOf("+0[]" to listOf(listOf("a", "b"))), strict) shouldBe
                         mapOf("+0" to listOf(listOf("a", "b")))
                     decode(

@@ -3,6 +3,7 @@ package io.github.techouse.qskotlin.internal
 import io.github.techouse.qskotlin.constants.HexTable
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.IterableValuesMap
 import io.github.techouse.qskotlin.models.Undefined
 import java.lang.ref.ReferenceQueue
 import java.lang.ref.WeakReference
@@ -245,16 +246,15 @@ internal object Utils {
         val copiedContainers: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap()),
         val widenedReplacements: IdentityHashMap<Any, Any> = IdentityHashMap(),
     ) {
-        private var iterableMaps: IdentityHashMap<Map<*, *>, IterableMapFacet>? = null
+        private var iterableMaps: IdentityHashMap<Map<*, *>, Iterable<*>>? = null
 
         var mergedSetOwner: Any? = null
             private set
 
-        fun rememberIterableMap(copy: Map<*, *>, source: Map<*, *>, iterable: Iterable<*>) {
+        fun rememberIterableMap(copy: Map<*, *>, iterable: Iterable<*>) {
             val maps =
-                iterableMaps
-                    ?: IdentityHashMap<Map<*, *>, IterableMapFacet>().also { iterableMaps = it }
-            maps[copy] = IterableMapFacet(source, iterable)
+                iterableMaps ?: IdentityHashMap<Map<*, *>, Iterable<*>>().also { iterableMaps = it }
+            maps[copy] = iterable
         }
 
         fun transferIterableMap(from: Any, to: Map<*, *>) {
@@ -263,7 +263,11 @@ internal object Utils {
             maps[to] = facet
         }
 
-        fun iterableMap(copy: Map<*, *>): Iterable<*>? = iterableMaps?.get(copy)?.forCopy(copy)
+        fun iterableMap(copy: Map<*, *>): Iterable<*>? =
+            when (val original = iterableMaps?.get(copy)) {
+                is IterableValuesMap<*, *> -> copy.values
+                else -> original
+            }
 
         fun mergeSet(elements: List<Any?>): Set<Any?> {
             if (elements.isEmpty()) return emptySet()
@@ -272,74 +276,100 @@ internal object Utils {
         }
     }
 
-    private class IterableMapFacet(
-        private val source: Map<*, *>,
-        private val iterable: Iterable<*>,
-    ) {
-        // Custom iterators can yield arbitrary objects. Only replay a values projection when
-        // the iteration matches the original map values by reference and order.
-        private val iteratesValues by
-            lazy(LazyThreadSafetyMode.NONE) {
-                val values = source.values.iterator()
-                for (element in iterable) {
-                    if (!values.hasNext() || element !== values.next()) return@lazy false
-                }
-                !values.hasNext()
-            }
+    // A one-member Set does not need to hash its element until a second member is added.
+    private class SingletonValueKey(val value: Any?) {
+        override fun hashCode(): Int = 0
 
-        fun forCopy(copy: Map<*, *>): Iterable<*> = Iterable {
-            if (iteratesValues) copy.values.iterator() else iterable.iterator()
-        }
+        override fun equals(other: Any?): Boolean =
+            other is SingletonValueKey && value == other.value
     }
 
-    // Keep every candidate, including values that temporarily compare equal, until the
-    // graph stops changing. Cyclic members are indexed by reference and retain their order.
+    // Retain every candidate for Set-to-Set merges until the graph stops changing. Consumers
+    // that convert a Set to another collection see its distinct members at that point.
     private class MergedSet(val owner: Any, elements: List<Any?>) : AbstractMutableSet<Any?>() {
         val candidates = elements.toMutableList()
-        private val members = LinkedHashMap<Any?, Any?>()
-        private var finalized = false
-        private var hasCyclicMembers = false
+        private var members: LinkedHashMap<Any?, Any?>? = null
+        private var singletonKeyMode = false
 
         override val size: Int
-            get() = if (finalized) members.size else candidates.size
+            get() = currentIndex().size
 
-        override fun iterator(): MutableIterator<Any?> =
-            if (finalized) members.values.iterator() else candidates.iterator()
+        override fun iterator(): MutableIterator<Any?> = currentIndex().values.iterator()
 
-        private fun lookupKey(value: Any?): Any? {
-            if (hasCyclicMembers && value != null) {
-                val key = IdentityKey(value)
-                if (members.containsKey(key)) return key
+        fun mergeCandidates(): Collection<Any?> = members?.values ?: candidates
+
+        private fun currentIndex(): LinkedHashMap<Any?, Any?> {
+            members?.let {
+                return it
             }
-            return value
+            val graph = SetMemberGraph()
+            return indexCandidates {
+                graph.visit(it)
+                graph.reachesCycle(it)
+            }
         }
 
-        override fun contains(element: Any?): Boolean = members.containsKey(lookupKey(element))
+        private fun indexCandidates(reachesCycle: (Any?) -> Boolean): LinkedHashMap<Any?, Any?> {
+            val index = LinkedHashMap<Any?, Any?>()
+            for (value in candidates) {
+                val key =
+                    if (value != null && reachesCycle(value)) IdentityKey(value)
+                    else if (candidates.size == 1) SingletonValueKey(value) else value
+                index.putIfAbsent(key, value)
+            }
+            return index
+        }
+
+        private fun lookupKey(value: Any?, index: Map<Any?, Any?>): Any? {
+            if (value is Map<*, *> || value is List<*> || value is Set<*>) {
+                val identity = IdentityKey(value)
+                if (index.containsKey(identity)) return identity
+                val graph = SetMemberGraph()
+                graph.visit(value)
+                if (graph.reachesCycle(value)) return identity
+            }
+            val singleton = if (members == null) candidates.size == 1 else singletonKeyMode
+            return if (singleton) SingletonValueKey(value) else value
+        }
+
+        override fun contains(element: Any?): Boolean {
+            val index = currentIndex()
+            return index.containsKey(lookupKey(element, index))
+        }
 
         override fun add(element: Any?): Boolean {
-            val key = lookupKey(element)
-            if (members.containsKey(key)) return false
-            members[key] = element
+            val index = checkNotNull(members)
+            val key = lookupKey(element, index)
+            if (index.containsKey(key)) return false
+
+            if (singletonKeyMode && index.isNotEmpty()) {
+                // Promote only when the caller adds a second distinct member.
+                val entry = index.entries.single()
+                val memberKey = if (entry.key is SingletonValueKey) entry.value else entry.key
+                val promotedKey = if (key is SingletonValueKey) element else key
+                members = linkedMapOf(memberKey to entry.value, promotedKey to element)
+                singletonKeyMode = false
+            } else {
+                index[key] = element
+            }
             return true
         }
 
-        override fun remove(element: Any?): Boolean = members.keys.remove(lookupKey(element))
+        override fun remove(element: Any?): Boolean {
+            val index = checkNotNull(members)
+            return index.keys.remove(lookupKey(element, index))
+        }
 
-        override fun hashCode(): Int = members.keys.hashCode()
+        override fun hashCode(): Int =
+            currentIndex().keys.sumOf { key ->
+                val member = if (key is SingletonValueKey) key.value else key
+                member?.hashCode() ?: 0
+            }
 
         fun finalizeMembers(reachesCycle: (Any?) -> Boolean) {
-            for (value in candidates) {
-                val key =
-                    if (value != null && reachesCycle(value)) {
-                        hasCyclicMembers = true
-                        IdentityKey(value)
-                    } else {
-                        value
-                    }
-                members.putIfAbsent(key, value)
-            }
+            singletonKeyMode = candidates.size == 1
+            members = indexCandidates(reachesCycle)
             candidates.clear()
-            finalized = true
         }
     }
 
@@ -438,7 +468,7 @@ internal object Utils {
                         )
                     state.memo[value] = target
                     state.copiedContainers.add(target)
-                    if (value is Iterable<*>) state.rememberIterableMap(target, value, value)
+                    if (value is Iterable<*>) state.rememberIterableMap(target, value)
                     queue.addLast(CopyTask.MapTask(value, target))
                     target
                 }
@@ -1141,6 +1171,17 @@ internal object Utils {
         }
         widened[key] = value
         return widened
+    }
+
+    private fun positionalMembers(values: Iterable<*>): List<*>? {
+        if (values is List<*>)
+            return values.takeIf { it.all { item -> item is Map<*, *> || item is Undefined } }
+        val items = ArrayList<Any?>()
+        for (value in values) {
+            if (value !is Map<*, *> && value !is Undefined) return null
+            items.add(value)
+        }
+        return items
     }
 
     private fun countDefined(values: List<Any?>): Int {
@@ -1861,19 +1902,46 @@ internal object Utils {
                             }
 
                             targetIterable != null -> {
+                                val targetValues =
+                                    if (currentTarget is MergedSet) currentTarget.mergeCandidates()
+                                    else targetIterable
                                 if (currentSource is Iterable<*>) {
-                                    val mergeByIndex =
-                                        targetIterable.all { it is Map<*, *> || it is Undefined } &&
-                                            currentSource.all { it is Map<*, *> || it is Undefined }
-                                    if (mergeByIndex) {
+                                    val sourceValues =
+                                        if (currentTarget is Set<*> && currentSource is MergedSet)
+                                            currentSource.mergeCandidates()
+                                        else currentSource
+                                    val sourceItems =
+                                        if (sourceValues is List<*>) sourceValues
+                                        else sourceValues.toList()
+                                    val targetItems =
+                                        if (currentTarget is Set<*>) targetValues.toList() else null
+                                    val positionalTarget =
+                                        if (
+                                            sourceItems.all { it is Map<*, *> || it is Undefined }
+                                        ) {
+                                            positionalMembers(targetItems ?: targetValues)
+                                        } else {
+                                            null
+                                        }
+                                    if (positionalTarget != null) {
+                                        val normalizeToMap =
+                                            !frame.options.parseLists &&
+                                                (positionalTarget.any { it is Undefined } ||
+                                                    sourceItems.any { it is Undefined })
+                                        val targetEntries =
+                                            if (normalizeToMap && currentTarget is MergedSet)
+                                                currentTarget
+                                            else positionalTarget
+                                        val sourceEntries =
+                                            if (normalizeToMap && currentSource is MergedSet)
+                                                currentSource
+                                            else sourceItems
                                         val targetList =
-                                            targetIterable
-                                                .map {
-                                                    unpackIfNeeded(it, fromNonListIterable = true)
-                                                }
-                                                .toMutableList()
+                                            targetEntries.mapTo(ArrayList()) {
+                                                unpackIfNeeded(it, fromNonListIterable = true)
+                                            }
                                         val fromNonList = currentSource !is List<*>
-                                        val sourceList = currentSource.map {
+                                        val sourceList = sourceEntries.map {
                                             unpackIfNeeded(it, fromNonList)
                                         }
                                         frame.targetList = targetList
@@ -1890,14 +1958,14 @@ internal object Utils {
 
                                     val fromNonList = currentSource !is List<*>
                                     val filteredSource =
-                                        currentSource
+                                        sourceItems
                                             .filterNot { it is Undefined }
                                             .map { unpackIfNeeded(it, fromNonList) }
                                     val merged =
                                         when (currentTarget) {
                                             is Set<*> -> {
                                                 val base =
-                                                    currentTarget
+                                                    checkNotNull(targetItems)
                                                         .filterNot { it is Undefined }
                                                         .map {
                                                             unpackIfNeeded(
@@ -1923,7 +1991,7 @@ internal object Utils {
                                     when (currentTarget) {
                                         is Set<*> -> {
                                             val base =
-                                                currentTarget
+                                                targetValues
                                                     .filterNot { it is Undefined }
                                                     .map {
                                                         unpackIfNeeded(
@@ -3079,7 +3147,7 @@ internal object Utils {
                 }
             }
         }
-        if (copyState != null) rebuildMergedSets(root, copyState)
+        if (copyState?.mergedSetOwner != null) SetMemberGraph(copyState).visit(root)
         return root
     }
 
@@ -3093,84 +3161,84 @@ internal object Utils {
         var reachesCycle = false
     }
 
-    private fun rebuildMergedSets(root: Map<*, *>, state: CopyState) {
-        val owner = state.mergedSetOwner ?: return
-        val visits = IdentityHashMap<Any, SetMemberVisit>()
-        val stack = ArrayDeque<SetMemberFrame>()
+    private class SetMemberGraph(private val copyState: CopyState? = null) {
+        private val visits = IdentityHashMap<Any, SetMemberVisit>()
+        private val owner = copyState?.mergedSetOwner
 
-        fun visit(value: Any?) {
-            val node = resolveReplacement(value, state) ?: return
-            when (visits[node]) {
-                SetMemberVisit.ACTIVE,
-                SetMemberVisit.CYCLIC -> {
-                    visits[node] = SetMemberVisit.CYCLIC
-                    stack.last().reachesCycle = true
-                    return
+        fun reachesCycle(value: Any?): Boolean = visits[value] == SetMemberVisit.CYCLIC
+
+        private fun children(node: Any): Iterator<Any?>? =
+            when (node) {
+                // Only detached maps are replacement keys. An edge that needs writeback was
+                // copied or created during this decode, even if its parent was made by merging.
+                is Map<*, *> -> sequence {
+                        for (entry in node.entries) {
+                            val original = entry.value
+                            val resolved = resolveReplacement(original, copyState)
+                            if (resolved !== original) {
+                                @Suppress("UNCHECKED_CAST")
+                                (entry as MutableMap.MutableEntry<Any?, Any?>).setValue(resolved)
+                            }
+                            yield(entry.key)
+                            yield(resolved)
+                        }
+                    }
+                        .iterator()
+                is List<*> -> sequence {
+                        val iterator = node.listIterator()
+                        while (iterator.hasNext()) {
+                            val original = iterator.next()
+                            val resolved = resolveReplacement(original, copyState)
+                            if (resolved !== original) {
+                                @Suppress("UNCHECKED_CAST")
+                                (iterator as MutableListIterator<Any?>).set(resolved)
+                            }
+                            yield(resolved)
+                        }
+                    }
+                        .iterator()
+                is MergedSet -> {
+                    if (node.owner === owner) {
+                        node.candidates.replaceAll { resolveReplacement(it, copyState) }
+                    }
+                    node.mergeCandidates().iterator()
                 }
-                SetMemberVisit.ACYCLIC -> return
-                null -> Unit
+                is Set<*> -> node.iterator()
+                else -> null
             }
-            // Only detached maps are replacement keys. An edge that needs writeback was
-            // copied or created during this decode, even if its parent was made by merging.
-            val children =
-                when (node) {
-                    is Map<*, *> -> sequence {
-                            for (entry in node.entries) {
-                                val original = entry.value
-                                val resolved = resolveReplacement(original, state)
-                                if (resolved !== original) {
-                                    @Suppress("UNCHECKED_CAST")
-                                    (entry as MutableMap.MutableEntry<Any?, Any?>).setValue(
-                                        resolved
-                                    )
-                                }
-                                yield(entry.key)
-                                yield(resolved)
-                            }
-                        }
-                            .iterator()
-                    is List<*> -> sequence {
-                            for (index in node.indices) {
-                                val value = node[index]
-                                val resolved = resolveReplacement(value, state)
-                                if (resolved !== value) {
-                                    @Suppress("UNCHECKED_CAST")
-                                    (node as MutableList<Any?>)[index] = resolved
-                                }
-                                yield(resolved)
-                            }
-                        }
-                            .iterator()
-                    is MergedSet ->
-                        if (node.owner === owner) {
-                            node.candidates.replaceAll { resolveReplacement(it, state) }
-                            node.candidates.iterator()
-                        } else {
-                            node.iterator()
-                        }
-                    is Set<*> -> node.iterator()
-                    else -> return
-                }
-            visits[node] = SetMemberVisit.ACTIVE
-            stack.addLast(SetMemberFrame(node, children))
-        }
 
-        visit(root)
-        while (stack.isNotEmpty()) {
-            val frame = stack.last()
-            if (frame.children.hasNext()) {
-                visit(frame.children.next())
-            } else {
-                stack.removeLast()
-                val node = frame.node
-                if (frame.reachesCycle) {
+        fun visit(root: Any?) {
+            val stack = ArrayDeque<SetMemberFrame>()
+
+            fun enter(value: Any?) {
+                val node = resolveReplacement(value, copyState) ?: return
+                if (visits[node] == null) {
+                    val children = children(node) ?: return
+                    visits[node] = SetMemberVisit.ACTIVE
+                    stack.addLast(SetMemberFrame(node, children))
+                } else if (visits[node] != SetMemberVisit.ACYCLIC) {
                     visits[node] = SetMemberVisit.CYCLIC
                     stack.lastOrNull()?.reachesCycle = true
-                } else {
-                    visits[node] = SetMemberVisit.ACYCLIC
                 }
-                if (node is MergedSet && node.owner === owner) {
-                    node.finalizeMembers { visits[it] == SetMemberVisit.CYCLIC }
+            }
+
+            enter(root)
+            while (stack.isNotEmpty()) {
+                val frame = stack.last()
+                if (frame.children.hasNext()) {
+                    enter(frame.children.next())
+                } else {
+                    stack.removeLast()
+                    val node = frame.node
+                    if (frame.reachesCycle) {
+                        visits[node] = SetMemberVisit.CYCLIC
+                        stack.lastOrNull()?.reachesCycle = true
+                    } else {
+                        visits[node] = SetMemberVisit.ACYCLIC
+                    }
+                    if (node is MergedSet && node.owner === owner) {
+                        node.finalizeMembers(::reachesCycle)
+                    }
                 }
             }
         }

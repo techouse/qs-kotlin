@@ -5,6 +5,7 @@ import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.fixtures.DummyEnum
 import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.IterableValuesMap
 import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -1181,8 +1182,30 @@ class UtilsSpec :
                 backing shouldBe mapOf("old" to "v")
             }
 
-            test("folds a custom iterable projection without replacing it with map values") {
-                val backing = linkedMapOf<String, Any?>("old" to "v")
+            test("retains an explicit values projection when an alias widens to an identity map") {
+                val original = linkedMapOf<String, Any?>("old" to "v")
+                val wrapper = IterableMap(original)
+                val additional =
+                    object : IdentityHashMap<String, Any?>(), IterableValuesMap<String, Any?> {}
+                val key = String(charArrayOf('n', 'e', 'w'))
+                additional[key] = "w"
+
+                val decoded =
+                    decode(linkedMapOf("a" to wrapper, "[a]" to additional, "b[]" to wrapper))
+                val widened = decoded["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                widened[key] shouldBe "w"
+                widened.size shouldBe 2
+                val values = decoded["b"].shouldBeInstanceOf<List<*>>()
+                values.size shouldBe 2
+                values.toSet() shouldBe setOf("v", "w")
+                original shouldBe mapOf("old" to "v")
+            }
+
+            test(
+                "keeps a custom key projection when the initial key and value are the same object"
+            ) {
+                val old = String(charArrayOf('o', 'l', 'd'))
+                val backing = linkedMapOf<String, Any?>(old to old)
                 val wrapper =
                     object : MutableMap<String, Any?> by backing, Iterable<Any?> {
                         override fun iterator() = backing.keys.iterator()
@@ -1191,8 +1214,59 @@ class UtilsSpec :
                 val result = decode(linkedMapOf("a" to wrapper, "[a]" to added, "b[]" to wrapper))
 
                 result shouldBe
-                    mapOf("a" to mapOf("old" to "v", "new" to "w"), "b" to listOf("old"))
-                backing shouldBe mapOf("old" to "v")
+                    mapOf("a" to mapOf("old" to "old", "new" to "w"), "b" to listOf("old"))
+                backing shouldBe mapOf("old" to "old")
+            }
+
+            test("expands a custom map iterator once even if it returns a single-use cursor") {
+                val backing = linkedMapOf<String, Any?>("key" to "value")
+                val cursor = backing.keys.iterator()
+                var requests = 0
+                val wrapper =
+                    object : Map<String, Any?> by backing, Iterable<Any?> {
+                        override fun iterator(): Iterator<Any?> {
+                            requests++
+                            return cursor
+                        }
+                    }
+
+                decode(mapOf("a[]" to wrapper)) shouldBe mapOf("a" to listOf("key"))
+                requests shouldBe 1
+            }
+
+            test("consumes a single-use custom map iterator once for a positional merge") {
+                val child = linkedMapOf("old" to "v")
+                val backing = linkedMapOf<String, Any?>("element" to child)
+                val cursor = backing.values.iterator()
+                var requests = 0
+                val wrapper =
+                    object : Map<String, Any?> by backing, Iterable<Any?> {
+                        override fun iterator(): Iterator<Any?> {
+                            requests++
+                            return cursor
+                        }
+                    }
+
+                decode(linkedMapOf("a" to wrapper, "[a]" to listOf(mapOf("new" to "w")))) shouldBe
+                    mapOf("a" to listOf(mapOf("old" to "v", "new" to "w")))
+                requests shouldBe 1
+                child shouldBe mapOf("old" to "v")
+            }
+
+            test("preserves a custom map with a scalar projection alongside a list of maps") {
+                val backing = linkedMapOf<String, Any?>("key" to "value")
+                val wrapper =
+                    object : Map<String, Any?> by backing, Iterable<Any?> {
+                        override fun iterator() = backing.keys.iterator()
+                    }
+
+                val decoded =
+                    decode(linkedMapOf("a" to wrapper, "[a]" to listOf(mapOf("new" to "w"))))
+                val output = decoded["a"].shouldBeInstanceOf<List<*>>()
+                output.size shouldBe 2
+                output[0] shouldBe backing
+                output[0] shouldNotBeSameInstanceAs wrapper
+                output[1] shouldBe mapOf("new" to "w")
             }
 
             test("folding iterable map values preserves the identity of copied children") {
@@ -3052,7 +3126,5 @@ private class BoxIterable<T>(private val items: List<T>) : Iterable<T> {
     override fun iterator(): Iterator<T> = items.iterator()
 }
 
-private class IterableMap(private val delegate: MutableMap<String, Any?>) :
-    MutableMap<String, Any?> by delegate, Iterable<Any?> {
-    override fun iterator(): MutableIterator<Any?> = delegate.values.iterator()
-}
+private class IterableMap(delegate: MutableMap<String, Any?>) :
+    MutableMap<String, Any?> by delegate, IterableValuesMap<String, Any?>
