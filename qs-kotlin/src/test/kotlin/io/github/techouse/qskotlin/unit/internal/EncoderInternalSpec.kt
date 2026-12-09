@@ -291,6 +291,48 @@ class EncoderInternalSpec :
                 result shouldBe listOf("items[][0]=solo")
             }
 
+            it("uses collection size for commaRoundTrip with an indexed set") {
+                Encoder.encode(
+                    data = setOf("solo"),
+                    undefined = false,
+                    prefix = "items",
+                    generateArrayPrefix = ListFormat.INDICES.generator,
+                    commaRoundTrip = true,
+                ) shouldBe listOf("items[][0]=solo")
+            }
+
+            it("leaves scalar keys unchanged when commaRoundTrip is enabled") {
+                Encoder.encode(
+                    data = mapOf("nested" to mapOf("leaf" to "value"), "null" to null),
+                    undefined = false,
+                    prefix = "items",
+                    commaRoundTrip = true,
+                    strictNullHandling = true,
+                    encodeValuesOnly = true,
+                    encoder = { value, _, _ -> "encoded-$value" },
+                ) shouldBe listOf("items[nested][leaf]=encoded-value", "items[null]")
+            }
+
+            it("preserves a map-shaped filter key that is not a comma value") {
+                val key = mapOf("group" to "nested")
+                Encoder.encode(
+                    data = mapOf(key to "value"),
+                    undefined = false,
+                    prefix = "items",
+                    filter = IterableFilter(listOf(key)),
+                ) shouldBe listOf("items[{group=nested}]=value")
+            }
+
+            it("skips filter entries on an empty scalar when skipNulls is enabled") {
+                Encoder.encode(
+                    data = "",
+                    undefined = false,
+                    prefix = "items",
+                    skipNulls = true,
+                    filter = IterableFilter(listOf("missing")),
+                ) shouldBe emptyList<String>()
+            }
+
             it("stringifies temporal comma lists when no serializer supplied") {
                 val instant = Instant.parse("2020-01-01T00:00:00Z")
                 val date = LocalDateTime.parse("2020-01-01T00:00:00")

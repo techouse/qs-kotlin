@@ -1442,6 +1442,15 @@ class UtilsSpec :
                 result shouldBe mapOf("0" to "a", "1" to "b")
             }
 
+            test("first overflow keeps the slot of an undefined list member unoccupied") {
+                val result =
+                    Utils.combine(listOf("head", Undefined()), "tail", limit = 2)
+                        .shouldBeInstanceOf<Utils.OverflowMap>()
+                result shouldBe mapOf("0" to "head", "2" to "tail")
+                Utils.combine(result, "next", limit = 2) shouldBeSameInstanceAs result
+                result shouldBe mapOf("0" to "head", "2" to "tail", "3" to "next")
+            }
+
             test("both lists") {
                 val a = listOf(1)
                 val b = listOf(2)
@@ -1569,10 +1578,18 @@ class UtilsSpec :
                 Utils.isNonNullishPrimitive(URI("https://example.com")) shouldBe true
                 Utils.isNonNullishPrimitive("", skipNulls = true) shouldBe false
                 Utils.isNonNullishPrimitive(URI(""), skipNulls = true) shouldBe false
+                Utils.isNonNullishPrimitive(URI("/a"), skipNulls = true) shouldBe true
             }
         }
 
         context("Utils.isEmpty") {
+            test("distinguishes null, undefined, and empty strings from non-empty strings") {
+                Utils.isEmpty(null) shouldBe true
+                Utils.isEmpty(Undefined()) shouldBe true
+                Utils.isEmpty("") shouldBe true
+                Utils.isEmpty("value") shouldBe false
+            }
+
             test("empty collections and maps") {
                 Utils.isEmpty(emptyMap<String, Any?>()) shouldBe true
                 Utils.isEmpty(emptyList<String>()) shouldBe true
@@ -1615,7 +1632,7 @@ class UtilsSpec :
             }
 
             test("decode with null charset falls back to UTF-8") {
-                Utils.decode("hello", null) shouldBe "hello"
+                Utils.decode("caf%C3%A9", null) shouldBe "café"
             }
 
             test("UTF-8 decode replaces plus with space") {

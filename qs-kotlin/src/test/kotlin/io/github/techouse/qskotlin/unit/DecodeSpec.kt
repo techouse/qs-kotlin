@@ -299,6 +299,15 @@ class DecodeSpec :
                 ) shouldBe mapOf("testEmptyList" to emptyList<String>())
             }
 
+            it("keeps structured null and non-empty values distinct from empty lists") {
+                val options = DecodeOptions(allowEmptyLists = true)
+                decode(mapOf("a[]" to null), options) shouldBe mapOf("a" to listOf(null))
+                decode(mapOf("a[]" to null), options.copy(strictNullHandling = true)) shouldBe
+                    mapOf("a" to emptyList<String>())
+                decode("a[]=value", options.copy(strictNullHandling = true)) shouldBe
+                    mapOf("a" to listOf("value"))
+            }
+
             it("parses a single nested string") {
                 decode("a[b]=c") shouldBe mapOf("a" to mapOf("b" to "c"))
             }

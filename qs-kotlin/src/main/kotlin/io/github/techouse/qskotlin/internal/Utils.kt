@@ -49,33 +49,37 @@ internal object Utils {
      * invoking `equals`/`hashCode` on map keys.
      */
     internal class WeakIdentityTable<V : Any> {
-        private class LookupKey(val target: Any) {
-            val hash: Int = System.identityHashCode(target)
+        private interface Key {
+            fun referent(): Any?
+        }
+
+        private class LookupKey(val target: Any) : Key {
+            private val hash: Int = System.identityHashCode(target)
+
+            override fun referent(): Any = target
 
             override fun hashCode(): Int = hash
 
-            override fun equals(other: Any?): Boolean =
-                when (other) {
-                    is WeakIdentityKey -> other.get() === target
-                    is LookupKey -> other.target === target
-                    else -> false
-                }
+            override fun equals(other: Any?): Boolean = sameReferent(this, other)
         }
 
         private class WeakIdentityKey(referent: Any, queue: ReferenceQueue<Any>) :
-            WeakReference<Any>(referent, queue) {
-            val hash: Int = System.identityHashCode(referent)
+            WeakReference<Any>(referent, queue), Key {
+            private val hash: Int = System.identityHashCode(referent)
+
+            override fun referent(): Any? = get()
 
             override fun hashCode(): Int = hash
 
-            override fun equals(other: Any?): Boolean {
-                if (this === other) return true
-                val self = get() ?: return false
-                return when (other) {
-                    is WeakIdentityKey -> self === other.get()
-                    is LookupKey -> self === other.target
-                    else -> false
-                }
+            override fun equals(other: Any?): Boolean = sameReferent(this, other)
+        }
+
+        private companion object {
+            fun sameReferent(key: Key, other: Any?): Boolean {
+                if (key === other) return true
+                if (other !is Key) return false
+                val referent = key.referent() ?: return false
+                return referent === other.referent()
             }
         }
 
@@ -1088,6 +1092,21 @@ internal object Utils {
         }
     }
 
+    private fun inheritOverflowIndex(target: MutableMap<Any?, Any?>, sourceMax: Long) {
+        val currentMax = getOverflowMaxIndex(target)
+        if (currentMax != null) {
+            if (sourceMax > currentMax) updateOverflowMaxIndex(target, sourceMax)
+            return
+        }
+
+        var maxIndex = sourceMax
+        for (key in target.keys) {
+            val index = parseCanonicalIndex(key)
+            if (index != null && index > maxIndex) maxIndex = index
+        }
+        setOverflowMeta(target, maxIndex)
+    }
+
     private fun recordGeneratedOverflowKey(
         map: MutableMap<Any?, Any?>,
         index: Long,
@@ -1180,53 +1199,6 @@ internal object Utils {
         return Pair(next, nextStr)
     }
 
-    private fun seedGeneratedKeyRefsFromKeys(
-        keys: Iterable<Any?>,
-        maxIndex: Long,
-        genIndices: Set<Long>,
-    ): MutableSet<String>? {
-        if (genIndices.isEmpty()) return null
-        val maxDigits = maxIndex.toString().length
-        val refs = Collections.newSetFromMap(IdentityHashMap<String, Boolean>())
-        for (k in keys) {
-            if (k is String) {
-                val parsed = parseGeneratedIndex(k, maxDigits)
-                if (parsed != null && parsed in genIndices) {
-                    refs.add(k)
-                }
-            }
-        }
-        return refs.ifEmpty { null }
-    }
-
-    private fun transferMetadataOnWiden(
-        oldMap: Map<*, *>,
-        widened: MutableMap<Any?, Any?>,
-        isOverflow: Boolean,
-        isConflict: Boolean,
-    ) {
-        if (isOverflow) {
-            val oldMax = getOverflowMaxIndex(oldMap)
-            if (oldMax != null) {
-                val oldGen = getOverflowGeneratedIndices(oldMap)
-                val clonedGen = oldGen?.let { LinkedHashSet(it) }?.ifEmpty { null }
-                val clonedRefs =
-                    if (widened is IdentityHashMap<*, *> && clonedGen != null) {
-                        seedGeneratedKeyRefsFromKeys(oldMap.keys, oldMax, clonedGen)
-                    } else {
-                        null
-                    }
-                setOverflowMeta(widened, oldMax, clonedGen, clonedRefs)
-            }
-        }
-        if (isConflict && !isOverflow) {
-            val oldConflict = getConflictMaxIndex(oldMap)
-            if (oldConflict != null) {
-                setConflictMaxIndex(widened, oldConflict)
-            }
-        }
-    }
-
     /**
      * Inserts a freshly synthesized append key [keyStr] into [target]. On a [SortedMap], guards
      * both `containsKey` (comparator collision with a distinct key) and `put` (`CCE`/`NPE`, e.g. on
@@ -1237,7 +1209,6 @@ internal object Utils {
         keyStr: String,
         value: Any?,
         isOverflow: Boolean,
-        isConflict: Boolean,
     ): MutableMap<Any?, Any?> {
         if (target !is SortedMap<*, *>) {
             target[keyStr] = value
@@ -1268,14 +1239,13 @@ internal object Utils {
                 hasEqualDistinctStringKeys(allPlannedKeys) -> IdentityHashMap()
                 hasEqualDistinctKeys(allPlannedKeys) -> HybridIdentityMap()
                 isOverflow -> OverflowMap()
-                isConflict -> ConflictMap()
-                else -> LinkedHashMap(target.size + 1)
+                else -> ConflictMap()
             }
         for ((k, v) in target) {
             widened[k] = v
         }
         widened[keyStr] = value
-        transferMetadataOnWiden(target, widened, isOverflow = isOverflow, isConflict = isConflict)
+        copyMapMetadata(target, widened)
         return widened
     }
 
@@ -1829,19 +1799,7 @@ internal object Utils {
         ) {
             if (liveSourceMap != null && isOverflow(liveSourceMap)) {
                 val srcMax = getOverflowMaxIndex(liveSourceMap)!!
-                if (!isOverflow(activeTarget)) {
-                    var initMax = srcMax
-                    for (k in activeTarget.keys) {
-                        val parsed = parseCanonicalIndex(k)
-                        if (parsed != null && parsed > initMax) initMax = parsed
-                    }
-                    setOverflowMeta(activeTarget, initMax, null, null)
-                } else {
-                    val curMax = getOverflowMaxIndex(activeTarget)
-                    if (curMax == null || srcMax > curMax) {
-                        updateOverflowMaxIndex(activeTarget, srcMax)
-                    }
-                }
+                inheritOverflowIndex(activeTarget, srcMax)
                 if (rawKey is String && isLiveGeneratedKey(liveSourceMap, rawKey)) {
                     val srcMaxDigits = srcMax.toString().length
                     val parsedGen = parseGeneratedIndex(rawKey, srcMaxDigits)
@@ -2243,7 +2201,6 @@ internal object Utils {
                                             keyStr = nextStr,
                                             value = currentSource,
                                             isOverflow = true,
-                                            isConflict = false,
                                         )
                                     recordWrittenKey(targetMap, nextStr)
                                     recordWidened(oldTargetMap, targetMap, copyState)
@@ -2279,7 +2236,6 @@ internal object Utils {
                                             keyStr = nextStr,
                                             value = currentSource,
                                             isOverflow = false,
-                                            isConflict = true,
                                         )
                                     recordWrittenKey(targetMap, nextStr)
                                     recordWidened(oldTargetMap, targetMap, copyState)
@@ -2543,12 +2499,7 @@ internal object Utils {
                         for ((k, v) in mergeTarget) {
                             widened[k] = v
                         }
-                        transferMetadataOnWiden(
-                            oldMap = mergeTarget,
-                            widened = widened,
-                            isOverflow = isOverflow(mergeTarget),
-                            isConflict = !isOverflow(mergeTarget) && isConflict(mergeTarget),
-                        )
+                        copyMapMetadata(mergeTarget, widened)
                         recordWidened(mergeTarget, widened, copyState)
                         onTargetWidened(mergeTarget, widened)
                         mergeTarget = widened
@@ -2673,12 +2624,9 @@ internal object Utils {
                             for ((k, v) in mergeTarget) {
                                 widened[k] = v
                             }
-                            transferMetadataOnWiden(
-                                oldMap = mergeTarget,
-                                widened = widened,
-                                isOverflow = targetIsOverflow,
-                                isConflict = targetIsConflict,
-                            )
+                            if (targetIsOverflow || (targetIsConflict && !sourceIsOverflow)) {
+                                copyMapMetadata(mergeTarget, widened)
+                            }
                             recordWidened(mergeTarget, widened, copyState)
                             onTargetWidened(mergeTarget, widened)
                             frame.mergeTarget = widened
@@ -2737,20 +2685,7 @@ internal object Utils {
                     }
 
                     if (liveSourceMap != null && isOverflow(liveSourceMap)) {
-                        val srcMax = getOverflowMaxIndex(liveSourceMap)!!
-                        if (!isOverflow(mergeTarget)) {
-                            var initMax = srcMax
-                            for (k in mergeTarget.keys) {
-                                val parsed = parseCanonicalIndex(k)
-                                if (parsed != null && parsed > initMax) initMax = parsed
-                            }
-                            setOverflowMeta(mergeTarget, initMax, null, null)
-                        } else {
-                            val curMax = getOverflowMaxIndex(mergeTarget)
-                            if (curMax == null || srcMax > curMax) {
-                                updateOverflowMaxIndex(mergeTarget, srcMax)
-                            }
-                        }
+                        inheritOverflowIndex(mergeTarget, getOverflowMaxIndex(liveSourceMap)!!)
                     }
 
                     finishFrame(frame, mergeTarget)
@@ -3513,7 +3448,6 @@ internal object Utils {
                         keyStr = nextStr,
                         value = value,
                         isOverflow = true,
-                        isConflict = false,
                     )
                 exactKeys?.add(nextStr)
                 curMax = next

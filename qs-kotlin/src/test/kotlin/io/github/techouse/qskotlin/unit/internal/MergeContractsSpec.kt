@@ -1,6 +1,7 @@
 package io.github.techouse.qskotlin.unit.internal
 
 import io.github.techouse.qskotlin.decode
+import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Undefined
@@ -11,6 +12,7 @@ import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import java.math.BigDecimal
 import java.util.AbstractMap.SimpleEntry
+import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.SortedMap
 import java.util.TreeMap
@@ -264,16 +266,23 @@ class MergeContractsSpec :
                 Utils.HybridIdentityMap().apply {
                     put(first, null)
                     put(second, "value")
+                    put(null, "null key")
                 }
             val it = map.entries.iterator()
             val entry = it.next()
             entry.equals(SimpleEntry(first, null)) shouldBe true
             entry.equals(SimpleEntry(first, "different")) shouldBe false
+            entry.equals(SimpleEntry("different key", null)) shouldBe false
             entry.equals("not an entry") shouldBe false
+            entry.hashCode() shouldBe first.hashCode()
+            map.entries.contains(SimpleEntry(second, "value")) shouldBe true
+            map.entries.contains(SimpleEntry(EqualLabel("same", 3), null)) shouldBe false
+            map.entries.single { it.key == null }.hashCode() shouldBe "null key".hashCode()
             it.remove()
             map.containsKey(first) shouldBe false
-            map.size shouldBe 1
+            map.size shouldBe 2
             map[second] shouldBe "value"
+            map.remove(second) shouldBe "value"
             shouldThrow<UnsupportedOperationException> { map.entries.add(SimpleEntry(first, null)) }
             map.clear()
             map.entries.size shouldBe 0
@@ -288,11 +297,55 @@ class MergeContractsSpec :
             }
             shouldThrow<UnsupportedOperationException> { result.keys.add("name") }
             shouldThrow<UnsupportedOperationException> { result.values.add("v") }
+            result.keys.remove("absent") shouldBe false
+            result.remove(key, "different") shouldBe false
+            Utils.getOverflowGeneratedIndices(result) shouldBe setOf(base + 1)
+            result.remove(key, "next") shouldBe true
+            Utils.getOverflowGeneratedIndices(result) shouldBe emptySet<Long>()
+            result[key] = "next"
             result.remove(key) shouldBe "next"
             Utils.getOverflowGeneratedIndices(result) shouldBe emptySet<Long>()
             result[key] = "explicit"
             Utils.merge("prefix", result) shouldBe
                 mapOf("0" to "prefix", key to "explicit", (base + 2).toString() to "old")
+        }
+
+        test("compacting an undefined overflow slot retires its generated provenance") {
+            val base = Utils.MAX_SAFE_ARRAY_INDEX
+            val key = (base + 1).toString()
+            val result = decode("a[$base]=old&a=next")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+            result[key] = Undefined()
+
+            Utils.compact(linkedMapOf("a" to result))
+            result.containsKey(key) shouldBe false
+            result.maxIndex shouldBe base + 1
+            result[key] = "explicit"
+            Utils.merge("prefix", result) shouldBe
+                mapOf("0" to "prefix", key to "explicit", (base + 2).toString() to "old")
+        }
+
+        test("compacting sorted overflow slots preserves the comparator and remaining provenance") {
+            val base = Utils.MAX_SAFE_ARRAY_INDEX
+            val removed = (base + 1).toString()
+            val retained = (base + 2).toString()
+            val sorted =
+                TreeMap<Any?, Any?>(compareBy { it.toString() }).apply {
+                    put("named", Undefined())
+                    put(removed, Undefined())
+                    put(retained, "generated")
+                    put(1, Undefined())
+                }
+            Utils.setOverflowMeta(sorted, base + 2, mutableSetOf(base + 1, base + 2))
+
+            Utils.compact(linkedMapOf("a" to sorted))
+            sorted.keys.toList() shouldBe listOf(retained)
+            Utils.getOverflowGeneratedIndices(sorted) shouldBe setOf(base + 2)
+            sorted[removed] = "explicit"
+
+            val shifted = Utils.merge("prefix", sorted).shouldBeInstanceOf<SortedMap<*, *>>()
+            shifted.comparator() shouldBeSameInstanceAs sorted.comparator()
+            shifted shouldBe
+                mapOf("0" to "prefix", removed to "explicit", (base + 3).toString() to "generated")
         }
 
         test("metadata for generated keys survives copying an identity-backed overflow map") {
@@ -627,6 +680,32 @@ class MergeContractsSpec :
             copied[second] shouldBe "second"
         }
 
+        test(
+            "custom maps with equal object keys retain their references when merged with sorted maps"
+        ) {
+            val first = EqualLabel("same", 1)
+            val second = EqualLabel("same", 2)
+            val entries =
+                IdentityHashMap<Any?, Any?>().apply {
+                    put(first, "first")
+                    put(second, "second")
+                }
+            val wrapper = object : Map<Any?, Any?> by entries {}
+            val hybrid = Utils.HybridIdentityMap().apply { putAll(entries) }
+            val sorted = sortedMapOf("extra" to "sorted")
+
+            for (map in listOf(entries, wrapper, hybrid)) {
+                for ((left, right) in listOf(map to sorted, sorted to map)) {
+                    val merged =
+                        Utils.merge(left, right).shouldBeInstanceOf<Utils.HybridIdentityMap>()
+                    merged[first] shouldBe "first"
+                    merged[second] shouldBe "second"
+                    merged[EqualLabel("same", 3)] shouldBe null
+                    merged["extra"] shouldBe "sorted"
+                }
+            }
+        }
+
         test("widening rejected comparator domains preserves equal keys from both operands") {
             val first = EqualLabel("same", 1)
             val second = EqualLabel("same", 2)
@@ -673,7 +752,7 @@ class MergeContractsSpec :
             val base = Utils.MAX_SAFE_ARRAY_INDEX
             Utils.parseCanonicalIndex("0") shouldBe 0L
             Utils.parseCanonicalIndex(base.toString()) shouldBe base
-            for (key in listOf<Any?>(null, 1, "", "01", "1e1", "1９", (base + 1).toString())) {
+            for (key in listOf<Any?>(null, 1, "", "01", "1/", "1e1", "1９", (base + 1).toString())) {
                 Utils.parseCanonicalIndex(key) shouldBe null
             }
             Utils.parseGeneratedIndex((base + 1).toString(), 16) shouldBe base + 1
@@ -685,6 +764,7 @@ class MergeContractsSpec :
                     "",
                     "01",
                     "+1",
+                    "1/",
                     "1９",
                     "9223372036854775808",
                     "10000000000000000000",
@@ -697,15 +777,83 @@ class MergeContractsSpec :
             val state = Utils.CopyState()
             val first = linkedMapOf("item" to "old")
             val second = linkedMapOf("item" to "old")
-            var merged: Set<*> = state.mergeSet(listOf(first, "x", second, true, 1))
+            val immutableMembers =
+                listOf(
+                    null,
+                    Undefined(),
+                    "x",
+                    true,
+                    'x',
+                    Duplicates.FIRST,
+                    1.toByte(),
+                    1.toShort(),
+                    1,
+                    1L,
+                    1f,
+                    1.0,
+                )
+            var merged: Set<*> =
+                state.mergeSet(listOf(first, second) + immutableMembers + Undefined())
+            Utils.setMergeCandidates(merged).size shouldBe immutableMembers.size + 2
+            val definedMembers = immutableMembers.filterNot { it is Undefined }
             repeat(128) {
                 merged =
-                    Utils.merge(merged, listOf("x", true, 1), copyState = state)
+                    Utils.merge(merged, immutableMembers, copyState = state)
                         .shouldBeInstanceOf<Set<*>>()
-                Utils.setMergeCandidates(merged).size shouldBe 5
+                Utils.setMergeCandidates(merged).size shouldBe definedMembers.size + 2
             }
             val output = Utils.compact(linkedMapOf("a" to merged), copyState = state)
-            output["a"] shouldBe setOf(first, "x", true, 1)
+            output["a"] shouldBe definedMembers.toSet() + first
+        }
+
+        test(
+            "merged sets distinguish colliding collection shapes and accept equivalent JVM collections"
+        ) {
+            val first = mapOf("nested" to mapOf("a" to "a"))
+            val second = mapOf("nested" to listOf(-31))
+            val members =
+                listOf(first, second, emptyMap<String, String>(), emptyList<Int>(), emptySet<Int>())
+            first.hashCode() shouldBe second.hashCode()
+            val input = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+            input.addAll(members)
+
+            val result =
+                decode(linkedMapOf("a" to input, "[a]" to "tail"))["a"].shouldBeInstanceOf<
+                    Set<Any?>
+                >()
+            result.size shouldBe members.size + 1
+            result.contains(hashMapOf("nested" to mapOf("a" to "a"))) shouldBe true
+            result.contains(listOf(-31)) shouldBe false
+            for (member in members) result.contains(member) shouldBe true
+            result.hashCode() shouldBe (members + "tail").toSet().hashCode()
+        }
+
+        test("a finalized singleton set promotes its index when a caller adds a distinct value") {
+            val state = Utils.CopyState()
+            val original = mapOf("item" to "old")
+            val set = state.mergeSet(listOf(original)).shouldBeInstanceOf<MutableSet<Any?>>()
+            set.contains(mapOf("item" to "old")) shouldBe true
+            Utils.compact(linkedMapOf("a" to set), copyState = state)
+
+            Utils.setMergeCandidates(set).toList() shouldBe listOf(original)
+            set.hashCode() shouldBe setOf(original).hashCode()
+            set.add(mapOf("item" to "old")) shouldBe false
+            set.add(emptyList<String>()) shouldBe true
+            set.hashCode() shouldBe setOf(original, emptyList<String>()).hashCode()
+            set.remove(mapOf("item" to "old")) shouldBe true
+            set.toList() shouldBe listOf(emptyList<String>())
+        }
+
+        test("merged set hashing terminates after a caller makes a member cyclic") {
+            val list = mutableListOf<Any?>()
+            val result =
+                decode(linkedMapOf("a" to setOf(list), "[a]" to "tail"))["a"].shouldBeInstanceOf<
+                    Set<*>
+                >()
+            val member = result.filterIsInstance<MutableList<Any?>>().single()
+            member.add(member)
+
+            result.hashCode() shouldBe 31 + System.identityHashCode(member) + "tail".hashCode()
         }
 
         test("keeps equal right-hand Set candidates until alias updates finish") {
