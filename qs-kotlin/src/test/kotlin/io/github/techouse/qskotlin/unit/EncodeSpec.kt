@@ -2469,6 +2469,13 @@ class EncodeSpec :
                 ) shouldBe mapOf("a+b" to "c+d")
             }
 
+            it("preserves empty slots when encoding an entire comma value") {
+                val input = mapOf("a" to listOf("first", Undefined(), "last"))
+                val comma = EncodeOptions(listFormat = ListFormat.COMMA)
+                encode(input, comma) shouldBe "a=first%2C%2Clast"
+                encode(input, comma.copy(encode = false)) shouldBe "a=first,,last"
+            }
+
             it(
                 "passes raw value, charset, and format under COMMA + encodeValuesOnly and skips nulls"
             ) {
