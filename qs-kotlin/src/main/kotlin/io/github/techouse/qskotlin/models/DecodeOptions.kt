@@ -67,15 +67,12 @@ data class DecodeOptions(
     val allowSparseLists: Boolean = false,
 
     /**
-     * QS limits parsed List values to a maximum count of `20`. Any explicit canonical numeric index
-     * (`0..9_007_199_254_740_991`) greater than or equal to the limit is converted to a Map with
-     * the index as the key. The limit applies per list (not globally across all parameters; with
-     * [throwOnLimitExceeded] = true and `listLimit > 0`, total list elements across distinct keys
-     * remain bounded by `parameterLimit * listLimit`, while `listLimit <= 0` rejects non-empty
-     * lists and still permits scalars or explicitly allowed empty lists; in default soft mode
-     * overflow maps retain values beyond `listLimit`) and cumulatively to duplicate keys, mixed
-     * list notation, and flat comma-separated values. Exact limit results remain Lists; larger
-     * results become numeric-keyed Maps or throw when [throwOnLimitExceeded] is true. Scalars and
+     * QS limits parsed List values to `20` elements by default. Any explicit canonical numeric
+     * index (`0..9_007_199_254_740_991`) greater than or equal to the limit is converted to a Map
+     * with the index as the key. The limit applies separately to each list, including nested lists
+     * and comma groups. Duplicate keys, mixed list notation, and flat comma-separated values count
+     * cumulatively when they grow a list. Results at the limit remain lists. Above the limit,
+     * decoding uses numeric-keyed maps or throws when [throwOnLimitExceeded] is true. Scalars and
      * explicitly allowed empty lists (`a[]=` with [allowEmptyLists] = true) are permitted even when
      * `listLimit <= 0`. A comma group assigned through `[]=` counts as one outer List element
      * (`a[]=b,c&a[]=d` → `[["b", "c"], "d"]`, unlike `a=b,c&a=d` → `["b", "c", "d"]`), while strict
@@ -119,10 +116,10 @@ data class DecodeOptions(
     /**
      * By default, when nesting Maps QS will only decode up to 5 children deep. This depth can be
      * overridden by setting the depth. Setting `depth = 0` keeps keys flat (including
-     * percent-encoded brackets), except that a single pair of wrapping brackets around the entire
-     * key is stripped (`[a]=b` → `{"a": "b"}`, while `[abc=v` and `[a]b=foo` stay literal). The
-     * depth limit helps mitigate abuse when qs is used to parse user input, and it is recommended
-     * to keep it a reasonably small number.
+     * percent-encoded brackets). When a key starts with `[` and ends with `]`, those two characters
+     * are stripped regardless of bracket balance (`[a[b]=v` → `{"a[b": "v"}`). Keys missing either
+     * endpoint stay literal. The depth limit helps mitigate abuse when qs is used to parse user
+     * input, and it is recommended to keep it a reasonably small number.
      */
     val depth: Int = 5,
 

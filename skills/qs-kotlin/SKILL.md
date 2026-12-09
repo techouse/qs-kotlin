@@ -196,12 +196,13 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
   `decodeDotInKeys = true`.
 - Duplicate keys: `duplicates = Duplicates.COMBINE` keeps all values as a list;
   use `Duplicates.FIRST` or `Duplicates.LAST` to collapse plain duplicate keys.
-  Bracket-list keys such as `items[]` always combine.
+  An `items[]=...` token forces combination with earlier values. A bare
+  `items[]` token follows the configured duplicate policy.
 - Bracket lists: enabled by default; set `parseLists = false` to treat list
   syntax as map keys.
 - Empty list tokens such as `foo[]`: `allowEmptyLists = true`.
-- List limits: default `listLimit` is `20` (enforced per list, so total elements
-  remain bounded by `parameterLimit * listLimit`); canonical numeric indices
+- List limits: default `listLimit` is `20` and applies separately to each list,
+  including nested lists and comma groups. Canonical numeric indices
   (`0..9_007_199_254_740_991`) greater than or equal to the limit become map
   keys. Duplicate keys, mixed notation, and flat comma values contribute
   cumulatively (`a[]=b,c&a[]=d` produces `[["b", "c"], "d"]`, whereas
@@ -209,9 +210,10 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
   soft overflow preserves every value in a numeric-keyed map, while
   `throwOnLimitExceeded = true` throws. Scalars and explicitly allowed empty
   lists (`a[]=` with `allowEmptyLists = true`) still succeed at `listLimit <= 0`.
-- Depth `0`: setting `depth = 0` keeps keys flat (including percent-encoded
-  brackets), except a single pair of wrapping brackets around the whole key is
-  stripped (`[a]=b` → `{"a": "b"}`, while `[abc=v` and `[a]b=foo` stay literal).
+- Depth `0`: keys stay flat, including percent-encoded brackets. A key starting
+  with `[` and ending with `]` loses those two characters regardless of bracket
+  balance (`[a]=b` → `{"a": "b"}` and `[a[b]=v` → `{"a[b": "v"}`). Keys missing
+  either endpoint stay literal.
 - Comma-separated values such as `a=b,c`: `comma = true`.
 - Object/scalar conflicts such as `a[b]=c&a=d`: `strictMerge = true` wraps the
   conflict in a list; set `strictMerge = false` for legacy key-as-true behavior.

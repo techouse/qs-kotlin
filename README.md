@@ -570,7 +570,11 @@ QS.decode(
 // => {a={b={[c][d][e][f][g][h][i]=j}}}
 ```
 
-Setting `depth = 0` keeps keys flat (including percent-encoded brackets such as `a%5Bb%5D=c` → `{"a[b]": "c"}`), with one upstream `qs` exception: a single pair of wrapping brackets around the entire key is stripped (`[a]=b` → `{"a": "b"}`, `[[toString]]=foo` → `{"[toString]": "foo"}`), whereas unbalanced or partial brackets stay literal (`[abc=v` → `{"[abc": "v"}`, `[a]b=foo` → `{"[a]b": "foo"}`).
+Setting `depth = 0` keeps keys flat, including percent-encoded brackets such as
+`a%5Bb%5D=c` → `{"a[b]": "c"}`. If a key starts with `[` and ends with `]`, the decoder
+strips those two characters regardless of bracket balance. For example, `[a]=b` gives
+`{"a": "b"}`, `[[toString]]=foo` gives `{"[toString]": "foo"}`, and `[a[b]=v` gives
+`{"a[b": "v"}`. Keys missing either endpoint, such as `[abc` or `[a]b`, stay literal.
 
 ### Parameter limit
 
@@ -774,8 +778,9 @@ QS.decode(
 // => {foo=baz, items=[a, b]}
 ```
 
-Bracket-list notation (`[]`) always combines values, regardless of
-`duplicates`.
+An `items[]=...` token combines with earlier values regardless of `duplicates`.
+A bare `items[]` token follows the configured duplicate policy. For example,
+`items[]=1&items[]` gives `{items=[""]}` with `Duplicates.LAST`.
 
 ### Strict merge
 
@@ -936,13 +941,10 @@ QS.decode("a[100]=b");
 // => {a={100=b}}
 ```
 
-The same limit is enforced per list (not globally across all parameters; with
-`throwOnLimitExceeded = true` and `listLimit > 0`, total list elements across distinct keys remain
-bounded by `parameterLimit * listLimit`, while `listLimit <= 0` rejects non-empty lists and still
-permits scalars or explicitly allowed empty lists; in default soft mode overflow maps retain values
-beyond `listLimit`, e.g., `a=x,y` with `parameterLimit = 1`, `listLimit = 1`, and `comma = true`
-decodes to `{a={0=x, 1=y}}`) and cumulatively when duplicate keys, mixed list notation, or comma-separated
-values grow a list. A result exactly at the limit remains a list. Above the limit, decoding
+The parser applies the limit separately as it builds each list, including nested lists and
+comma groups. Duplicate keys, mixed list notation, and comma-separated values count
+cumulatively when they grow a list.
+A result exactly at the limit remains a list. Above the limit, decoding
 preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsException` when
 `throwOnLimitExceeded = true`. Scalars and explicitly allowed empty lists (`a[]=` with
 `allowEmptyLists = true`) remain valid even when `listLimit <= 0`. List parsing is disabled only
