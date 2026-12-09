@@ -116,6 +116,34 @@ class EncoderInternalSpec :
                 result shouldBe "ts=X2024-05-01"
             }
 
+            it("uses the default date representation in scalar, comma, and linear-chain encoding") {
+                val stamp = LocalDateTime.parse("2024-05-01T10:15:00")
+                val value = stamp.toString()
+                Encoder.encode(data = stamp, undefined = false, prefix = "ts") shouldBe "ts=$value"
+                Encoder.encode(
+                    data = listOf(stamp, "plain"),
+                    undefined = false,
+                    prefix = "ts",
+                    generateArrayPrefix = ListFormat.COMMA.generator,
+                    encodeValuesOnly = true,
+                ) shouldBe listOf("ts=$value,plain")
+                Encoder.encode(
+                    data = mapOf("nested" to stamp),
+                    undefined = false,
+                    prefix = "ts",
+                ) shouldBe listOf("ts[nested]=$value")
+            }
+
+            it("resolves only valid integer filter indices on an iterable snapshot") {
+                val input = Iterable { listOf("zero", "one").iterator() }
+                Encoder.encode(
+                    data = input,
+                    undefined = false,
+                    prefix = "list",
+                    filter = IterableFilter(listOf(-1, "1", 1, 3)),
+                ) shouldBe listOf("list[1]=one")
+            }
+
             it("pre-encodes comma lists when encodeValuesOnly is true") {
                 val seenValues = mutableListOf<String>()
                 val result =
