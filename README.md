@@ -571,10 +571,12 @@ QS.decode(
 ```
 
 Setting `depth = 0` keeps keys flat, including percent-encoded brackets such as
-`a%5Bb%5D=c` → `{"a[b]": "c"}`. If a key starts with `[` and ends with `]`, the decoder
-strips those two characters regardless of bracket balance. For example, `[a]=b` gives
-`{"a": "b"}`, `[[toString]]=foo` gives `{"[toString]": "foo"}`, and `[a[b]=v` gives
-`{"a[b": "v"}`. Keys missing either endpoint, such as `[abc` or `[a]b`, stay literal.
+`a%5Bb%5D=c` → `{"a[b]": "c"}`. When `allowDots = true`, the decoder normalizes
+dots first, so `a.b=c` also gives `{"a[b]": "c"}`. If the resulting key starts with
+`[` and ends with `]`, the decoder strips those two characters regardless of
+bracket balance. For example, `[a]=b` gives `{"a": "b"}`, `[[toString]]=foo` gives
+`{"[toString]": "foo"}`, and `[a[b]=v` gives `{"a[b": "v"}`. The decoder keeps the
+resulting key as-is when either endpoint is missing, as in `[abc` or `[a]b`.
 
 ### Parameter limit
 

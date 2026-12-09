@@ -210,10 +210,12 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
   soft overflow preserves every value in a numeric-keyed map, while
   `throwOnLimitExceeded = true` throws. Scalars and explicitly allowed empty
   lists (`a[]=` with `allowEmptyLists = true`) still succeed at `listLimit <= 0`.
-- Depth `0`: keys stay flat, including percent-encoded brackets. A key starting
-  with `[` and ending with `]` loses those two characters regardless of bracket
-  balance (`[a]=b` → `{"a": "b"}` and `[a[b]=v` → `{"a[b": "v"}`). Keys missing
-  either endpoint stay literal.
+- With `depth = 0`, keys stay flat, including percent-encoded brackets.
+  When `allowDots = true`, dot normalization runs first, so `a.b=c` yields
+  `{"a[b]": "c"}`. If the resulting key starts with `[` and ends with `]`,
+  both characters are stripped regardless of bracket balance (`[a]=b` →
+  `{"a": "b"}` and `[a[b]=v` → `{"a[b": "v"}`). Otherwise the resulting
+  key is used as-is.
 - Comma-separated values such as `a=b,c`: `comma = true`.
 - Object/scalar conflicts such as `a[b]=c&a=d`: `strictMerge = true` wraps the
   conflict in a list; set `strictMerge = false` for legacy key-as-true behavior.
