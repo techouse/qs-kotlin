@@ -442,9 +442,9 @@ Warn or adjust before giving code for these cases:
   and list overflows fall back to numeric-keyed maps. All comma groups, including
   bracketed groups, are checked before value decoding under strict limits.
   A group assigned through `[]=` still counts as one outer list element; in
-  non-throwing mode, an oversized inner group remains a nested list. Collections
-  appended to an existing overflow map spread one level, preserving bracketed
-  inner groups rather than adding another nesting layer.
+  non-throwing mode, an oversized inner group remains a nested list.
+  A later flat group within the limit spreads one level when appended to an
+  existing overflow map. An oversized later flat group appends as one numeric-keyed map.
 - `strictDepth = true` throws on well-formed depth overflow; with the default
   `false`, the remainder beyond `depth` is kept as a trailing key segment.
 - Key/value splitting prefers `]=` over an earlier bare `=` (e.g. `a=b[c]=d` →
@@ -452,8 +452,9 @@ Warn or adjust before giving code for these cases:
   security-sensitive query parameters are inspected upstream.
 - Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers
   without mutating the caller's input (and guards cyclic merges). Custom maps
-  that implement `IterableValuesMap` expand the detached copy's live values.
-  Other iterable maps supply their own projection.
+  that implement `IterableValuesMap` expand values after in-place updates or
+  tracked map widenings. An iterable-to-map conversion leaves other aliases on
+  the original detached values. Other iterable maps supply their own projection.
 - Built-in charset handling supports only `StandardCharsets.UTF_8` and
   `StandardCharsets.ISO_8859_1`; other encodings require a custom `encoder` or
   `decoder`.

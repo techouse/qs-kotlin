@@ -1029,10 +1029,13 @@ QS.decode(
 
 When `comma = true`, `listLimit` controls the list-versus-map representation,
 not the total number of values retained. Flat comma results over the limit become
-numeric-keyed maps without dropping values; later comma groups append one level
-into those maps. A group assigned through `[]=` remains a nested list and counts
-as one outer element (`a[]=b,c&a[]=d` decodes to `{"a": [["b", "c"], "d"]}`,
-whereas `a=b,c&a=d` decodes to `{"a": ["b", "c", "d"]}`). With
+numeric-keyed maps without dropping values. When duplicates combine, a later
+flat group within the limit appends its items to the existing overflow map. An
+oversized later flat group appends as one numeric-keyed map, as in
+`a=x,y&a=z,w` with `listLimit = 1`. A group assigned through `[]=` remains a
+nested list and counts as one outer element. For example, `a[]=b,c&a[]=d`
+decodes to `{"a": [["b", "c"], "d"]}`, while `a=b,c&a=d` decodes to
+`{"a": ["b", "c", "d"]}`. With
 `throwOnLimitExceeded = true`, both the inner comma group and the outer list
 must fit the limit; oversized groups throw before value decoding. Without
 throwing, inner groups may exceed `listLimit`.
@@ -1680,7 +1683,7 @@ QS.encode(
 - **Performance:** The implementation mirrors `qs` v6.17.1 semantics but is optimized for Kotlin/JVM. Deep parsing, merging, copying, and cycle-safe compaction are implemented iteratively.
 - **Perf snapshot:** For local optimization checks, run `./gradlew :comparison:run --args perf` to print encode/decode timing and allocation snapshots.
 - **Safety:** Defaults (`depth`, `parameterLimit`, `listLimit`) help mitigate abuse in user-supplied inputs; you can loosen them when you fully trust the source. Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers without mutating the input, and uses an active-pair cycle guard on structured-input merges (an intentional post-`v6.17.1` safety exception derived from upstream commit `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping until OOM.
-- **Iterable maps:** Implement `io.github.techouse.qskotlin.models.IterableValuesMap` when map iteration is the values view. Structured decoding then expands the current values of the detached copy, including updates made through aliases. Other iterable maps use their own iterator.
+- **Iterable maps:** Implement `io.github.techouse.qskotlin.models.IterableValuesMap` when map iteration is the values view. Structured decoding expands the detached copy's values after in-place updates and tracked map widenings. When a merge converts the iterable to a numbered map, other aliases keep the original detached values. Other iterable maps use their own iterator.
 - **Intentional JVM divergences from JS `qs` v6.17.1:**
   - Canonical numeric bracket/overflow/conflict indices are capped at `2^53 - 1` (`9_007_199_254_740_991`); larger numeric-looking keys remain ordinary string keys rather than suffering JS IEEE-754 precision-loss overwrites.
   - Out-of-range HTML numeric entities (`> 0x10FFFF`) and non-ASCII digits remain literal using bounded ASCII decimal parsing.
