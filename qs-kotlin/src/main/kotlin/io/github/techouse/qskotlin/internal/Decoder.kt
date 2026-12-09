@@ -337,9 +337,10 @@ internal object Decoder {
 
                         Utils.isOverflow(leaf) -> leaf
                         else -> {
+                            val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
-                                if (copyState != null && leaf is Iterable<*> && leaf !is List<*>) {
-                                    leaf.map { Utils.copyInputValue(it, copyState) }
+                                if (copyState != null && iterable != null && iterable !is List<*>) {
+                                    iterable.map { Utils.copyInputValue(it, copyState) }
                                 } else {
                                     leaf
                                 }

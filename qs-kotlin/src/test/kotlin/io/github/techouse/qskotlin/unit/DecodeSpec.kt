@@ -2125,6 +2125,7 @@ class DecodeSpec :
                     decode("x[toString]=foo", DecodeOptions(depth = 0)) shouldBe
                         mapOf("x[toString]" to "foo")
                     decode("[abc=v", DecodeOptions(depth = 0)) shouldBe mapOf("[abc" to "v")
+                    decode("[a[b]=v", DecodeOptions(depth = 0)) shouldBe mapOf("a[b" to "v")
                     decode("[a]b=foo", DecodeOptions(depth = 0)) shouldBe mapOf("[a]b" to "foo")
                     decode("[a]b=1&[a]b=2", DecodeOptions(depth = 0)) shouldBe
                         mapOf("[a]b" to listOf("1", "2"))
@@ -2451,15 +2452,18 @@ class DecodeSpec :
 
                     // F03 Fixture 4: Multi-entry merge unpacking leaves original map inside
                     // Set/Iterable untouched
-                    for (wrap in
-                        listOf<(Any?) -> Iterable<Any?>>(
-                            { el -> setOf(el) },
-                            { el ->
-                                object : Iterable<Any?> {
-                                    override fun iterator(): Iterator<Any?> = listOf(el).iterator()
-                                }
-                            },
-                        )) {
+                    val fixtures =
+                        listOf<Pair<Boolean, (Any?) -> Iterable<Any?>>>(
+                            true to { el -> setOf(el) },
+                            false to
+                                { el ->
+                                    object : Iterable<Any?> {
+                                        override fun iterator(): Iterator<Any?> =
+                                            listOf(el).iterator()
+                                    }
+                                },
+                        )
+                    for ((expectSet, wrap) in fixtures) {
                         val d1 = mutableMapOf<String, Any?>("old" to "v", "drop" to Undefined())
                         val resMap =
                             decode(linkedMapOf("a" to wrap(d1), "[a]" to mapOf("1" to "y")))
@@ -2472,21 +2476,79 @@ class DecodeSpec :
                                 linkedMapOf("a" to wrap(d2), "[a]" to listOf(mapOf("new" to "x")))
                             )
                         val aVal = resList["a"]
-                        if (aVal is Set<*>) {
+                        if (expectSet) {
                             // compact does not descend into Set (mutating Set elements would break
                             // hashing), so the detached merged copy keeps "drop" while original d2
                             // remains untouched
-                            aVal.size shouldBe 1
-                            val elem = aVal.first().shouldBeInstanceOf<Map<*, *>>()
+                            val set = aVal.shouldBeInstanceOf<Set<*>>()
+                            set.size shouldBe 1
+                            val elem = set.first().shouldBeInstanceOf<Map<*, *>>()
                             elem shouldNotBeSameInstanceAs d2
                             elem["old"] shouldBe "v"
                             elem["new"] shouldBe "x"
                         } else {
-                            aVal shouldBe listOf(mapOf("old" to "v", "new" to "x"))
+                            aVal.shouldBeInstanceOf<List<*>>() shouldBe
+                                listOf(mapOf("old" to "v", "new" to "x"))
                         }
                         d2.containsKey("new") shouldBe false
                         d2.containsKey("drop") shouldBe true
                     }
+                }
+
+                it("uses the last value for top-level key coercion collisions") {
+                    for (value in listOf(false, 0, "", null)) {
+                        val decoded =
+                            decode(linkedMapOf<Any, Any?>("1" to "x", "middle" to "v", 1 to value))
+                        decoded.keys.toList() shouldBe listOf("1", "middle")
+                        decoded["1"] shouldBe value
+                    }
+
+                    val first = String("dup".toCharArray())
+                    val second = String("dup".toCharArray())
+                    val identity =
+                        IdentityHashMap<Any, Any?>().apply {
+                            put(first, "one")
+                            put(second, "two")
+                            put(2, "two as a key")
+                        }
+                    val decoded = decode(identity)
+                    decoded["dup"].shouldBeInstanceOf<List<*>>().toSet() shouldBe
+                        setOf("one", "two")
+                    decoded["2"] shouldBe "two as a key"
+                }
+
+                it("keeps membership valid when a merged Set contains a shared map") {
+                    for (updateFirst in listOf(false, true)) {
+                        val original = linkedMapOf("x" to "v")
+                        val setEntries = listOf("a" to setOf(original), "[a]" to "tail")
+                        val mapEntries = listOf("b" to original, "b[y]" to "z")
+                        val entries =
+                            if (updateFirst) mapEntries + setEntries else setEntries + mapEntries
+                        val decoded = decode(linkedMapOf(*entries.toTypedArray()))
+                        val set = decoded["a"].shouldBeInstanceOf<Set<*>>()
+                        val shared = decoded["b"].shouldBeInstanceOf<Map<*, *>>()
+
+                        set.first() shouldBeSameInstanceAs shared
+                        set.contains(shared) shouldBe true
+                        set.contains(mapOf("x" to "v", "y" to "z")) shouldBe true
+                        original shouldBe mapOf("x" to "v")
+                    }
+                }
+
+                it("preserves a cyclic map in a singleton merged Set") {
+                    val original = linkedMapOf<String, Any?>()
+                    original["self"] = original
+                    val decoded =
+                        decode(
+                            linkedMapOf("a" to setOf(original), "[a]" to listOf(mapOf("y" to "z")))
+                        )
+                    val set = decoded["a"].shouldBeInstanceOf<Set<*>>()
+                    val merged = set.single().shouldBeInstanceOf<Map<*, *>>()
+
+                    merged["self"] shouldBeSameInstanceAs merged
+                    merged["y"] shouldBe "z"
+                    set.contains(merged) shouldBe true
+                    original.containsKey("y") shouldBe false
                 }
 
                 it(

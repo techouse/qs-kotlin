@@ -12,6 +12,7 @@ import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
 import io.github.techouse.qskotlin.models.FunctionFilter
 import io.github.techouse.qskotlin.models.IterableFilter
+import io.github.techouse.qskotlin.models.ValueEncoder
 import java.nio.charset.StandardCharsets
 
 private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
@@ -25,6 +26,10 @@ private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
 
 /**
  * Decode a query [String] or a [Map] into a [Map<String, Any?>].
+ *
+ * Top-level map keys are converted to strings. When a non-string key collides after conversion, the
+ * last value wins. Distinct equal-text string keys from identity maps are merged in the map's
+ * iteration order.
  *
  * @param input [Any?] the query string or Map to decode
  * @param options [DecodeOptions] optional decoder settings
@@ -239,6 +244,14 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
         }
     }
 
+    val valueEncoder: ValueEncoder? =
+        when {
+            !options.encode -> null
+            options.getListFormat == ListFormat.COMMA && options.encodeValuesOnly ->
+                options::encodeCommaElement
+            else -> options::getEncoder
+        }
+
     for (i: Int in objKeys.indices) {
         val key: Any? = objKeys[i]
 
@@ -263,10 +276,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
                 strictNullHandling = options.strictNullHandling,
                 skipNulls = options.skipNulls,
                 encodeDotInKeys = options.encodeDotInKeys,
-                encoder =
-                    if (options.encode)
-                        { value, charset, format -> options.getEncoder(value, charset, format) }
-                    else null,
+                encoder = valueEncoder,
                 serializeDate = { date -> options.getDateSerializer(date) },
                 filter = effectiveFilter,
                 sort = options.sort,

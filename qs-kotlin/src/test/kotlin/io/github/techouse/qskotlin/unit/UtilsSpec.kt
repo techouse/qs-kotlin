@@ -16,6 +16,7 @@ import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
+import java.util.AbstractMap.SimpleEntry
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.TreeMap
@@ -1163,14 +1164,41 @@ class UtilsSpec :
 
                 folded.shouldBeInstanceOf<MutableList<*>>()
                 folded shouldBe mutableListOf("anchor", "1")
+
+                decode(linkedMapOf("a" to "anchor", "[a]" to hybrid))["a"] shouldBe folded
+                decode(mapOf("a[]" to hybrid))["a"] shouldBe listOf("1")
+                hybrid["y"].shouldBeInstanceOf<Undefined>()
             }
 
             test("merge flattens iterable maps into iterable targets") {
-                val target = IterableMap(mutableMapOf("0" to "keep", "1" to Undefined()))
+                val target = IterableMap(mutableMapOf("name" to "keep", "drop" to Undefined()))
                 val merged = Utils.merge(target, mapOf("extra" to "value"))
 
                 merged.shouldBeInstanceOf<MutableMap<*, *>>()
                 merged shouldBe mutableMapOf("0" to "keep", "extra" to "value")
+
+                decode(linkedMapOf("a" to target, "[a]" to mapOf("extra" to "value")))["a"] shouldBe
+                    merged
+            }
+
+            test("hybrid map entry views use the same key rules as the map") {
+                val key = EqualBox("same", 1)
+                val other = EqualBox("same", 2)
+                val text = String("text".toCharArray())
+                val map =
+                    Utils.HybridIdentityMap().apply {
+                        put(key, null)
+                        put(text, "value")
+                    }
+                val entries = map.entries
+
+                entries.contains(SimpleEntry(other, null)) shouldBe false
+                entries.remove(SimpleEntry(other, null)) shouldBe false
+                entries.contains(SimpleEntry(key, null)) shouldBe true
+                entries.remove(SimpleEntry(key, "wrong value")) shouldBe false
+                entries.remove(SimpleEntry(key, null)) shouldBe true
+                entries.remove(SimpleEntry(String(text.toCharArray()), "value")) shouldBe true
+                map.isEmpty() shouldBe true
             }
         }
 
@@ -1665,6 +1693,27 @@ class UtilsSpec :
                         "9007199254740992" to "explicit",
                         "9007199254740993" to "x",
                     )
+            }
+
+            test("overflow map view removals keep reinserted keys explicit") {
+                val key = "9007199254740992"
+                for (remove in
+                    listOf<(MutableMap<String, Any?>) -> Boolean>(
+                        { it.keys.remove(key) },
+                        { it.entries.removeIf { entry -> entry.key == key } },
+                        { it.values.remove("y") },
+                    )) {
+                    val overflow =
+                        decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<
+                            MutableMap<String, Any?>
+                        >()
+                    remove(overflow) shouldBe true
+                    overflow[key] = "explicit"
+
+                    val decoded = decode(linkedMapOf("a" to "s", "[a]" to overflow))
+                    decoded["a"] shouldBe
+                        mapOf("0" to "s", key to "explicit", "9007199254740993" to "x")
+                }
             }
 
             test(
@@ -2424,25 +2473,57 @@ class UtilsSpec :
                 // must not collapse distinct equal-text String keys from an IdentityHashMap source.
                 val s1 = String("dup".toCharArray())
                 val s2 = String("dup".toCharArray())
-                var orderedObj = Any()
-                var downgradeSrc = IdentityHashMap<Any?, Any?>()
-                for (attempt in 0 until 64) {
-                    val candidate = Any()
-                    val probe =
-                        IdentityHashMap<Any?, Any?>().apply {
-                            put(candidate, linkedMapOf<Any?, Any?>("plain" to "v"))
+                val orderedObj = Any()
+                val orderedKeys = listOf(orderedObj, s1, s2)
+                val downgradeSrc =
+                    object : IdentityHashMap<Any?, Any?>() {
+                            override val keys: MutableSet<Any?>
+                                get() =
+                                    object : AbstractMutableSet<Any?>() {
+                                        override val size: Int
+                                            get() = orderedKeys.size
+
+                                        override fun contains(element: Any?): Boolean =
+                                            orderedKeys.any {
+                                                it === element
+                                            }
+
+                                        override fun iterator(): MutableIterator<Any?> =
+                                            Collections.unmodifiableList(orderedKeys).iterator()
+
+                                        override fun add(element: Any?): Boolean =
+                                            throw UnsupportedOperationException()
+                                    }
+                        }
+                        .apply {
+                            put(orderedObj, linkedMapOf<Any?, Any?>("plain" to "v"))
                             put(s1, "one")
                             put(s2, "two")
                         }
-                    if (probe.keys.first() === candidate) {
-                        orderedObj = candidate
-                        downgradeSrc = probe
-                        break
-                    }
-                }
-                (downgradeSrc.keys.first() === orderedObj) shouldBe true
                 val downgradeTarget = IdentityHashMap<Any?, Any?>()
                 downgradeTarget[orderedObj] = downgradeTarget
+
+                fun assertPreservedKeys(result: Any?) {
+                    val aDowngrade = result.shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                    aDowngrade.size shouldBe 4
+                    (aDowngrade[orderedObj] === aDowngrade) shouldBe true
+                    aDowngrade[s1] shouldBe "one"
+                    aDowngrade[s2] shouldBe "two"
+                    aDowngrade.entries.single { it.key == "plain" }.value shouldBe "v"
+                }
+
+                // Exercise the child merge first. Public decode copies both maps, so
+                // its assertions are independent of the copied map's iteration order.
+                val copyState = Utils.CopyState()
+                val merged =
+                    Utils.merge(
+                        Utils.copyInputValue(downgradeTarget, copyState),
+                        downgradeSrc,
+                        copyState = copyState,
+                        activePairs = HashSet(),
+                    )
+                val compacted = Utils.compact(mutableMapOf("a" to merged), copyState = copyState)
+                assertPreservedKeys(compacted["a"])
                 val outDowngrade =
                     decode(
                         linkedMapOf<String, Any?>(
@@ -2450,12 +2531,7 @@ class UtilsSpec :
                             "[a]" to downgradeSrc,
                         )
                     )
-                val aDowngrade = outDowngrade["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
-                aDowngrade.size shouldBe 4
-                (aDowngrade[orderedObj] === aDowngrade) shouldBe true
-                aDowngrade[s1] shouldBe "one"
-                aDowngrade[s2] shouldBe "two"
-                aDowngrade.entries.single { it.key == "plain" }.value shouldBe "v"
+                assertPreservedKeys(outDowngrade["a"])
 
                 // 7. Deeply nested shared IdentityHashMap with per-level numeric and non-numeric
                 // writes

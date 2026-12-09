@@ -195,6 +195,14 @@ data class EncodeOptions(
         encoder?.invoke(value, charset ?: this.charset, format ?: this.format)
             ?: Utils.encode(value, charset ?: this.charset, format ?: this.format)
 
+    // The default encoder uses Kotlin's collection text for a nested comma element.
+    internal fun encodeCommaElement(value: Any?, charset: Charset?, format: Format?): String =
+        if (encoder == null && (value is Iterable<*> || value is Map<*, *>)) {
+            getEncoder(value.toString(), charset, format)
+        } else {
+            getEncoder(value, charset, format)
+        }
+
     /**
      * Serializes a LocalDateTime instance to a String.
      *

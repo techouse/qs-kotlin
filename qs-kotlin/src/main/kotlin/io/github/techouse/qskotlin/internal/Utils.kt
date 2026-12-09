@@ -164,6 +164,15 @@ internal object Utils {
                     override val size: Int
                         get() = backing.size
 
+                    override fun contains(element: MutableMap.MutableEntry<Any?, Any?>): Boolean {
+                        val key = wrapKey(element.key)
+                        val value = element.value
+                        return backing[key] == value && (value != null || backing.containsKey(key))
+                    }
+
+                    override fun remove(element: MutableMap.MutableEntry<Any?, Any?>): Boolean =
+                        backing.remove(wrapKey(element.key), element.value)
+
                     override fun add(element: MutableMap.MutableEntry<Any?, Any?>): Boolean =
                         throw UnsupportedOperationException()
 
@@ -236,7 +245,35 @@ internal object Utils {
         val memo: IdentityHashMap<Any, Any> = IdentityHashMap(),
         val copiedContainers: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap()),
         val widenedReplacements: IdentityHashMap<Any, Any> = IdentityHashMap(),
-    )
+    ) {
+        private var iterableMaps: IdentityHashMap<Map<*, *>, Iterable<*>>? = null
+
+        var mergedSetOwner: Any? = null
+            private set
+
+        fun rememberIterableMap(copy: Map<*, *>, source: Iterable<*>) {
+            val maps =
+                iterableMaps ?: IdentityHashMap<Map<*, *>, Iterable<*>>().also { iterableMaps = it }
+            maps[copy] = source
+        }
+
+        fun iterableMap(copy: Map<*, *>): Iterable<*>? = iterableMaps?.get(copy)
+
+        fun mergeSet(elements: List<Any?>): Set<Any?> {
+            if (elements.size < 2) return elements.toSet()
+            val owner = mergedSetOwner ?: Any().also { mergedSetOwner = it }
+            return MergedSet(owner, elements)
+        }
+    }
+
+    private class MergedSet(val owner: Any, elements: List<Any?>) : LinkedHashSet<Any?>(elements)
+
+    internal fun iterableFacet(value: Any?, state: CopyState?): Iterable<*>? =
+        when (value) {
+            is Iterable<*> -> value
+            is Map<*, *> -> state?.iterableMap(value)
+            else -> null
+        }
 
     private fun resolveReplacement(value: Any?, copyState: CopyState?): Any? {
         if (copyState == null || copyState.widenedReplacements.isEmpty() || value == null) {
@@ -270,10 +307,33 @@ internal object Utils {
         state: CopyState,
     ): List<Pair<String, Any?>> {
         val entries = ArrayList<Pair<String, Any?>>(input.size)
+        val coercedKeys = HashSet<String>()
         for ((k, v) in input) {
-            entries.add(k.toString() to copyInputValue(v, state))
+            val key = k.toString()
+            entries.add(key to v)
+            if (k !is String) coercedKeys.add(key)
         }
-        return entries
+
+        if (coercedKeys.isEmpty()) {
+            entries.replaceAll { (key, value) -> key to copyInputValue(value, state) }
+            return entries
+        }
+
+        // Preserve mapKeys' last-value rule when coercion is involved. Equal-text
+        // String identities still enter the structured merge separately.
+        val coercedValues = HashMap<String, Any?>()
+        for ((key, value) in entries) {
+            if (key in coercedKeys) coercedValues[key] = value
+        }
+        return buildList(entries.size) {
+            for ((key, value) in entries) {
+                if (key !in coercedKeys) {
+                    add(key to copyInputValue(value, state))
+                } else if (coercedValues.containsKey(key)) {
+                    add(key to copyInputValue(coercedValues.remove(key), state))
+                }
+            }
+        }
     }
 
     internal fun copyInputValue(rootValue: Any?, state: CopyState): Any? {
@@ -301,6 +361,7 @@ internal object Utils {
                         )
                     state.memo[value] = target
                     state.copiedContainers.add(target)
+                    if (value is Iterable<*>) state.rememberIterableMap(target, value)
                     queue.addLast(CopyTask.MapTask(value, target))
                     target
                 }
@@ -1655,9 +1716,10 @@ internal object Utils {
                         }
                     }
 
+                    val targetIterable = iterableFacet(currentTarget, copyState)
                     if (currentSource !is Map<*, *>) {
-                        when (currentTarget) {
-                            is List<*> -> {
+                        when {
+                            currentTarget is List<*> -> {
                                 val canReuseList =
                                     copyState != null &&
                                         currentTarget is MutableList<*> &&
@@ -1721,14 +1783,14 @@ internal object Utils {
                                 continue
                             }
 
-                            is Iterable<*> -> {
+                            targetIterable != null -> {
                                 if (currentSource is Iterable<*>) {
                                     val mergeByIndex =
-                                        currentTarget.all { it is Map<*, *> || it is Undefined } &&
+                                        targetIterable.all { it is Map<*, *> || it is Undefined } &&
                                             currentSource.all { it is Map<*, *> || it is Undefined }
                                     if (mergeByIndex) {
                                         val targetList =
-                                            currentTarget
+                                            targetIterable
                                                 .map {
                                                     unpackIfNeeded(it, fromNonListIterable = true)
                                                 }
@@ -1766,7 +1828,8 @@ internal object Utils {
                                                                 fromNonListIterable = true,
                                                             )
                                                         }
-                                                (base + filteredSource).toSet()
+                                                val elements = base + filteredSource
+                                                copyState?.mergeSet(elements) ?: elements.toSet()
                                             }
 
                                             else ->
@@ -1791,7 +1854,8 @@ internal object Utils {
                                                             fromNonListIterable = true,
                                                         )
                                                     }
-                                            (base + currentSource).toSet()
+                                            val elements = base + currentSource
+                                            copyState?.mergeSet(elements) ?: elements.toSet()
                                         }
 
                                         else -> limitedPair(currentTarget, currentSource, options)
@@ -1800,7 +1864,7 @@ internal object Utils {
                                 continue
                             }
 
-                            is Map<*, *> -> {
+                            currentTarget is Map<*, *> -> {
                                 if (currentSource is List<*>) {
                                     val definedIndices = ArrayList<Int>(currentSource.size)
                                     val definedKeys = ArrayList<String>(currentSource.size)
@@ -2041,6 +2105,7 @@ internal object Utils {
                     }
 
                     // Source is a Map
+                    val sourceIterable = iterableFacet(currentSource, copyState)
                     if (currentTarget == null || currentTarget !is Map<*, *>) {
                         if (currentTarget is Iterable<*>) {
                             val fromNonList = currentTarget !is List<*>
@@ -2074,17 +2139,15 @@ internal object Utils {
                         if (currentTarget !is Undefined) {
                             mutableTarget.add(currentTarget)
                         }
-                        when (currentSource) {
-                            is Iterable<*> -> {
-                                val fromNonList = currentSource !is List<*>
-                                mutableTarget.addAll(
-                                    (currentSource as Iterable<*>)
-                                        .filterNot { it is Undefined }
-                                        .map { unpackIfNeeded(it, fromNonList) }
-                                )
-                            }
-
-                            else -> mutableTarget.add(currentSource)
+                        if (sourceIterable != null) {
+                            val fromNonList = sourceIterable !is List<*>
+                            mutableTarget.addAll(
+                                sourceIterable
+                                    .filterNot { it is Undefined }
+                                    .map { unpackIfNeeded(it, fromNonList) }
+                            )
+                        } else {
+                            mutableTarget.add(currentSource)
                         }
                         finishFrame(frame, enforceListLimit(mutableTarget, options))
                         continue
@@ -2097,14 +2160,14 @@ internal object Utils {
 
                     @Suppress("UNCHECKED_CAST")
                     val normalizedTarget: Map<Any?, Any?> =
-                        if (currentTarget is Iterable<*> && currentSource !is Iterable<*>) {
+                        if (targetIterable != null && sourceIterable == null) {
                             val map = LinkedHashMap<Any?, Any?>()
-                            currentTarget.forEachIndexed { index, v ->
+                            targetIterable.forEachIndexed { index, v ->
                                 if (v !is Undefined) {
                                     map[index.toString()] =
                                         unpackIfNeeded(
                                             v,
-                                            fromNonListIterable = currentTarget !is List<*>,
+                                            fromNonListIterable = targetIterable !is List<*>,
                                         )
                                 }
                             }
@@ -2498,7 +2561,7 @@ internal object Utils {
 
                         val merged: Any =
                             if (frame.targetIsSet) {
-                                targetList.toSet()
+                                copyState?.mergeSet(targetList) ?: targetList.toSet()
                             } else if (
                                 targetList.size > frame.options.listLimit &&
                                     countDefined(targetList) > frame.options.listLimit
@@ -2939,7 +3002,43 @@ internal object Utils {
                 }
             }
         }
+        if (copyState != null) rebuildMergedSets(root, copyState)
         return root
+    }
+
+    private fun rebuildMergedSets(root: Map<*, *>, state: CopyState) {
+        val owner = state.mergedSetOwner ?: return
+        val visited: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
+        val stack = ArrayDeque<Pair<Any, Iterator<*>>>()
+
+        fun schedule(value: Any?) {
+            val node = resolveReplacement(value, state)
+            val children =
+                when (node) {
+                    is Map<*, *> -> node.values
+                    is List<*> -> node
+                    is MergedSet -> if (node.owner === owner) node else return
+                    else -> return
+                }
+            if (visited.add(node)) stack.addLast(node to children.iterator())
+        }
+
+        schedule(root)
+        while (stack.isNotEmpty()) {
+            val (node, children) = stack.last()
+            if (children.hasNext()) {
+                schedule(children.next())
+            } else {
+                stack.removeLast()
+                if (node is MergedSet) {
+                    // Aliases can change their hash or widen during decode. Rebuild only
+                    // sets made by this decode, after their nested sets have been rebuilt.
+                    val elements = node.map { resolveReplacement(it, state) }
+                    node.clear()
+                    node.addAll(elements)
+                }
+            }
+        }
     }
 
     private fun invalidateCompactedGeneratedKey(map: MutableMap<Any?, Any?>, key: Any?) {
@@ -3000,6 +3099,95 @@ internal object Utils {
             generatedIndices?.clear()
             super.clear()
         }
+
+        private fun <T> viewIterator(
+            select: (MutableMap.MutableEntry<Any?, Any?>) -> T
+        ): MutableIterator<T> {
+            val iterator = super.entries.iterator()
+            return object : MutableIterator<T> {
+                private var key: Any? = null
+
+                override fun hasNext(): Boolean = iterator.hasNext()
+
+                override fun next(): T {
+                    val entry = iterator.next()
+                    key = entry.key
+                    return select(entry)
+                }
+
+                override fun remove() {
+                    iterator.remove()
+                    pruneGeneratedKey(key)
+                }
+            }
+        }
+
+        override val keys: MutableSet<Any?>
+            get() {
+                val delegate = super.keys
+                return object : AbstractMutableSet<Any?>() {
+                    override val size: Int
+                        get() = delegate.size
+
+                    override fun contains(element: Any?): Boolean = delegate.contains(element)
+
+                    override fun iterator(): MutableIterator<Any?> = viewIterator { it.key }
+
+                    override fun add(element: Any?): Boolean = throw UnsupportedOperationException()
+
+                    override fun remove(element: Any?): Boolean {
+                        val removed = delegate.remove(element)
+                        if (removed) pruneGeneratedKey(element)
+                        return removed
+                    }
+
+                    override fun clear() = this@OverflowMap.clear()
+                }
+            }
+
+        override val entries: MutableSet<MutableMap.MutableEntry<Any?, Any?>>
+            get() {
+                val delegate = super.entries
+                return object : AbstractMutableSet<MutableMap.MutableEntry<Any?, Any?>>() {
+                    override val size: Int
+                        get() = delegate.size
+
+                    override fun contains(element: MutableMap.MutableEntry<Any?, Any?>): Boolean =
+                        delegate.contains(element)
+
+                    override fun iterator(): MutableIterator<MutableMap.MutableEntry<Any?, Any?>> =
+                        viewIterator {
+                            it
+                        }
+
+                    override fun add(element: MutableMap.MutableEntry<Any?, Any?>): Boolean =
+                        throw UnsupportedOperationException()
+
+                    override fun remove(element: MutableMap.MutableEntry<Any?, Any?>): Boolean {
+                        val key = element.key
+                        val removed = delegate.remove(element)
+                        if (removed) pruneGeneratedKey(key)
+                        return removed
+                    }
+
+                    override fun clear() = this@OverflowMap.clear()
+                }
+            }
+
+        override val values: MutableCollection<Any?>
+            get() =
+                object : AbstractMutableCollection<Any?>() {
+                    override val size: Int
+                        get() = this@OverflowMap.size
+
+                    override fun contains(element: Any?): Boolean = containsValue(element)
+
+                    override fun iterator(): MutableIterator<Any?> = viewIterator { it.value }
+
+                    override fun add(element: Any?): Boolean = throw UnsupportedOperationException()
+
+                    override fun clear() = this@OverflowMap.clear()
+                }
     }
 
     /** Native `LinkedHashMap` tracking standard maps produced by `strictMerge` conflicts. */

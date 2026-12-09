@@ -2438,6 +2438,28 @@ class EncodeSpec :
         }
 
         describe("qs v6.17.1 encoder parity") {
+            it("keeps nested collection values in COMMA values-only encoding") {
+                val list = listOf("x")
+                val map = mapOf("k" to "v")
+                val input = mapOf("a" to listOf(list, map, "y"))
+                val options = EncodeOptions(listFormat = ListFormat.COMMA, encodeValuesOnly = true)
+
+                encode(input, options) shouldBe "a=%5Bx%5D,%7Bk%3Dv%7D,y"
+
+                val seen = mutableListOf<Any?>()
+                val custom =
+                    options.copy(
+                        encoder = { value, _, _ ->
+                            seen.add(value)
+                            "value"
+                        }
+                    )
+                encode(input, custom) shouldBe "a=value,value,value"
+                (seen[0] === list) shouldBe true
+                (seen[1] === map) shouldBe true
+                seen[2] shouldBe "y"
+            }
+
             it("encodes literal '+' as %2B in ISO-8859-1 keys and values") {
                 val isoOpts = EncodeOptions(charset = StandardCharsets.ISO_8859_1)
                 encode(mapOf("a+b" to "c+d"), isoOpts) shouldBe "a%2Bb=c%2Bd"
