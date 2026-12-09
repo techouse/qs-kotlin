@@ -60,11 +60,11 @@ jobs:
       - name: Setup Gradle (with caching)
         uses: gradle/actions/setup-gradle@v6
       - name: Run JVM tests
-        run: ./gradlew :qs-kotlin:clean :qs-kotlin:test :qs-kotlin:jacocoTestReport :qs-kotlin-okhttp:clean :qs-kotlin-okhttp:test :qs-kotlin-ktor:clean :qs-kotlin-ktor:test :qs-kotlin-spring-web:clean :qs-kotlin-spring-web:test --stacktrace
+        run: ./gradlew :qs-kotlin:clean :qs-kotlin:test :qs-kotlin:jacocoJvmReport :qs-kotlin-okhttp:clean :qs-kotlin-okhttp:test :qs-kotlin-ktor:clean :qs-kotlin-ktor:test :qs-kotlin-spring-web:clean :qs-kotlin-spring-web:test --stacktrace
       - name: Upload test results
         uses: codecov/codecov-action@v7
         with:
-          files: qs-kotlin/build/reports/jacoco/jacocoTestReport/jacoco.xml
+          files: qs-kotlin/build/reports/jacoco/jacocoJvmReport/jacoco.xml
           flags: jvm,java-${{ matrix.java }}
           name: qs-kotlin-jvm-${{ matrix.java }}
         env:
