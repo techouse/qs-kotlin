@@ -85,7 +85,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                     mapOf("date" to mapOf("\$eq" to "2020-01-02")),
                                 ),
                             "author" to mapOf("name" to mapOf("\$eq" to "John Doe")),
-                        )
+                        ),
                 ),
             encoded =
                 "filters[\$or][0][date][\$eq]=2020-01-01&filters[\$or][1][date][\$eq]=2020-01-02&filters[author][name][\$eq]=John Doe",
@@ -109,7 +109,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                             "comment_id" to "1",
                                             "someId" to "ma020-9ha15",
                                             "text" to "Hello",
-                                        )
+                                        ),
                                     ),
                             ),
                             mapOf(
@@ -133,7 +133,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                         ),
                                     ),
                             ),
-                        )
+                        ),
                 ),
             encoded =
                 "commentsEmbedResponse[0][id]=1&commentsEmbedResponse[0][post_id]=1&commentsEmbedResponse[0][someId]=ma018-9ha12&commentsEmbedResponse[0][text]=Hello&commentsEmbedResponse[0][replies][0][id]=3&commentsEmbedResponse[0][replies][0][comment_id]=1&commentsEmbedResponse[0][replies][0][someId]=ma020-9ha15&commentsEmbedResponse[0][replies][0][text]=Hello&commentsEmbedResponse[1][id]=2&commentsEmbedResponse[1][post_id]=1&commentsEmbedResponse[1][someId]=mw012-7ha19&commentsEmbedResponse[1][text]=How are you?&commentsEmbedResponse[1][replies][0][id]=4&commentsEmbedResponse[1][replies][0][comment_id]=2&commentsEmbedResponse[1][replies][0][someId]=mw023-9ha18&commentsEmbedResponse[1][replies][0][text]=Hello&commentsEmbedResponse[1][replies][1][id]=5&commentsEmbedResponse[1][replies][1][comment_id]=2&commentsEmbedResponse[1][replies][1][someId]=mw035-0ha22&commentsEmbedResponse[1][replies][1][text]=Hello",
@@ -157,7 +157,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                             "comment_id" to "1",
                                             "someId" to "ma020-9ha15",
                                             "text" to "Hello",
-                                        )
+                                        ),
                                     ),
                             ),
                             mapOf(
@@ -181,7 +181,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                         ),
                                     ),
                             ),
-                        )
+                        ),
                 ),
             encoded =
                 "commentsResponse[0][id]=1&commentsResponse[0][post_id]=1&commentsResponse[0][someId]=ma018-9ha12&commentsResponse[0][text]=Hello&commentsResponse[0][replies][0][id]=3&commentsResponse[0][replies][0][comment_id]=1&commentsResponse[0][replies][0][someId]=ma020-9ha15&commentsResponse[0][replies][0][text]=Hello&commentsResponse[1][id]=2&commentsResponse[1][post_id]=1&commentsResponse[1][someId]=mw012-7ha19&commentsResponse[1][text]=How are you?&commentsResponse[1][replies][0][id]=4&commentsResponse[1][replies][0][comment_id]=2&commentsResponse[1][replies][0][someId]=mw023-9ha18&commentsResponse[1][replies][0][text]=Hello&commentsResponse[1][replies][1][id]=5&commentsResponse[1][replies][1][comment_id]=2&commentsResponse[1][replies][1][someId]=mw035-0ha22&commentsResponse[1][replies][1][text]=Hello",
@@ -206,10 +206,10 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                                 listOf(
                                                     mapOf("name" to "super"),
                                                     mapOf("name" to "awesome"),
-                                                )
-                                        )
+                                                ),
+                                        ),
                                 ),
-                        )
+                        ),
                 ),
             encoded =
                 "data[id]=1&data[someId]=af621-4aa41&data[text]=Lorem Ipsum Dolor&data[user][firstname]=John&data[user][lastname]=Doe&data[user][age]=25&data[relationships][tags][data][0][name]=super&data[relationships][tags][data][1][name]=awesome",
@@ -225,7 +225,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                     "user" to mapOf("firstname" to "John", "lastname" to "Doe", "age" to "25"),
                     "relationships" to
                         mapOf(
-                            "tags" to listOf(mapOf("name" to "super"), mapOf("name" to "awesome"))
+                            "tags" to listOf(mapOf("name" to "super"), mapOf("name" to "awesome")),
                         ),
                 ),
             encoded =
@@ -254,7 +254,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                             listOf(
                                                 mapOf("name" to "super"),
                                                 mapOf("name" to "awesome"),
-                                            )
+                                            ),
                                     ),
                             ),
                             mapOf(
@@ -273,10 +273,10 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                             listOf(
                                                 mapOf("name" to "super"),
                                                 mapOf("name" to "awesome"),
-                                            )
+                                            ),
                                     ),
                             ),
-                        )
+                        ),
                 ),
             encoded =
                 "postsResponse[0][id]=1&postsResponse[0][someId]=du761-8bc98&postsResponse[0][text]=Lorem Ipsum Dolor&postsResponse[0][user][firstname]=John&postsResponse[0][user][lastname]=Doe&postsResponse[0][user][age]=25&postsResponse[0][relationships][tags][0][name]=super&postsResponse[0][relationships][tags][1][name]=awesome&postsResponse[1][id]=1&postsResponse[1][someId]=pa813-7jx02&postsResponse[1][text]=Lorem Ipsum Dolor&postsResponse[1][user][firstname]=Mary&postsResponse[1][user][lastname]=Doe&postsResponse[1][user][age]=25&postsResponse[1][relationships][tags][0][name]=super&postsResponse[1][relationships][tags][1][name]=awesome",
@@ -304,7 +304,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                             listOf(
                                                 mapOf("name" to "super"),
                                                 mapOf("name" to "awesome"),
-                                            )
+                                            ),
                                     ),
                             ),
                             mapOf(
@@ -323,7 +323,7 @@ val EndToEndTestCases: List<EndToEndTestCase> =
                                             listOf(
                                                 mapOf("name" to "super"),
                                                 mapOf("name" to "awesome"),
-                                            )
+                                            ),
                                     ),
                             ),
                         ),

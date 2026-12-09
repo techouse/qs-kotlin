@@ -325,7 +325,7 @@ class EncodeSpec :
                 }
 
                 it(
-                    "rejects over-depth values before their filter and bounds filter-produced objects"
+                    "rejects over-depth values before their filter and bounds filter-produced objects",
                 ) {
                     val prefixes = mutableListOf<String>()
                     val filter = FunctionFilter { prefix, value ->
@@ -387,14 +387,16 @@ class EncodeSpec :
 
                 encode(
                     mapOf(
-                        "name.obj.subobject" to mapOf("first.godly.name" to "John", "last" to "Doe")
+                        "name.obj.subobject" to
+                            mapOf("first.godly.name" to "John", "last" to "Doe"),
                     ),
                     EncodeOptions(allowDots = true, encodeDotInKeys = false),
                 ) shouldBe "name.obj.subobject.first.godly.name=John&name.obj.subobject.last=Doe"
 
                 encode(
                     mapOf(
-                        "name.obj.subobject" to mapOf("first.godly.name" to "John", "last" to "Doe")
+                        "name.obj.subobject" to
+                            mapOf("first.godly.name" to "John", "last" to "Doe"),
                     ),
                     EncodeOptions(allowDots = false, encodeDotInKeys = true),
                 ) shouldBe
@@ -402,7 +404,8 @@ class EncodeSpec :
 
                 encode(
                     mapOf(
-                        "name.obj.subobject" to mapOf("first.godly.name" to "John", "last" to "Doe")
+                        "name.obj.subobject" to
+                            mapOf("first.godly.name" to "John", "last" to "Doe"),
                     ),
                     EncodeOptions(allowDots = true, encodeDotInKeys = true),
                 ) shouldBe
@@ -410,11 +413,12 @@ class EncodeSpec :
             }
 
             it(
-                "should encode dot in key of map, and automatically set allowDots to true when encodeDotInKeys is true and allowDots in undefined"
+                "should encode dot in key of map, and automatically set allowDots to true when encodeDotInKeys is true and allowDots in undefined",
             ) {
                 encode(
                     mapOf(
-                        "name.obj.subobject" to mapOf("first.godly.name" to "John", "last" to "Doe")
+                        "name.obj.subobject" to
+                            mapOf("first.godly.name" to "John", "last" to "Doe"),
                     ),
                     EncodeOptions(encodeDotInKeys = true),
                 ) shouldBe
@@ -422,7 +426,7 @@ class EncodeSpec :
             }
 
             it(
-                "should encode dot in key of map when encodeDotInKeys and allowDots is provided, and nothing else when encodeValuesOnly is provided"
+                "should encode dot in key of map when encodeDotInKeys and allowDots is provided, and nothing else when encodeValuesOnly is provided",
             ) {
                 encode(
                     mapOf("name.obj" to mapOf("first" to "John", "last" to "Doe")),
@@ -435,7 +439,8 @@ class EncodeSpec :
 
                 encode(
                     mapOf(
-                        "name.obj.subobject" to mapOf("first.godly.name" to "John", "last" to "Doe")
+                        "name.obj.subobject" to
+                            mapOf("first.godly.name" to "John", "last" to "Doe"),
                     ),
                     EncodeOptions(
                         allowDots = true,
@@ -1853,7 +1858,7 @@ class EncodeSpec :
                                         mapOf("date" to mapOf("\$eq" to "2020-01-02")),
                                     ),
                                 "author" to mapOf("name" to mapOf("\$eq" to "John doe")),
-                            )
+                            ),
                     ),
                     EncodeOptions(encode = false, listFormat = ListFormat.BRACKETS),
                 ) shouldBe
@@ -1869,7 +1874,7 @@ class EncodeSpec :
                                         mapOf("date" to mapOf("\$eq" to "2020-01-02")),
                                     ),
                                 "author" to mapOf("name" to mapOf("\$eq" to "John doe")),
-                            )
+                            ),
                     ),
                     EncodeOptions(listFormat = ListFormat.BRACKETS),
                 ) shouldBe
@@ -1986,7 +1991,7 @@ class EncodeSpec :
 
                 it("encodes a URI") {
                     encode(
-                        mapOf("a" to java.net.URI("https://example.com?foo=bar&baz=qux"))
+                        mapOf("a" to java.net.URI("https://example.com?foo=bar&baz=qux")),
                     ) shouldBe "a=https%3A%2F%2Fexample.com%3Ffoo%3Dbar%26baz%3Dqux"
                 }
 
@@ -2189,7 +2194,7 @@ class EncodeSpec :
             }
 
             it(
-                "COMMA list encodeValuesOnly=false: encoder applied separately to key and joined value"
+                "COMMA list encodeValuesOnly=false: encoder applied separately to key and joined value",
             ) {
                 val calls = mutableListOf<String>()
                 val jEnc = JValueEncoder { v, _, _ ->
@@ -2236,7 +2241,7 @@ class EncodeSpec :
             }
 
             it(
-                "encodeDotInKeys + allowDots inside recursion encodes dots only in keys (encodeValuesOnly=true)"
+                "encodeDotInKeys + allowDots inside recursion encodes dots only in keys (encodeValuesOnly=true)",
             ) {
                 val data = mapOf("a.b" to mapOf("c.d" to listOf("val")))
                 val out =
@@ -2288,7 +2293,7 @@ class EncodeSpec :
             }
 
             it(
-                "unsupported object type with IterableFilter triggers else Pair(null,true) path and yields no output"
+                "unsupported object type with IterableFilter triggers else Pair(null,true) path and yields no output",
             ) {
                 class Plain(val v: String)
                 val obj = Plain("vv")
@@ -2452,7 +2457,7 @@ class EncodeSpec :
                         encoder = { value, _, _ ->
                             seen.add(value)
                             "value"
-                        }
+                        },
                     )
                 encode(input, custom) shouldBe "a=value,value,value"
                 (seen[0] === list) shouldBe true
@@ -2477,7 +2482,7 @@ class EncodeSpec :
             }
 
             it(
-                "passes raw value, charset, and format under COMMA + encodeValuesOnly and skips nulls"
+                "passes raw value, charset, and format under COMMA + encodeValuesOnly and skips nulls",
             ) {
                 val calls = mutableListOf<Triple<Any?, Any?, Format?>>()
                 val out =
@@ -2624,7 +2629,7 @@ class EncodeSpec :
             }
 
             it(
-                "sorts nested keys and list indices selected by IterableFilter without mutating caller list"
+                "sorts nested keys and list indices selected by IterableFilter without mutating caller list",
             ) {
                 val callerKeys = mutableListOf<Any?>("c", "a", "z", "b")
                 val out =

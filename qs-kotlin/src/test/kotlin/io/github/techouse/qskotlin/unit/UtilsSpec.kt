@@ -207,10 +207,10 @@ class UtilsSpec :
             test("encodes WHATWG format in UTF-8 and ISO-8859-1") {
                 val sample = "*~()@/_ +é😀"
                 Format.WHATWG.format(
-                    Utils.encode(sample, StandardCharsets.UTF_8, Format.WHATWG)
+                    Utils.encode(sample, StandardCharsets.UTF_8, Format.WHATWG),
                 ) shouldBe "*%7E%28%29%40%2F_+%2B%C3%A9%F0%9F%98%80"
                 Format.WHATWG.format(
-                    Utils.encode(sample, StandardCharsets.ISO_8859_1, Format.WHATWG)
+                    Utils.encode(sample, StandardCharsets.ISO_8859_1, Format.WHATWG),
                 ) shouldBe "*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B"
 
                 // Verify every ASCII byte 0x00..0x7F matches WHATWG
@@ -221,7 +221,7 @@ class UtilsSpec :
                     val ch = code.toChar()
                     val actual =
                         Format.WHATWG.format(
-                            Utils.encode(ch.toString(), StandardCharsets.UTF_8, Format.WHATWG)
+                            Utils.encode(ch.toString(), StandardCharsets.UTF_8, Format.WHATWG),
                         )
                     val expected =
                         when {
@@ -372,7 +372,7 @@ class UtilsSpec :
         context("Utils.escape") {
             test("handles basic alphanumerics (remain unchanged)") {
                 Utils.escape(
-                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./"
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./",
                 ) shouldBe "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./"
 
                 Utils.escape("abc123") shouldBe "abc123"
@@ -462,7 +462,7 @@ class UtilsSpec :
 
             test("A long string with only safe characters.") {
                 Utils.unescape(
-                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./"
+                    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./",
                 ) shouldBe "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789@*_+-./"
             }
 
@@ -475,7 +475,7 @@ class UtilsSpec :
             }
 
             test(
-                "A literal percent sign that is not followed by a valid escape remains unchanged."
+                "A literal percent sign that is not followed by a valid escape remains unchanged.",
             ) {
                 Utils.unescape("100% sure") shouldBe "100% sure"
             }
@@ -637,7 +637,7 @@ class UtilsSpec :
                 ) shouldBe
                     mapOf(
                         "foo" to
-                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb"))
+                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb")),
                     )
             }
 
@@ -760,7 +760,7 @@ class UtilsSpec :
             }
 
             test(
-                "merge null with mixed-key overflow map shifts numeric keys and preserves null at 0"
+                "merge null with mixed-key overflow map shifts numeric keys and preserves null at 0",
             ) {
                 val overflow =
                     Utils.OverflowMap().apply {
@@ -987,7 +987,7 @@ class UtilsSpec :
                 ) shouldBe
                     mapOf(
                         "foo" to
-                            mapOf("0" to "bar", "1" to mapOf("first" to "123"), "second" to "456")
+                            mapOf("0" to "bar", "1" to mapOf("first" to "123"), "second" to "456"),
                     )
             }
 
@@ -1144,7 +1144,7 @@ class UtilsSpec :
             }
 
             test(
-                "merge scalar with list preserves sparse Undefined holes and strips them for non-list iterables"
+                "merge scalar with list preserves sparse Undefined holes and strips them for non-list iterables",
             ) {
                 val listResult = Utils.merge("left", listOf("right", Undefined()))
                 listResult shouldBe listOf("left", "right", Undefined())
@@ -1191,7 +1191,7 @@ class UtilsSpec :
                             "a" to iterable,
                             "[a]" to mapOf("extra" to "w"),
                             "b[]" to iterable,
-                        )
+                        ),
                     )
 
                 decoded shouldBe mapOf("a" to mapOf("0" to "v", "extra" to "w"), "b" to listOf("v"))
@@ -1218,7 +1218,7 @@ class UtilsSpec :
             }
 
             test(
-                "keeps a custom key projection when the initial key and value are the same object"
+                "keeps a custom key projection when the initial key and value are the same object",
             ) {
                 val old = String(charArrayOf('o', 'l', 'd'))
                 val backing = linkedMapOf<String, Any?>(old to old)
@@ -1291,7 +1291,7 @@ class UtilsSpec :
                 val added = IterableMap(linkedMapOf("new" to "w"))
                 val result =
                     decode(
-                        linkedMapOf("a" to wrapper, "[a]" to added, "b[]" to wrapper, "c" to child)
+                        linkedMapOf("a" to wrapper, "[a]" to added, "b[]" to wrapper, "c" to child),
                     )
 
                 val map = result["a"].shouldBeInstanceOf<Map<*, *>>()
@@ -1313,7 +1313,7 @@ class UtilsSpec :
                             "[a]" to listOf(mapOf("extra" to "value")),
                             "b" to child,
                             "b[new]" to "two",
-                        )
+                        ),
                     )
                 val set = result["a"].shouldBeInstanceOf<Set<*>>()
                 val mergedMap = set.single().shouldBeInstanceOf<Map<*, *>>()
@@ -1324,7 +1324,7 @@ class UtilsSpec :
             }
 
             test(
-                "merges a non-list iterable into a map without renumbering holes or sharing inputs"
+                "merges a non-list iterable into a map without renumbering holes or sharing inputs",
             ) {
                 val shared = linkedMapOf("value" to "before")
                 val iterable = BoxIterable(listOf(Undefined(), shared))
@@ -1335,7 +1335,7 @@ class UtilsSpec :
                             "[a]" to iterable,
                             "b" to shared,
                             "b[added]" to "after",
-                        )
+                        ),
                     )
                 val merged = result["a"].shouldBeInstanceOf<Map<*, *>>()
                 merged shouldBe
@@ -1696,7 +1696,7 @@ class UtilsSpec :
 
         context("qs v6.17.1 overflow provenance, map equality, and hostile comparator hardening") {
             test(
-                "OverflowMap, ConflictMap, and HybridIdentityMap support symmetric equality and hashCode"
+                "OverflowMap, ConflictMap, and HybridIdentityMap support symmetric equality and hashCode",
             ) {
                 val ov =
                     Utils.OverflowMap().apply {
@@ -1747,7 +1747,7 @@ class UtilsSpec :
             }
 
             test(
-                "direct combine, explicit-key shift, append-then-shift, and mixed 4301-digit overflow at 2^53 boundary"
+                "direct combine, explicit-key shift, append-then-shift, and mixed 4301-digit overflow at 2^53 boundary",
             ) {
                 // Direct occupied-key combine
                 val occupied =
@@ -1896,7 +1896,7 @@ class UtilsSpec :
                     )) {
                     val overflow =
                         decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<
-                            MutableMap<String, Any?>
+                            MutableMap<String, Any?>,
                         >()
                     remove(overflow) shouldBe true
                     overflow[key] = "explicit"
@@ -1908,7 +1908,7 @@ class UtilsSpec :
             }
 
             test(
-                "overflow views preserve provenance on failed removal and clear it on matching removal"
+                "overflow views preserve provenance on failed removal and clear it on matching removal",
             ) {
                 val generated = "9007199254740992"
                 val overflow =
@@ -1934,7 +1934,7 @@ class UtilsSpec :
                     )) {
                     val overflow =
                         decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<
-                            Utils.OverflowMap
+                            Utils.OverflowMap,
                         >()
                     val entries = view(overflow)
                     entries.size shouldBe 2
@@ -1966,7 +1966,7 @@ class UtilsSpec :
             }
 
             test(
-                "per-reference generated provenance on pure IdentityHashMap survives two consecutive shifts"
+                "per-reference generated provenance on pure IdentityHashMap survives two consecutive shifts",
             ) {
                 val baseOv =
                     Utils.OverflowMap().apply {
@@ -2003,7 +2003,7 @@ class UtilsSpec :
             }
 
             test(
-                "hostile comparators widen safely on append and shift without infinite loops or overwrites"
+                "hostile comparators widen safely on append and shift without infinite loops or overwrites",
             ) {
                 // Constant-0 comparator TreeMap terminates in 1 probe and widens to OverflowMap
                 val zeroTree = TreeMap<Any?, Any?> { _, _ -> 0 }.apply { put("21", "x") }
@@ -2100,7 +2100,7 @@ class UtilsSpec :
             }
 
             test(
-                "U21 sparse overflow omits Undefined holes and colliding nested lists merge recursively"
+                "U21 sparse overflow omits Undefined holes and colliding nested lists merge recursively",
             ) {
                 val listScalarOv =
                     Utils.merge(listOf(Undefined(), "x"), "y", DecodeOptions(listLimit = 1))
@@ -2208,7 +2208,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to mapOf("p" to aliased),
                             "[a]" to aliased,
-                        )
+                        ),
                     )
                 val outA = outAliased["a"] as Map<*, *>
                 outA["q"] shouldBe "2"
@@ -2235,7 +2235,7 @@ class UtilsSpec :
                             "a" to sharedTree,
                             "b" to sharedTree,
                             "[a]" to ov,
-                        )
+                        ),
                     )
                 val widenedA = outSharedTree["a"].shouldBeInstanceOf<Utils.OverflowMap>()
                 (widenedA === outSharedTree["b"]) shouldBe true
@@ -2256,7 +2256,7 @@ class UtilsSpec :
                             "a" to wideningShared,
                             "b" to wideningShared,
                             "[a]" to idRight,
-                        )
+                        ),
                     )
                 val idA = outWidenedId["a"] as Map<*, *>
                 (idA === outWidenedId["b"]) shouldBe true
@@ -2283,7 +2283,7 @@ class UtilsSpec :
                                         "second" to listOf("old", "mutated"),
                                     ),
                                 "second" to listOf("old", "mutated"),
-                            )
+                            ),
                     )
                 liveShared["second"] shouldBe "old"
 
@@ -2321,7 +2321,7 @@ class UtilsSpec :
                             "a" to treeForIncoming,
                             "b" to treeForIncoming,
                             "[a]" to incomingOverflow,
-                        )
+                        ),
                     )
                 val incA = outIncomingCollision["a"].shouldBeInstanceOf<Utils.OverflowMap>()
                 (incA === outIncomingCollision["b"]) shouldBe true
@@ -2336,7 +2336,7 @@ class UtilsSpec :
                             "a" to emptyNaturalTree,
                             "b" to emptyNaturalTree,
                             "[a]" to mixedIncoming,
-                        )
+                        ),
                     )
                 val emptyA = outEmptyTree["a"] as Map<*, *>
                 (emptyA === outEmptyTree["b"]) shouldBe true
@@ -2390,7 +2390,7 @@ class UtilsSpec :
                             "[a]" to linkedMapOf<String, Any?>("self" to ovRhs),
                             "alias" to tOv,
                             "[alias]" to "tail",
-                        )
+                        ),
                     )
                 val aOv = outOv["a"] as Map<*, *>
                 (aOv === outOv["alias"]) shouldBe true
@@ -2407,7 +2407,7 @@ class UtilsSpec :
                     mutableListOf<Any?>(
                         linkedMapOf<String, Any?>(
                             "m" to
-                                mutableListOf<Any?>(null, linkedMapOf<String, Any?>("x" to "new"))
+                                mutableListOf<Any?>(null, linkedMapOf<String, Any?>("x" to "new")),
                         ),
                         mutableListOf<Any?>("old"),
                     )
@@ -2416,10 +2416,10 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to
                                 linkedMapOf<String, Any?>(
-                                    "0" to linkedMapOf<String, Any?>("m" to listSource)
+                                    "0" to linkedMapOf<String, Any?>("m" to listSource),
                                 ),
                             "[a]" to listSource,
-                        )
+                        ),
                     )
                 val mixedA = outMixed["a"] as Map<*, *>
                 mixedA["1"] shouldBe mapOf("0" to "old", "x" to "new")
@@ -2438,7 +2438,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to targetIdWiden,
                             "[a]" to sourceIdWiden,
-                        )
+                        ),
                     )
                 val wbId = outIdWriteback["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 wbId.size shouldBe 2
@@ -2455,9 +2455,9 @@ class UtilsSpec :
                             "a" to ciTree,
                             "[a]" to
                                 linkedMapOf<Any?, Any?>(
-                                    "self" to linkedMapOf<Any?, Any?>(42 to "z")
+                                    "self" to linkedMapOf<Any?, Any?>(42 to "z"),
                                 ),
-                        )
+                        ),
                     )
                 val wbCi = outCiWriteback["a"] as Map<*, *>
                 wbCi.keys shouldBe setOf("SELF", 42)
@@ -2468,7 +2468,7 @@ class UtilsSpec :
                 // merge (matching pre-merged control on subsequent scalar-first shift).
                 val capOv =
                     decode("a[9007199254740991]=cap&a=generated")["a"].shouldBeInstanceOf<
-                        Map<*, *>
+                        Map<*, *>,
                     >()
                 val liveProvSrc =
                     Utils.OverflowMap().apply {
@@ -2486,7 +2486,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to liveProvTarget,
                             "[a]" to liveProvSrc,
-                        )
+                        ),
                     )
                 val liveProvA = outLiveProv["a"] as Map<*, *>
                 liveProvA["9007199254740992"] shouldBe listOf("old", "generated")
@@ -2525,7 +2525,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to targetIdOv,
                             "[a]" to srcWideningOv,
-                        )
+                        ),
                     )
                 val srcWidenA = outSrcWiden["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 srcWidenA[targetGenRef] shouldBe "fromTarget"
@@ -2557,7 +2557,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to genTarget,
                             "[a]" to linkedMapOf<Any?, Any?>("w" to rhsPure, laterKey to "later"),
-                        )
+                        ),
                     )
                 val aGenSplit = outGenSplit["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 val genMatches = aGenSplit.entries.filter { it.key == "9007199254740992" }
@@ -2579,7 +2579,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to mapListTarget,
                             "[a]" to listSrcWiden,
-                        )
+                        ),
                     )
                 val aMapListWiden = outMapListWiden["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 val oneMatches = aMapListWiden.entries.filter { it.key == "1" }
@@ -2606,7 +2606,7 @@ class UtilsSpec :
             }
 
             test(
-                "widening suspended writebacks preserve hybrid, TreeMap, and late-overflow keys cleanly"
+                "widening suspended writebacks preserve hybrid, TreeMap, and late-overflow keys cleanly",
             ) {
                 // 1. Standard LinkedHashMap widening to HybridIdentityMap remaps suspended equal
                 // object key.
@@ -2621,7 +2621,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to stdTarget,
                             "[a]" to linkedMapOf<Any?, Any?>(stdK2 to hybridRhs),
-                        )
+                        ),
                     )
                 val aStdToHybrid = outStdToHybrid["a"].shouldBeInstanceOf<Utils.HybridIdentityMap>()
                 aStdToHybrid.size shouldBe 2
@@ -2650,7 +2650,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to treeTarget,
                             "[a]" to linkedMapOf<Any?, Any?>(treeK2 to pureRhs),
-                        )
+                        ),
                     )
                 val aTreeToPure = outTreeToPure["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 aTreeToPure.size shouldBe 3
@@ -2670,7 +2670,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to hybTarget,
                             "[a]" to linkedMapOf<Any?, Any?>(hybK2 to pureRhs),
-                        )
+                        ),
                     )
                 val aHybToPure = outHybToPure["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 aHybToPure.size shouldBe 3
@@ -2692,7 +2692,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to pureOvTarget,
                             "[a]" to linkedMapOf<Any?, Any?>("w" to ov21, k20b to "right"),
-                        )
+                        ),
                     )
                 val aLateOv = outLateOv["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 val entries20 = aLateOv.entries.filter { it.key == "20" }
@@ -2778,7 +2778,7 @@ class UtilsSpec :
                         linkedMapOf<String, Any?>(
                             "a" to downgradeTarget,
                             "[a]" to downgradeSrc,
-                        )
+                        ),
                     )
                 assertPreservedKeys(outDowngrade["a"])
 
@@ -2801,7 +2801,7 @@ class UtilsSpec :
                             linkedMapOf<String, Any?>(
                                 "a" to sharedPure,
                                 "[a]" to nestedInterleaved,
-                            )
+                            ),
                         )["a"]
                         .shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 aShared.size shouldBe sharedDepth * 2 + 1
@@ -2837,7 +2837,7 @@ class UtilsSpec :
                                         "seed" to ovSeed,
                                         scalarKeys[0] to ovNested,
                                     ),
-                            )
+                            ),
                         )["a"]
                         .shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 Utils.isOverflow(ovRes) shouldBe true
@@ -2902,7 +2902,7 @@ class UtilsSpec :
                                 "a" to aliasLeft,
                                 "[a]" to aliasRight,
                                 "a[tag]" to "later",
-                            )
+                            ),
                         )["a"]
                         .shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 aliasOut.entries.count { it.key == "tag" } shouldBe 2
@@ -2934,7 +2934,7 @@ class UtilsSpec :
                                         "seed" to genSeed,
                                         scalarKeys[0] to genNested,
                                     ),
-                            )
+                            ),
                         )["a"]
                         .shouldBeInstanceOf<IdentityHashMap<*, *>>()
                 Utils.isOverflow(genRes) shouldBe true
@@ -3084,7 +3084,7 @@ class UtilsSpec :
             }
 
             test(
-                "numeric-comparator TreeMap widens on generated overflow key collision in both directions"
+                "numeric-comparator TreeMap widens on generated overflow key collision in both directions",
             ) {
                 val bigNumCmp =
                     Comparator<Any?> { a, b ->

@@ -41,7 +41,7 @@ class ExtensionsSpec :
                         "https://example.com/search?" +
                             "filter%5Bwhere%5D%5Bname%5D=John%20Doe&" +
                             "tag=a&tag=b&flag&empty=&escaped=x%26y&pct=%2525&" +
-                            "plus=a+b&space=a%20b#results"
+                            "plus=a+b&space=a%20b#results",
                     )
 
                 uri.decodeQsQuery() shouldBe
@@ -65,7 +65,7 @@ class ExtensionsSpec :
                         comma = true,
                         delimiter = Delimiter.SEMICOLON,
                         strictNullHandling = true,
-                    )
+                    ),
                 ) shouldBe mapOf("flag" to null, "tags" to listOf("kotlin", "android"))
             }
 

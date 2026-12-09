@@ -58,9 +58,9 @@ class KtorQsExtensionsSpec :
                         mapOf(
                             "filter" to
                                 mapOf(
-                                    "where" to mapOf("name" to "John", "age" to mapOf("gte" to 30))
-                                )
-                        )
+                                    "where" to mapOf("name" to "John", "age" to mapOf("gte" to 30)),
+                                ),
+                        ),
                     )
                     .build()
 
@@ -86,8 +86,8 @@ class KtorQsExtensionsSpec :
                                 listOf(
                                     mapOf("id" to 1, "name" to "first"),
                                     mapOf("id" to 2, "name" to "second"),
-                                )
-                        )
+                                ),
+                        ),
                     )
                     .build()
 
@@ -260,7 +260,7 @@ class KtorQsExtensionsSpec :
                         get("/products") {
                             call.request.parseQsQuery() shouldBe mapOf("tag" to listOf("a", "b"))
                             call.request.parseQsQuery(
-                                DecodeOptions(strictNullHandling = true)
+                                DecodeOptions(strictNullHandling = true),
                             ) shouldBe mapOf("tag" to listOf("a", "b"))
                             call.respondText("ok")
                         }

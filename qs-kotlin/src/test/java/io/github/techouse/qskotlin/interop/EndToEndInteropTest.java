@@ -22,23 +22,20 @@ final class EndToEndInteropTest {
 
     assertAll(
         EndToEndTestCases.stream()
-            .map(
-                tc ->
-                    (org.junit.jupiter.api.function.Executable)
-                        () -> {
-                          String encoded = QS.encode(tc.getData(), opts);
-                          assertEquals(
-                              tc.getEncoded(), encoded, "encode mismatch for data=" + tc.getData());
-                          Map<String, Object> decoded =
-                              QS.decode(
-                                  tc.getEncoded(),
-                                  io.github.techouse.qskotlin.models.DecodeOptions.builder()
-                                      .delimiter("&")
-                                      .build());
-                          assertEquals(
-                              tc.getData(),
-                              decoded,
-                              "decode mismatch for encoded=" + tc.getEncoded());
-                        }));
+            .map(tc ->
+                (org.junit.jupiter.api.function.Executable)
+                    () -> {
+                      String encoded = QS.encode(tc.getData(), opts);
+                      assertEquals(
+                          tc.getEncoded(), encoded, "encode mismatch for data=" + tc.getData());
+                      Map<String, Object> decoded =
+                          QS.decode(
+                              tc.getEncoded(),
+                              io.github.techouse.qskotlin.models.DecodeOptions.builder()
+                                  .delimiter("&")
+                                  .build());
+                      assertEquals(
+                          tc.getData(), decoded, "decode mismatch for encoded=" + tc.getEncoded());
+                    }));
   }
 }

@@ -164,7 +164,7 @@ internal object Decoder {
 
         if (options.throwOnLimitExceeded && limit != null && parts.size > limit) {
             throw IndexOutOfBoundsException(
-                "Parameter limit exceeded. Only $limit parameter${if (limit == 1) "" else "s"} allowed."
+                "Parameter limit exceeded. Only $limit parameter${if (limit == 1) "" else "s"} allowed.",
             )
         }
 
@@ -561,7 +561,7 @@ internal object Decoder {
             // Unterminated remainder is wrapped without throwing.
             if (strictDepth && !unterminated) {
                 throw IndexOutOfBoundsException(
-                    "Input depth exceeded depth option of $maxDepth and strictDepth is true"
+                    "Input depth exceeded depth option of $maxDepth and strictDepth is true",
                 )
             }
             // Stash the remainder—unterminated or overflow—as a single segment.

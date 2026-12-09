@@ -112,7 +112,7 @@ class MergeContractsSpec :
         }
 
         test(
-            "legacy map and scalar merging widens incompatible sorted keys without changing the input"
+            "legacy map and scalar merging widens incompatible sorted keys without changing the input",
         ) {
             val natural = sortedMapOf(2 to "second", 1 to "first")
             val nullRejecting =
@@ -120,7 +120,7 @@ class MergeContractsSpec :
                         Comparator { left, right ->
                             if (left == "flag" || right == "flag") throw NullPointerException()
                             (left as String).compareTo(right as String)
-                        }
+                        },
                     )
                     .apply { put("name", "value") }
 
@@ -192,7 +192,7 @@ class MergeContractsSpec :
                             Comparator { left, right ->
                                 if (left == "3" || right == "3") throw failure()
                                 (left as String).compareTo(right as String)
-                            }
+                            },
                         )
                         .apply { put("2", "original") }
                 Utils.setOverflowMeta(overflow, 2)
@@ -240,7 +240,7 @@ class MergeContractsSpec :
         }
 
         test(
-            "identity conflict appends skip existing numeric keys by text and preserve references"
+            "identity conflict appends skip existing numeric keys by text and preserve references",
         ) {
             val explicit = String(charArrayOf('2'))
             val previous =
@@ -440,7 +440,7 @@ class MergeContractsSpec :
         }
 
         test(
-            "overflow append preserves duplicate-key identity when widening an existing sorted map"
+            "overflow append preserves duplicate-key identity when widening an existing sorted map",
         ) {
             val first = String(charArrayOf('k'))
             val second = String(charArrayOf('k'))
@@ -456,7 +456,7 @@ class MergeContractsSpec :
                             val a = order[left] ?: throw ClassCastException()
                             val b = order[right] ?: throw ClassCastException()
                             a.compareTo(b)
-                        }
+                        },
                     )
                     .apply {
                         put(first, "first")
@@ -581,7 +581,7 @@ class MergeContractsSpec :
         test("combining with an emptied overflow map inherits its saved index") {
             val cleared =
                 decode("a[8]=v", DecodeOptions(listLimit = 1))["a"].shouldBeInstanceOf<
-                    Utils.OverflowMap
+                    Utils.OverflowMap,
                 >()
             cleared.clear()
 
@@ -594,7 +594,7 @@ class MergeContractsSpec :
 
             val reused =
                 decode("a[4]=left", DecodeOptions(listLimit = 1))["a"].shouldBeInstanceOf<
-                    Utils.OverflowMap
+                    Utils.OverflowMap,
                 >()
             val decoded = decode(linkedMapOf("a" to reused, "[a]" to cleared, "alias" to reused))
             val actual = decoded["a"].shouldBeInstanceOf<Utils.OverflowMap>()
@@ -626,7 +626,7 @@ class MergeContractsSpec :
         test("cyclic lists and acyclic values keep distinct membership semantics in the same set") {
             val result =
                 decode(linkedMapOf("a" to setOf("head"), "[a]" to "tail"))["a"].shouldBeInstanceOf<
-                    MutableSet<Any?>
+                    MutableSet<Any?>,
                 >()
             val cyclicList = mutableListOf<Any?>()
             cyclicList.add(cyclicList)
@@ -681,7 +681,7 @@ class MergeContractsSpec :
         }
 
         test(
-            "custom maps with equal object keys retain their references when merged with sorted maps"
+            "custom maps with equal object keys retain their references when merged with sorted maps",
         ) {
             val first = EqualLabel("same", 1)
             val second = EqualLabel("same", 2)
@@ -730,14 +730,14 @@ class MergeContractsSpec :
         }
 
         test(
-            "scalar-first shifts retain overflow keys when a sorted comparator rejects the prefix slot"
+            "scalar-first shifts retain overflow keys when a sorted comparator rejects the prefix slot",
         ) {
             val sorted =
                 TreeMap<Any?, Any?>(
                         Comparator { a, b ->
                             if (a == "0" || b == "0") throw NullPointerException()
                             a.toString().compareTo(b.toString())
-                        }
+                        },
                     )
                     .apply { put("2", "original") }
             Utils.setOverflowMeta(sorted, 2)
@@ -807,7 +807,7 @@ class MergeContractsSpec :
         }
 
         test(
-            "merged sets distinguish colliding collection shapes and accept equivalent JVM collections"
+            "merged sets distinguish colliding collection shapes and accept equivalent JVM collections",
         ) {
             val first = mapOf("nested" to mapOf("a" to "a"))
             val second = mapOf("nested" to listOf(-31))
@@ -819,7 +819,7 @@ class MergeContractsSpec :
 
             val result =
                 decode(linkedMapOf("a" to input, "[a]" to "tail"))["a"].shouldBeInstanceOf<
-                    Set<Any?>
+                    Set<Any?>,
                 >()
             result.size shouldBe members.size + 1
             result.contains(hashMapOf("nested" to mapOf("a" to "a"))) shouldBe true
@@ -848,7 +848,7 @@ class MergeContractsSpec :
             val list = mutableListOf<Any?>()
             val result =
                 decode(linkedMapOf("a" to setOf(list), "[a]" to "tail"))["a"].shouldBeInstanceOf<
-                    Set<*>
+                    Set<*>,
                 >()
             val member = result.filterIsInstance<MutableList<Any?>>().single()
             member.add(member)
@@ -890,7 +890,7 @@ class MergeContractsSpec :
                 fun nested(order: IntProgression): Map<String, Set<CollidingScalar>> =
                     mapOf(
                         "values" to
-                            order.mapTo(LinkedHashSet()) { CollidingScalar(it) { comparisons++ } }
+                            order.mapTo(LinkedHashSet()) { CollidingScalar(it) { comparisons++ } },
                     )
                 val input = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
                 input.add(nested(values))
@@ -899,7 +899,7 @@ class MergeContractsSpec :
 
                 val result =
                     decode(linkedMapOf("a" to input, "[a]" to "tail"))["a"].shouldBeInstanceOf<
-                        Set<*>
+                        Set<*>,
                     >()
                 val decodeComparisons = comparisons
                 result.size shouldBe 2

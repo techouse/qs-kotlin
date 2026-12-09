@@ -120,13 +120,13 @@ class EncodeOptionsSpec :
                             JValueEncoder { value, charset, format ->
                                 calls += "encoder"
                                 "${charset?.displayName()}-${format?.name}-${value ?: ""}"
-                            }
+                            },
                         )
                         .dateSerializer(
                             JDateSerializer {
                                 calls += "dateSerializer"
                                 "serialized-${it.toLocalDate()}"
-                            }
+                            },
                         )
                         .listFormat(ListFormat.BRACKETS)
                         .indices(true)

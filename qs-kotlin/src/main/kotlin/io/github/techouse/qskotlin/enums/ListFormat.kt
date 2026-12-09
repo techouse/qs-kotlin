@@ -38,7 +38,7 @@ enum class ListFormat(val generator: ListFormatGenerator) {
         /** Adapt a Java BiFunction into a Kotlin [ListFormatGenerator]. */
         @JvmStatic
         fun generator(
-            fn: java.util.function.BiFunction<String, String?, String>
+            fn: java.util.function.BiFunction<String, String?, String>,
         ): ListFormatGenerator = { p, k -> fn.apply(p, k) }
 
         /** Adapt a Java Function<String,String> for generators that ignore the key. */
