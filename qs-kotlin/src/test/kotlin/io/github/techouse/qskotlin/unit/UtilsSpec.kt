@@ -1170,6 +1170,90 @@ class UtilsSpec :
                 hybrid["y"].shouldBeInstanceOf<Undefined>()
             }
 
+            test("folds the current copied values of an iterable map after an alias merge") {
+                val backing = linkedMapOf<String, Any?>("old" to "v")
+                val wrapper = IterableMap(backing)
+                val added = IterableMap(linkedMapOf("new" to "w"))
+                val result = decode(linkedMapOf("a" to wrapper, "[a]" to added, "b[]" to wrapper))
+
+                result shouldBe
+                    mapOf("a" to mapOf("old" to "v", "new" to "w"), "b" to listOf("v", "w"))
+                backing shouldBe mapOf("old" to "v")
+            }
+
+            test("folds a custom iterable projection without replacing it with map values") {
+                val backing = linkedMapOf<String, Any?>("old" to "v")
+                val wrapper =
+                    object : MutableMap<String, Any?> by backing, Iterable<Any?> {
+                        override fun iterator() = backing.keys.iterator()
+                    }
+                val added = IterableMap(linkedMapOf("new" to "w"))
+                val result = decode(linkedMapOf("a" to wrapper, "[a]" to added, "b[]" to wrapper))
+
+                result shouldBe
+                    mapOf("a" to mapOf("old" to "v", "new" to "w"), "b" to listOf("old"))
+                backing shouldBe mapOf("old" to "v")
+            }
+
+            test("folding iterable map values preserves the identity of copied children") {
+                val child = linkedMapOf<String, Any?>("old" to "v")
+                val wrapper = IterableMap(linkedMapOf("child" to child))
+                val added = IterableMap(linkedMapOf("new" to "w"))
+                val result =
+                    decode(
+                        linkedMapOf("a" to wrapper, "[a]" to added, "b[]" to wrapper, "c" to child)
+                    )
+
+                val map = result["a"].shouldBeInstanceOf<Map<*, *>>()
+                val list = result["b"].shouldBeInstanceOf<List<*>>()
+                list.size shouldBe 2
+                list[0] shouldBeSameInstanceAs map["child"]
+                list[0] shouldBeSameInstanceAs result["c"]
+                list[0] shouldNotBeSameInstanceAs child
+                list[1] shouldBe "w"
+            }
+
+            test("finalizes a widened alias in a map newly created inside a Set merge") {
+                val child = sortedMapOf(1 to "one")
+                val wrapper = IterableMap(linkedMapOf("child" to child))
+                val result =
+                    decode(
+                        linkedMapOf(
+                            "a" to setOf(wrapper),
+                            "[a]" to listOf(mapOf("extra" to "value")),
+                            "b" to child,
+                            "b[new]" to "two",
+                        )
+                    )
+                val set = result["a"].shouldBeInstanceOf<Set<*>>()
+                val mergedMap = set.single().shouldBeInstanceOf<Map<*, *>>()
+                mergedMap["0"] shouldBeSameInstanceAs result["b"]
+                mergedMap["extra"] shouldBe "value"
+                set.contains(mergedMap) shouldBe true
+                child shouldBe sortedMapOf(1 to "one")
+            }
+
+            test(
+                "merges a non-list iterable into a map without renumbering holes or sharing inputs"
+            ) {
+                val shared = linkedMapOf("value" to "before")
+                val iterable = BoxIterable(listOf(Undefined(), shared))
+                val result =
+                    decode(
+                        linkedMapOf(
+                            "a" to mapOf("field" to "value"),
+                            "[a]" to iterable,
+                            "b" to shared,
+                            "b[added]" to "after",
+                        )
+                    )
+                val merged = result["a"].shouldBeInstanceOf<Map<*, *>>()
+                merged shouldBe
+                    mapOf("field" to "value", "1" to mapOf("value" to "before", "added" to "after"))
+                merged["1"] shouldBeSameInstanceAs result["b"]
+                shared shouldBe mapOf("value" to "before")
+            }
+
             test("merge flattens iterable maps into iterable targets") {
                 val target = IterableMap(mutableMapOf("name" to "keep", "drop" to Undefined()))
                 val merged = Utils.merge(target, mapOf("extra" to "value"))
@@ -1714,6 +1798,64 @@ class UtilsSpec :
                     decoded["a"] shouldBe
                         mapOf("0" to "s", key to "explicit", "9007199254740993" to "x")
                 }
+            }
+
+            test(
+                "overflow views preserve provenance on failed removal and clear it on matching removal"
+            ) {
+                val generated = "9007199254740992"
+                val overflow =
+                    decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+                val entry = SimpleEntry<Any?, Any?>(generated, "y")
+                overflow.keys.contains(generated) shouldBe true
+                overflow.values.contains("y") shouldBe true
+                overflow.entries.contains(entry) shouldBe true
+                overflow.entries.remove(SimpleEntry(generated, "wrong")) shouldBe false
+                overflow.remove(generated, "wrong") shouldBe false
+                Utils.getOverflowGeneratedIndices(overflow) shouldBe setOf(9_007_199_254_740_992L)
+                overflow.entries.remove(entry) shouldBe true
+                overflow.entries.contains(entry) shouldBe false
+                Utils.getOverflowGeneratedIndices(overflow) shouldBe emptySet<Long>()
+            }
+
+            test("clearing each backed view drops generated overflow metadata") {
+                for (view in
+                    listOf<(Utils.OverflowMap) -> MutableCollection<*>>(
+                        { it.keys },
+                        { it.entries },
+                        { it.values },
+                    )) {
+                    val overflow =
+                        decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<
+                            Utils.OverflowMap
+                        >()
+                    val entries = view(overflow)
+                    entries.size shouldBe 2
+                    entries.clear()
+                    entries.isEmpty() shouldBe true
+                    overflow.isEmpty() shouldBe true
+                    Utils.getOverflowGeneratedIndices(overflow) shouldBe emptySet<Long>()
+                }
+            }
+
+            test("compaction forgets generated overflow provenance for a removed identity key") {
+                val generated = "9007199254740992"
+                val overflow =
+                    decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+                val explicit = String(generated.toCharArray())
+                val other = IdentityHashMap<Any?, Any?>().apply { put(explicit, "explicit") }
+                val identity =
+                    Utils.merge(overflow, other).shouldBeInstanceOf<IdentityHashMap<Any?, Any?>>()
+                val generatedKey = identity.entries.single { it.value == "y" }.key
+                identity[generatedKey] = Undefined()
+
+                val compacted =
+                    decode(mapOf("a" to identity))["a"].shouldBeInstanceOf<IdentityHashMap<*, *>>()
+                compacted[explicit] shouldBe "explicit"
+                compacted.containsKey(generatedKey) shouldBe false
+                Utils.getOverflowGeneratedIndices(compacted) shouldBe emptySet<Long>()
+                Utils.getOverflowGeneratedKeyRefs(compacted) shouldBe emptySet<String>()
+                identity[generatedKey].shouldBeInstanceOf<Undefined>()
             }
 
             test(
