@@ -856,6 +856,81 @@ class MergeContractsSpec :
             result.hashCode() shouldBe 31 + System.identityHashCode(member) + "tail".hashCode()
         }
 
+        test("merged set hashing terminates when a member points to its enclosing set") {
+            val result =
+                decode(linkedMapOf("a" to setOf(mutableListOf<Any?>()), "[a]" to "tail"))["a"]
+                    .shouldBeInstanceOf<Set<*>>()
+            val member = result.filterIsInstance<MutableList<Any?>>().single()
+            member.add(result)
+
+            result.hashCode() shouldBe 31 + System.identityHashCode(result) + "tail".hashCode()
+        }
+
+        test("nested merged set hashing preserves identity and structural member hashes") {
+            val state = Utils.CopyState()
+            val cyclic = mutableListOf<Any?>()
+            cyclic.add(cyclic)
+            val inner = state.mergeSet(listOf(cyclic, listOf("acyclic"), "inner"))
+            val container = mutableListOf<Any?>()
+            val outer = state.mergeSet(listOf(container, "outer"))
+            Utils.compact(linkedMapOf("inner" to inner, "outer" to outer), copyState = state)
+            container.add(inner)
+
+            val innerHash =
+                System.identityHashCode(cyclic) + listOf("acyclic").hashCode() + "inner".hashCode()
+            inner.hashCode() shouldBe innerHash
+            outer.hashCode() shouldBe 31 + innerHash + "outer".hashCode()
+        }
+
+        test("nested scalar sets with colliding hashes deduplicate in either encounter order") {
+            val size = 1_024
+            val values = 0 until size
+            for (rightOrder in listOf(values, values.reversed())) {
+                var comparisons = 0
+                fun nested(order: IntProgression): Map<String, Set<CollidingScalar>> =
+                    mapOf(
+                        "values" to
+                            order.mapTo(LinkedHashSet()) { CollidingScalar(it) { comparisons++ } }
+                    )
+                val input = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                input.add(nested(values))
+                input.add(nested(rightOrder))
+                comparisons = 0
+
+                val result =
+                    decode(linkedMapOf("a" to input, "[a]" to "tail"))["a"].shouldBeInstanceOf<
+                        Set<*>
+                    >()
+                val decodeComparisons = comparisons
+                result.size shouldBe 2
+                result
+                    .filterIsInstance<Map<*, *>>()
+                    .single()["values"]
+                    .shouldBeInstanceOf<Set<*>>()
+                    .size shouldBe size
+                (decodeComparisons < 32 * size) shouldBe true
+            }
+        }
+
+        test("nested sets distinguish different members with the same total hash") {
+            val nested = setOf(mapOf("a" to "a"), listOf(-31))
+            val equal = setOf(listOf(-31), mapOf("a" to "a"))
+            val differentMember = setOf(mapOf("b" to "b"), listOf(-31))
+            val differentBuckets = setOf(listOf(-30), listOf(-32))
+            val scalars = setOf(-1, 1)
+            val differentScalars = setOf(-2, 2)
+            val values =
+                listOf(nested, equal, differentMember, differentBuckets, scalars, differentScalars)
+            values.map { it.hashCode() }.distinct() shouldBe listOf(0)
+
+            val state = Utils.CopyState()
+            val merged = state.mergeSet(values.map { mapOf("values" to it) })
+            Utils.compact(linkedMapOf("a" to merged), copyState = state)
+
+            merged.size shouldBe 5
+            for (value in values) merged.contains(mapOf("values" to value)) shouldBe true
+        }
+
         test("keeps equal right-hand Set candidates until alias updates finish") {
             val state = Utils.CopyState()
             val first = linkedMapOf("item" to "old")
@@ -881,27 +956,23 @@ class MergeContractsSpec :
         }
 
         test("a comparator-compatible sorted merge probes its key policy only once") {
-            var comparisons = 0
+            val flat = (1..128).associate { "field$it" to "value$it" }
+            val firstKey = flat.keys.first()
+            var leftPrimings = 0
             val comparator =
                 Comparator<Any?> { a, b ->
-                    comparisons++
+                    if (a == firstKey && b == firstKey) leftPrimings++
                     a.toString().compareTo(b.toString())
                 }
-            val flat = (1..128).associate { "field$it" to "value$it" }
             val sorted = TreeMap<Any?, Any?>(comparator).apply { put("tail", "last") }
-            comparisons = 0
-            val expected = Utils.merge(flat, sorted).shouldBeInstanceOf<SortedMap<*, *>>()
-            val oneProbe = comparisons
-            comparisons = 0
 
             val result = decode(linkedMapOf("a" to flat, "[a]" to sorted, "alias" to flat))
             val map = result["a"].shouldBeInstanceOf<SortedMap<*, *>>()
-            val decodeComparisons = comparisons
-            map shouldBe expected
+            // TreeMap compares the first left key with itself when priming the probe and result.
+            leftPrimings shouldBe 2
+            map shouldBe flat + sorted
             map.comparator() shouldBeSameInstanceAs comparator
             result["alias"] shouldBeSameInstanceAs map
-            // Decode also copies the single right entry and combines its outer key.
-            (decodeComparisons <= oneProbe + 4) shouldBe true
         }
 
         test("auxiliary map metadata associates and removes equal containers by reference") {
@@ -924,4 +995,19 @@ private class EqualLabel(val label: String, val order: Int) {
     override fun equals(other: Any?): Boolean = other is EqualLabel && label == other.label
 
     override fun hashCode(): Int = label.hashCode()
+}
+
+private class CollidingScalar(private val value: Int, private val onCompare: () -> Unit) :
+    Comparable<CollidingScalar> {
+    override fun compareTo(other: CollidingScalar): Int {
+        onCompare()
+        return value.compareTo(other.value)
+    }
+
+    override fun equals(other: Any?): Boolean {
+        onCompare()
+        return other is CollidingScalar && value == other.value
+    }
+
+    override fun hashCode(): Int = 0
 }

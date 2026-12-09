@@ -330,12 +330,20 @@ internal object Utils {
         private val active = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
 
         private val hash =
-            DeepRecursiveFunction<Any?, Int> { value ->
+            DeepRecursiveFunction<Any?, Int> { element ->
+                val value =
+                    when (element) {
+                        is SingletonValueKey -> element.value
+                        is SetContentKey -> element.value
+                        else -> element
+                    }
                 if (value == null) return@DeepRecursiveFunction 0
                 memo[value]?.let {
                     return@DeepRecursiveFunction it
                 }
-                val shape = collectionShape(value) ?: return@DeepRecursiveFunction value.hashCode()
+                val shape =
+                    if (value is MergedSet) CollectionShape.SET
+                    else collectionShape(value) ?: return@DeepRecursiveFunction value.hashCode()
                 // Indexing already excludes cycles. Guard the public hash operation as well in
                 // case a caller mutates an acyclic member after insertion.
                 if (!active.add(value)) return@DeepRecursiveFunction System.identityHashCode(value)
@@ -348,8 +356,11 @@ internal object Utils {
                         }
                     CollectionShape.LIST ->
                         for (item in value as List<*>) result = 31 * result + callRecursive(item)
-                    CollectionShape.SET ->
-                        for (item in value as Set<*>) result += callRecursive(item)
+                    CollectionShape.SET -> {
+                        // The index keys encode which members contribute identity hashes.
+                        val members = if (value is MergedSet) value.indexKeys() else value as Set<*>
+                        for (member in members) result += callRecursive(member)
+                    }
                 }
                 active.remove(value)
                 memo[value] = result
@@ -401,20 +412,26 @@ internal object Utils {
                         CollectionShape.SET -> {
                             val first = a as Set<*>
                             val second = b as Set<*>
-                            if (first.size != second.size) {
-                                false
-                            } else {
-                                val byHash = HashMap<Int, MutableList<Any?>>()
-                                for (item in first) byHash
-                                    .getOrPut(hashes.of(item)) { ArrayList() }
-                                    .add(item)
-                                second.all { item ->
-                                    val bucket = byHash[hashes.of(item)] ?: return@all false
-                                    val match = bucket.indexOfFirst { callRecursive(item to it) }
-                                    if (match < 0) false
-                                    else {
-                                        bucket.removeAt(match)
-                                        true
+                            when {
+                                first.size != second.size -> false
+                                first.none(::isContainerForCycleGuard) &&
+                                    second.none(::isContainerForCycleGuard) ->
+                                    first.containsAll(second)
+                                else -> {
+                                    val byHash = HashMap<Int, MutableList<Any?>>()
+                                    for (item in first) byHash
+                                        .getOrPut(hashes.of(item)) { ArrayList() }
+                                        .add(item)
+                                    second.all { item ->
+                                        val bucket = byHash[hashes.of(item)] ?: return@all false
+                                        val match = bucket.indexOfFirst {
+                                            callRecursive(item to it)
+                                        }
+                                        if (match < 0) false
+                                        else {
+                                            bucket.removeAt(match)
+                                            true
+                                        }
                                     }
                                 }
                             }
@@ -533,16 +550,9 @@ internal object Utils {
             return index.keys.remove(lookupKey(element, index))
         }
 
-        override fun hashCode(): Int {
-            val hashes = SetContentHashes()
-            return currentIndex().keys.sumOf { key ->
-                when (key) {
-                    is SingletonValueKey -> hashes.of(key.value)
-                    is SetContentKey -> hashes.of(key.value)
-                    else -> key?.hashCode() ?: 0
-                }
-            }
-        }
+        fun indexKeys(): Set<Any?> = currentIndex().keys
+
+        override fun hashCode(): Int = SetContentHashes().of(this)
 
         fun finalizeMembers(reachesCycle: (Any?) -> Boolean) {
             singletonKeyMode = candidates.size == 1
