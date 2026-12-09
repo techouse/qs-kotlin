@@ -255,7 +255,7 @@ class EncoderInternalSpec :
             }
 
             it(
-                "returns empty suffix for empty non-collection iterable when allowEmptyLists enabled"
+                "returns empty suffix for empty non-collection iterable when allowEmptyLists enabled",
             ) {
                 val result =
                     Encoder.encode(
@@ -469,7 +469,7 @@ class EncoderInternalSpec :
             }
 
             it(
-                "preserves allowDots + encodeDotInKeys in linear chains without re-encoding separator dots"
+                "preserves allowDots + encodeDotInKeys in linear chains without re-encoding separator dots",
             ) {
                 val data = mapOf("k.v" to mapOf("n.m" to "x"))
 

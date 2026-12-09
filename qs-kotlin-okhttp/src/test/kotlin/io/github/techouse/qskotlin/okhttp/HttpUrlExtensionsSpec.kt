@@ -53,9 +53,9 @@ class HttpUrlExtensionsSpec :
                         mapOf(
                             "filter" to
                                 mapOf(
-                                    "where" to mapOf("name" to "John", "age" to mapOf("gte" to 30))
-                                )
-                        )
+                                    "where" to mapOf("name" to "John", "age" to mapOf("gte" to 30)),
+                                ),
+                        ),
                     )
                     .build()
 
@@ -85,8 +85,8 @@ class HttpUrlExtensionsSpec :
                                 listOf(
                                     mapOf("id" to 1, "name" to "first"),
                                     mapOf("id" to 2, "name" to "second"),
-                                )
-                        )
+                                ),
+                        ),
                     )
                     .build()
 

@@ -157,7 +157,7 @@ class DecodeOptionsSpec :
         val charsets = listOf(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1)
 
         describe(
-            "DecodeOptions.defaultDecode: KEY protects encoded dots prior to percent-decoding"
+            "DecodeOptions.defaultDecode: KEY protects encoded dots prior to percent-decoding",
         ) {
             it("KEY maps %2E/%2e inside brackets to '.' when allowDots=true (UTF-8/ISO-8859-1)") {
                 for (cs in charsets) {
@@ -168,7 +168,7 @@ class DecodeOptionsSpec :
             }
 
             it(
-                "KEY maps %2E outside brackets to '.' when allowDots=true; independent of decodeDotInKeys (UTF-8/ISO)"
+                "KEY maps %2E outside brackets to '.' when allowDots=true; independent of decodeDotInKeys (UTF-8/ISO)",
             ) {
                 for (cs in charsets) {
                     val opts1 = DecodeOptions(allowDots = true, decodeDotInKeys = false)
@@ -194,7 +194,7 @@ class DecodeOptionsSpec :
             }
 
             it(
-                "KEY outside %2E decodes to '.' when allowDots=false (no protection outside brackets)"
+                "KEY outside %2E decodes to '.' when allowDots=false (no protection outside brackets)",
             ) {
                 for (cs in charsets) {
                     val opts = DecodeOptions(allowDots = false)
@@ -206,7 +206,7 @@ class DecodeOptionsSpec :
 
         describe("DecodeOptions: allowDots / decodeDotInKeys interplay") {
             it(
-                "decodeDotInKeys=true implies getAllowDots=true when allowDots not explicitly false"
+                "decodeDotInKeys=true implies getAllowDots=true when allowDots not explicitly false",
             ) {
                 val opts = DecodeOptions(decodeDotInKeys = true)
                 opts.getAllowDots shouldBe true
@@ -228,7 +228,7 @@ class DecodeOptionsSpec :
             }
 
             it(
-                "DecodeKey decodes percent sequences like values (allowDots=true, decodeDotInKeys=false)"
+                "DecodeKey decodes percent sequences like values (allowDots=true, decodeDotInKeys=false)",
             ) {
                 val opts = DecodeOptions(allowDots = true, decodeDotInKeys = false)
                 opts.decode("a%2Eb", StandardCharsets.UTF_8, DecodeKind.KEY) shouldBe "a.b"
@@ -254,7 +254,7 @@ class DecodeOptionsSpec :
                             Decoder { s, _, kind ->
                                 calls += (s to (kind ?: DecodeKind.VALUE))
                                 s // echo back
-                            }
+                            },
                     )
 
                 opts.decode("x", StandardCharsets.UTF_8, DecodeKind.KEY) shouldBe "x"
@@ -288,7 +288,8 @@ class DecodeOptionsSpec :
             it("copy() preserves and overrides the decoder") {
                 val original =
                     DecodeOptions(
-                        decoder = Decoder { s, _, k -> s?.let { "K:${k ?: DecodeKind.VALUE}:$it" } }
+                        decoder =
+                            Decoder { s, _, k -> s?.let { "K:${k ?: DecodeKind.VALUE}:$it" } },
                     )
 
                 // Copy without overrides preserves decoder
@@ -300,7 +301,7 @@ class DecodeOptionsSpec :
                 val copy2 =
                     original.copy(
                         decoder =
-                            Decoder { s, _, k -> s?.let { "K2:${k ?: DecodeKind.VALUE}:$it" } }
+                            Decoder { s, _, k -> s?.let { "K2:${k ?: DecodeKind.VALUE}:$it" } },
                     )
                 copy2.decode("v", StandardCharsets.UTF_8, DecodeKind.VALUE) shouldBe "K2:VALUE:v"
                 copy2.decode("k", StandardCharsets.UTF_8, DecodeKind.KEY) shouldBe "K2:KEY:k"
@@ -321,7 +322,7 @@ class DecodeOptionsSpec :
             }
 
             it(
-                "copy() to an inconsistent combination (allowDots=false with decodeDotInKeys=true) throws"
+                "copy() to an inconsistent combination (allowDots=false with decodeDotInKeys=true) throws",
             ) {
                 val original = DecodeOptions(decodeDotInKeys = true)
                 shouldThrow<IllegalArgumentException> { original.copy(allowDots = false) }

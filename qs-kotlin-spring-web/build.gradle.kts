@@ -43,7 +43,7 @@ publishing {
             pom {
                 name.set("qs-kotlin-spring-web")
                 description.set(
-                    "Spring Web UriComponentsBuilder integration for qs-kotlin nested query string encoding."
+                    "Spring Web UriComponentsBuilder integration for qs-kotlin nested query string encoding.",
                 )
                 url.set("https://techouse.github.io/qs-kotlin/")
                 inceptionYear.set("2025")

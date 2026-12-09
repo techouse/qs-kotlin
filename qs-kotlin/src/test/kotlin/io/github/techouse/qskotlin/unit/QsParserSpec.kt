@@ -102,11 +102,11 @@ class QsParserSpec :
                                             mapOf(
                                                 "d" to
                                                     mapOf(
-                                                        "e" to mapOf("f" to mapOf("[g][h]" to "i"))
-                                                    )
-                                            )
-                                    )
-                            )
+                                                        "e" to mapOf("f" to mapOf("[g][h]" to "i")),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
                     )
 
                 decode("a[b][c]=d", optionsDepth1) shouldBe
@@ -267,7 +267,7 @@ class QsParserSpec :
                 decode("foo[0][a]=a&foo[0][b]=b&foo[1][a]=aa&foo[1][b]=bb", options) shouldBe
                     mapOf(
                         "foo" to
-                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb"))
+                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb")),
                     )
             }
 
@@ -310,7 +310,7 @@ class QsParserSpec :
                 decode("foo[0].a=a&foo[0].b=b&foo[1].a=aa&foo[1].b=bb", optionsAllowDots) shouldBe
                     mapOf(
                         "foo" to
-                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb"))
+                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb")),
                     )
             }
 
@@ -401,7 +401,7 @@ class QsParserSpec :
                             listOf(
                                 null,
                                 listOf(null, null, listOf(null, null, null, mapOf("c" to "1"))),
-                            )
+                            ),
                     )
 
                 decode("a[1][2][3][c][1]=1", optionsAllowSparse) shouldBe
@@ -414,7 +414,7 @@ class QsParserSpec :
                                     null,
                                     listOf(null, null, null, mapOf("c" to listOf(null, "1"))),
                                 ),
-                            )
+                            ),
                     )
             }
 
@@ -427,7 +427,7 @@ class QsParserSpec :
                 ) shouldBe
                     mapOf(
                         "filter" to
-                            listOf(listOf("int1", "=", "77"), "and", listOf("int2", "=", "8"))
+                            listOf(listOf("int1", "=", "77"), "and", listOf("int2", "=", "8")),
                     )
             }
 
@@ -717,7 +717,7 @@ class QsParserSpec :
                             mapOf(
                                 "name" to mapOf(":eq" to "John"),
                                 "age" to mapOf(":ge" to "18", ":le" to "60"),
-                            )
+                            ),
                     )
             }
         }
@@ -1093,7 +1093,7 @@ class QsParserSpec :
                 val expected1 =
                     mapOf(
                         "foo" to
-                            mapOf("0" to "bar", "1" to mapOf("first" to "123"), "second" to "456")
+                            mapOf("0" to "bar", "1" to mapOf("first" to "123"), "second" to "456"),
                     )
                 Utils.merge(d1, d2) shouldBe expected1
 

@@ -43,7 +43,7 @@ publishing {
             pom {
                 name.set("qs-kotlin-okhttp")
                 description.set(
-                    "OkHttp HttpUrl integration for qs-kotlin nested query string encoding."
+                    "OkHttp HttpUrl integration for qs-kotlin nested query string encoding.",
                 )
                 url.set("https://techouse.github.io/qs-kotlin/")
                 inceptionYear.set("2025")

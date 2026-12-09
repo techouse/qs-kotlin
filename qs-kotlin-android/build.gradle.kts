@@ -52,7 +52,7 @@ afterEvaluate {
                 pom {
                     name.set("qs-kotlin-android")
                     description.set(
-                        "Android (AAR) wrapper for qs-kotlin — query string encoding/decoding ported from qs (JS)."
+                        "Android (AAR) wrapper for qs-kotlin — query string encoding/decoding ported from qs (JS).",
                     )
                     url.set("https://techouse.github.io/qs-kotlin/")
                     inceptionYear.set("2025")
@@ -67,7 +67,7 @@ afterEvaluate {
                         url.set("https://github.com/techouse/qs-kotlin")
                         connection.set("scm:git:https://github.com/techouse/qs-kotlin.git")
                         developerConnection.set(
-                            "scm:git:ssh://git@github.com/techouse/qs-kotlin.git"
+                            "scm:git:ssh://git@github.com/techouse/qs-kotlin.git",
                         )
                         tag.set("HEAD")
                     }

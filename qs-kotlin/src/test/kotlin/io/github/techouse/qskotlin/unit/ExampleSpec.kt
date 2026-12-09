@@ -58,12 +58,13 @@ class ExampleSpec :
                                                         mapOf(
                                                             "e" to
                                                                 mapOf(
-                                                                    "f" to mapOf("[g][h][i]" to "j")
-                                                                )
-                                                        )
-                                                )
-                                        )
-                                )
+                                                                    "f" to
+                                                                        mapOf("[g][h][i]" to "j"),
+                                                                ),
+                                                        ),
+                                                ),
+                                        ),
+                                ),
                         )
                 }
 
@@ -250,7 +251,7 @@ class ExampleSpec :
                 encode(
                     mapOf("a" to mapOf("b" to "č")),
                     EncodeOptions(
-                        encoder = { str, _, _ -> if (str == "č") "c" else str.toString() }
+                        encoder = { str, _, _ -> if (str == "č") "c" else str.toString() },
                     ),
                 ) shouldBe "a[b]=c"
             }
@@ -411,7 +412,7 @@ class ExampleSpec :
             }
 
             it(
-                "does not distinguish between parameters with and without equal signs when decoding"
+                "does not distinguish between parameters with and without equal signs when decoding",
             ) {
                 // Decoding does not distinguish between parameters with and without equal signs.
                 // Both are converted to empty strings.
@@ -419,7 +420,7 @@ class ExampleSpec :
             }
 
             it(
-                "can distinguish between null values and empty strings using strictNullHandling flag"
+                "can distinguish between null values and empty strings using strictNullHandling flag",
             ) {
                 // To distinguish between null values and empty Strings use the
                 // EncodeOptions.strictNullHandling flag.
@@ -484,7 +485,7 @@ class ExampleSpec :
                                 "hello" -> "%68%65%6c%6c%6f"
                                 else -> str.toString()
                             }
-                        }
+                        },
                     ),
                 ) shouldBe "%61=%68%65%6c%6c%6f"
             }
@@ -501,7 +502,7 @@ class ExampleSpec :
                                     "%68%65%6c%6c%6f" -> "hello"
                                     else -> str
                                 }
-                            }
+                            },
                     ),
                 ) shouldBe mapOf("a" to "hello")
             }

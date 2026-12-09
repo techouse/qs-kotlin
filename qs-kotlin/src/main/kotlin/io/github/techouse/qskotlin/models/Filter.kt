@@ -35,7 +35,7 @@ sealed interface Filter
  */
 class FunctionFilter(
     /** Function invoked for every key/value; return `null` to exclude the entry. */
-    val function: (String, Any?) -> Any?
+    val function: (String, Any?) -> Any?,
 ) : Filter {
     /**
      * Java-friendly constructor accepting a {@link java.util.function.BiFunction}.

@@ -190,12 +190,11 @@ public class EncodeOptionsInteropTest {
     m.put("b", 2);
     m.put("c", 3);
     FunctionFilter fn =
-        FunctionFilter.from(
-            (key, value) -> {
-              if ("b".equals(key)) return Undefined.Companion.invoke();
-              if ("c".equals(key)) return 42; // transform
-              return value;
-            });
+        FunctionFilter.from((key, value) -> {
+          if ("b".equals(key)) return Undefined.Companion.invoke();
+          if ("c".equals(key)) return 42; // transform
+          return value;
+        });
     String out = QS.encode(m, EncodeOptions.builder().filter(fn).build());
     // b removed, c transformed
     assertTrue(out.contains("a=1"));

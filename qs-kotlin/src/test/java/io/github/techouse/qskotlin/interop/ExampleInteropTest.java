@@ -302,20 +302,19 @@ final class ExampleInteropTest {
     innerE.put("g", List.of(2));
     input.put("e", innerE);
     FunctionFilter fn =
-        FunctionFilter.from(
-            (k, v) ->
-                switch (k) {
-                  case "b" -> Undefined.Companion.invoke();
-                  case "e[f]" -> {
-                    assertNotNull(v);
-                    yield ((Instant) v).toEpochMilli();
-                  }
-                  case "e[g][0]" -> {
-                    assertNotNull(v);
-                    yield ((Number) v).intValue() * 2;
-                  }
-                  default -> v;
-                });
+        FunctionFilter.from((k, v) ->
+            switch (k) {
+              case "b" -> Undefined.Companion.invoke();
+              case "e[f]" -> {
+                assertNotNull(v);
+                yield ((Instant) v).toEpochMilli();
+              }
+              case "e[g][0]" -> {
+                assertNotNull(v);
+                yield ((Number) v).intValue() * 2;
+              }
+              default -> v;
+            });
     EncodeOptions optsFn =
         EncodeOptions.builder().listFormat(ListFormat.INDICES).encode(false).filter(fn).build();
     assertEquals("a=b&c=d&e[f]=123&e[g][0]=4", QS.encode(input, optsFn));
@@ -563,11 +562,10 @@ final class ExampleInteropTest {
     assertNotNull(fromColl);
 
     FunctionFilter fn =
-        FunctionFilter.from(
-            (key, value) -> {
-              if ("b".equals(key)) return Undefined.Companion.invoke();
-              return value;
-            });
+        FunctionFilter.from((key, value) -> {
+          if ("b".equals(key)) return Undefined.Companion.invoke();
+          return value;
+        });
     assertNotNull(fn);
   }
 

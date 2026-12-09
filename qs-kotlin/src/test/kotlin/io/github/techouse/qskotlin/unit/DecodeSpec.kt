@@ -250,16 +250,17 @@ class DecodeSpec :
                                                 "first" to
                                                     mapOf("godly" to mapOf("name" to "John")),
                                                 "last" to "Doe",
-                                            )
-                                    )
-                            )
+                                            ),
+                                    ),
+                            ),
                     )
                 decode(
                     "name%252Eobj%252Esubobject.first%252Egodly%252Ename=John&name%252Eobj%252Esubobject.last=Doe",
                     DecodeOptions(allowDots = true, decodeDotInKeys = true),
                 ) shouldBe
                     mapOf(
-                        "name.obj.subobject" to mapOf("first.godly.name" to "John", "last" to "Doe")
+                        "name.obj.subobject" to
+                            mapOf("first.godly.name" to "John", "last" to "Doe"),
                     )
                 decode("name%252Eobj.first=John&name%252Eobj.last=Doe") shouldBe
                     mapOf("name%2Eobj.first" to "John", "name%2Eobj.last" to "Doe")
@@ -274,14 +275,15 @@ class DecodeSpec :
             }
 
             it(
-                "should decode dot in key of map, and allow enabling dot notation when decodeDotInKeys is set to true and allowDots is undefined"
+                "should decode dot in key of map, and allow enabling dot notation when decodeDotInKeys is set to true and allowDots is undefined",
             ) {
                 decode(
                     "name%252Eobj%252Esubobject.first%252Egodly%252Ename=John&name%252Eobj%252Esubobject.last=Doe",
                     DecodeOptions(decodeDotInKeys = true),
                 ) shouldBe
                     mapOf(
-                        "name.obj.subobject" to mapOf("first.godly.name" to "John", "last" to "Doe")
+                        "name.obj.subobject" to
+                            mapOf("first.godly.name" to "John", "last" to "Doe"),
                     )
             }
 
@@ -327,11 +329,11 @@ class DecodeSpec :
                                             mapOf(
                                                 "d" to
                                                     mapOf(
-                                                        "e" to mapOf("f" to mapOf("[g][h]" to "i"))
-                                                    )
-                                            )
-                                    )
-                            )
+                                                        "e" to mapOf("f" to mapOf("[g][h]" to "i")),
+                                                    ),
+                                            ),
+                                    ),
+                            ),
                     )
             }
 
@@ -465,7 +467,7 @@ class DecodeSpec :
                 decode("foo[0][a]=a&foo[0][b]=b&foo[1][a]=aa&foo[1][b]=bb") shouldBe
                     mapOf(
                         "foo" to
-                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb"))
+                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb")),
                     )
             }
 
@@ -502,7 +504,7 @@ class DecodeSpec :
                 ) shouldBe
                     mapOf(
                         "foo" to
-                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb"))
+                            listOf(mapOf("a" to "a", "b" to "b"), mapOf("a" to "aa", "b" to "bb")),
                     )
             }
 
@@ -578,7 +580,7 @@ class DecodeSpec :
                 val expected =
                     mapOf(
                         "filter" to
-                            listOf(listOf("int1", "=", "77"), "and", listOf("int2", "=", "8"))
+                            listOf(listOf("int1", "=", "77"), "and", listOf("int2", "=", "8")),
                     )
                 decode(encoded) shouldBe expected
             }
@@ -701,7 +703,7 @@ class DecodeSpec :
             }
 
             it(
-                "parses brackets holds list of lists when having two parts of strings with comma as list divider"
+                "parses brackets holds list of lists when having two parts of strings with comma as list divider",
             ) {
                 decode("foo[]=1,2,3&foo[]=4,5,6", DecodeOptions(comma = true)) shouldBe
                     mapOf("foo" to listOf(listOf("1", "2", "3"), listOf("4", "5", "6")))
@@ -714,7 +716,7 @@ class DecodeSpec :
             }
 
             it(
-                "parses comma delimited list while having percent-encoded comma treated as normal text"
+                "parses comma delimited list while having percent-encoded comma treated as normal text",
             ) {
                 decode("foo=a%2Cb", DecodeOptions(comma = true)) shouldBe mapOf("foo" to "a,b")
                 decode("foo=a%2C%20b,d", DecodeOptions(comma = true)) shouldBe
@@ -735,14 +737,14 @@ class DecodeSpec :
                     mapOf(
                         "user[name]" to mapOf("pop[bob]" to mapOf("test" to 3)),
                         "user[email]" to null,
-                    )
+                    ),
                 ) shouldBe
                     mapOf(
                         "user" to
                             mapOf(
                                 "name" to mapOf("pop[bob]" to mapOf("test" to 3)),
                                 "email" to null,
-                            )
+                            ),
                     )
             }
 
@@ -943,7 +945,7 @@ class DecodeSpec :
                 val urlEncodedNumSmiley = "%26%239786%3B"
 
                 it(
-                    "prefers an utf-8 charset specified by the utf8 sentinel to a default charset of iso-8859-1"
+                    "prefers an utf-8 charset specified by the utf8 sentinel to a default charset of iso-8859-1",
                 ) {
                     decode(
                         "utf8=$urlEncodedCheckmarkInUtf8&$urlEncodedOSlashInUtf8=$urlEncodedOSlashInUtf8",
@@ -955,7 +957,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "prefers an iso-8859-1 charset specified by the utf8 sentinel to a default charset of utf-8"
+                    "prefers an iso-8859-1 charset specified by the utf8 sentinel to a default charset of utf-8",
                 ) {
                     decode(
                         "utf8=$urlEncodedNumCheckmark&$urlEncodedOSlashInUtf8=$urlEncodedOSlashInUtf8",
@@ -964,7 +966,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "does not require the utf8 sentinel to be defined before the parameters whose decoding it affects"
+                    "does not require the utf8 sentinel to be defined before the parameters whose decoding it affects",
                 ) {
                     decode(
                         "a=$urlEncodedOSlashInUtf8&utf8=$urlEncodedNumCheckmark",
@@ -987,7 +989,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "uses the utf8 sentinel to switch to iso-8859-1 when no default charset is given"
+                    "uses the utf8 sentinel to switch to iso-8859-1 when no default charset is given",
                 ) {
                     decode(
                         "utf8=$urlEncodedNumCheckmark&$urlEncodedOSlashInUtf8=$urlEncodedOSlashInUtf8",
@@ -1006,7 +1008,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "handles a custom decoder returning `null`, in the `iso-8859-1` charset, when `interpretNumericEntities`"
+                    "handles a custom decoder returning `null`, in the `iso-8859-1` charset, when `interpretNumericEntities`",
                 ) {
                     val decoder = Decoder { str, charset, _ ->
                         if (!str.isNullOrEmpty()) Utils.decode(str, charset) else null
@@ -1023,7 +1025,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "does not interpret numeric entities in iso-8859-1 when `interpretNumericEntities` is absent"
+                    "does not interpret numeric entities in iso-8859-1 when `interpretNumericEntities` is absent",
                 ) {
                     decode(
                         "foo=$urlEncodedNumSmiley",
@@ -1032,7 +1034,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "`interpretNumericEntities` with comma:true and iso-8859-1 charset preserves comma lists"
+                    "`interpretNumericEntities` with comma:true and iso-8859-1 charset preserves comma lists",
                 ) {
                     decode(
                         "b&a[]=1,$urlEncodedNumSmiley",
@@ -1045,7 +1047,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "does not interpret numeric entities when the charset is utf-8, even when `interpretNumericEntities`"
+                    "does not interpret numeric entities when the charset is utf-8, even when `interpretNumericEntities`",
                 ) {
                     decode(
                         "foo=$urlEncodedNumSmiley",
@@ -1276,7 +1278,7 @@ class DecodeSpec :
                                 "4" to "4",
                                 "5" to "5",
                                 "6" to "6",
-                            )
+                            ),
                     )
             }
 
@@ -1352,7 +1354,7 @@ class DecodeSpec :
                                 "3" to "4",
                                 "4" to "5",
                                 "5" to "6",
-                            )
+                            ),
                     )
 
                 decode("a=1,2,3&a=4,5", DecodeOptions(comma = true, listLimit = 2)) shouldBe
@@ -1494,7 +1496,7 @@ class DecodeSpec :
 
         describe("encoded dot behavior in keys (%2E / %2e) - comprehensive coverage") {
             it(
-                "allowDots=false, decodeDotInKeys=false: encoded dots decode to literal '.'; no dot-splitting"
+                "allowDots=false, decodeDotInKeys=false: encoded dots decode to literal '.'; no dot-splitting",
             ) {
                 decode(
                     "a%2Eb=c",
@@ -1507,7 +1509,7 @@ class DecodeSpec :
             }
 
             it(
-                "allowDots=true, decodeDotInKeys=false: double-encoded dots are preserved inside segments; encoded and plain dots split"
+                "allowDots=true, decodeDotInKeys=false: double-encoded dots are preserved inside segments; encoded and plain dots split",
             ) {
                 // Plain dot splits
                 decode("a.b=c", DecodeOptions(allowDots = true, decodeDotInKeys = false)) shouldBe
@@ -1525,7 +1527,7 @@ class DecodeSpec :
             }
 
             it(
-                "allowDots=true, decodeDotInKeys=true: encoded dots become literal '.' inside a segment (no extra split)"
+                "allowDots=true, decodeDotInKeys=true: encoded dots become literal '.' inside a segment (no extra split)",
             ) {
                 decode(
                     "name%252Eobj.first=John",
@@ -1598,7 +1600,7 @@ class DecodeSpec :
 
             describe("C# parity: encoded dot behavior in keys (%2E / %2e)") {
                 it(
-                    "top-level: allowDots=true, decodeDotInKeys=true → plain dot splits; encoded dot also splits (upper/lower)"
+                    "top-level: allowDots=true, decodeDotInKeys=true → plain dot splits; encoded dot also splits (upper/lower)",
                 ) {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
 
@@ -1608,7 +1610,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "top-level: allowDots=true, decodeDotInKeys=false → encoded dot also splits (upper/lower)"
+                    "top-level: allowDots=true, decodeDotInKeys=false → encoded dot also splits (upper/lower)",
                 ) {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = false)
 
@@ -1630,7 +1632,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "bracket segment: when decodeDotInKeys=false, percent-decoding inside brackets yields '.' (case-insensitive)"
+                    "bracket segment: when decodeDotInKeys=false, percent-decoding inside brackets yields '.' (case-insensitive)",
                 ) {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = false)
 
@@ -1644,7 +1646,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "latin1: allowDots=true, decodeDotInKeys=true behaves like UTF-8 for top-level & bracket segment"
+                    "latin1: allowDots=true, decodeDotInKeys=true behaves like UTF-8 for top-level & bracket segment",
                 ) {
                     val opt =
                         DecodeOptions(
@@ -1658,7 +1660,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "latin1: allowDots=true, decodeDotInKeys=false also splits top-level and decodes inside brackets"
+                    "latin1: allowDots=true, decodeDotInKeys=false also splits top-level and decodes inside brackets",
                 ) {
                     val opt =
                         DecodeOptions(
@@ -1683,7 +1685,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "mixed-case encoded brackets + encoded dot after brackets (allowDots=true, decodeDotInKeys=true)"
+                    "mixed-case encoded brackets + encoded dot after brackets (allowDots=true, decodeDotInKeys=true)",
                 ) {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
 
@@ -1705,7 +1707,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "mixed-case encoded brackets + encoded dot with allowDots=false & decodeDotInKeys=true throws"
+                    "mixed-case encoded brackets + encoded dot with allowDots=false & decodeDotInKeys=true throws",
                 ) {
                     shouldThrow<IllegalArgumentException> {
                         decode(
@@ -1726,7 +1728,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "top-level encoded dot does not split when allowDots=false, decodeDotInKeys=false"
+                    "top-level encoded dot does not split when allowDots=false, decodeDotInKeys=false",
                 ) {
                     val opt = DecodeOptions(allowDots = false, decodeDotInKeys = false)
                     decode("a%2Eb=c", opt) shouldBe mapOf("a.b" to "c")
@@ -1745,7 +1747,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "top-level lowercase encoded dot splits when allowDots=true (decodeDotInKeys=false)"
+                    "top-level lowercase encoded dot splits when allowDots=true (decodeDotInKeys=false)",
                 ) {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = false)
                     decode("a%2eb=c", opt) shouldBe mapOf("a" to mapOf("b" to "c"))
@@ -1763,7 +1765,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "bracket segment: encoded dot mapped to '.' (allowDots=true, decodeDotInKeys=true)"
+                    "bracket segment: encoded dot mapped to '.' (allowDots=true, decodeDotInKeys=true)",
                 ) {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
                     decode("a[%2E]=x", opt) shouldBe mapOf("a" to mapOf("." to "x"))
@@ -1820,7 +1822,7 @@ class DecodeSpec :
             }
 
             it(
-                "bracketed input, depth=2: collect two groups, wrap remainder as a single synthetic segment"
+                "bracketed input, depth=2: collect two groups, wrap remainder as a single synthetic segment",
             ) {
                 // "a[b][c][d]" with maxDepth=2 -> ["a", "[b]", "[c]", "[[d]]"]
                 val segs =
@@ -1834,7 +1836,7 @@ class DecodeSpec :
             }
 
             it(
-                "unterminated bracket group: do not throw even with strictDepth=true; wrap raw remainder"
+                "unterminated bracket group: do not throw even with strictDepth=true; wrap raw remainder",
             ) {
                 // Unterminated after first '[': "a[b[c" -> ["a", "[[b[c]"]
                 val segs =
@@ -1952,7 +1954,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "comma-separated values over listLimit convert to a map when throwOnLimitExceeded=false"
+                    "comma-separated values over listLimit convert to a map when throwOnLimitExceeded=false",
                 ) {
                     decode(
                         "a=1,2,3,4",
@@ -2028,7 +2030,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "allows scalars and empty lists at listLimit <= 0 while rejecting non-empty lists (U16)"
+                    "allows scalars and empty lists at listLimit <= 0 while rejecting non-empty lists (U16)",
                 ) {
                     for (limit in listOf(0, -1)) {
                         val strict = DecodeOptions(listLimit = limit, throwOnLimitExceeded = true)
@@ -2053,7 +2055,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "gates existing list length on COMBINE/[] while still enforcing incoming comma limits (U16)"
+                    "gates existing list length on COMBINE/[] while still enforcing incoming comma limits (U16)",
                 ) {
                     decode(
                         "a=x,y&a=z",
@@ -2089,7 +2091,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "preserves comma lists, falsy custom values, and overflow maps under interpretNumericEntities (U17)"
+                    "preserves comma lists, falsy custom values, and overflow maps under interpretNumericEntities (U17)",
                 ) {
                     val isoEntities =
                         DecodeOptions(
@@ -2145,7 +2147,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "strips wrapping brackets at depth=0 only when both '[' and ']' wrap the key (U20)"
+                    "strips wrapping brackets at depth=0 only when both '[' and ']' wrap the key (U20)",
                 ) {
                     decode("[a]=b", DecodeOptions(depth = 0)) shouldBe mapOf("a" to "b")
                     decode("[]=x", DecodeOptions(depth = 0)) shouldBe mapOf("0" to "x")
@@ -2188,15 +2190,15 @@ class DecodeSpec :
             }
 
             describe(
-                "qs v6.17.1 conflict tracking, limited pairs, sparse merge, boundaries, and copyInput"
+                "qs v6.17.1 conflict tracking, limited pairs, sparse merge, boundaries, and copyInput",
             ) {
                 it(
-                    "bounds alternating strictMerge conflicts and preserves overflow precedence (U1)"
+                    "bounds alternating strictMerge conflicts and preserves overflow precedence (U1)",
                 ) {
                     decode("a[z]=o&a=p&a[y]=q&[a]=r") shouldBe
                         mapOf(
                             "a" to
-                                mapOf("0" to mapOf("z" to "o"), "1" to "p", "y" to "q", "2" to "r")
+                                mapOf("0" to mapOf("z" to "o"), "1" to "p", "y" to "q", "2" to "r"),
                         )
                     decode("a[z]=o&a=p&a[y]=q&a[5]=v&[a]=r") shouldBe
                         mapOf(
@@ -2207,7 +2209,7 @@ class DecodeSpec :
                                     "y" to "q",
                                     "5" to "v",
                                     "6" to "r",
-                                )
+                                ),
                         )
                     // Leading-zero numeric keys do not update conflictMax
                     decode("a[z]=o&a=p&a[y]=q&a[05]=v&[a]=r") shouldBe
@@ -2219,7 +2221,7 @@ class DecodeSpec :
                                     "y" to "q",
                                     "05" to "v",
                                     "2" to "r",
-                                )
+                                ),
                         )
                     // Strict conflict limit throws when nextConflict >= listLimit
                     shouldThrow<IndexOutOfBoundsException> {
@@ -2234,7 +2236,7 @@ class DecodeSpec :
                     ) shouldBe
                         mapOf(
                             "a" to
-                                mapOf("0" to mapOf("z" to "o"), "1" to "p", "y" to "q", "2" to "r")
+                                mapOf("0" to mapOf("z" to "o"), "1" to "p", "y" to "q", "2" to "r"),
                         )
                     // Overflow runs before conflict
                     decode("a[z]=o&a=p&a[21]=v&[a]=r") shouldBe
@@ -2245,7 +2247,7 @@ class DecodeSpec :
                                     "1" to "p",
                                     "21" to "v",
                                     "22" to "r",
-                                )
+                                ),
                         )
                     // Overflow seeding from target max numeric key (0d415f3)
                     decode("a[5]=v&a[21]=x&a=y") shouldBe
@@ -2256,7 +2258,10 @@ class DecodeSpec :
                     decode("a=p&a[z]=o&a[y]=q&[a]=r") shouldBe
                         mapOf(
                             "a" to
-                                listOf(mapOf("0" to "p", "1" to mapOf("z" to "o"), "y" to "q"), "r")
+                                listOf(
+                                    mapOf("0" to "p", "1" to mapOf("z" to "o"), "y" to "q"),
+                                    "r",
+                                ),
                         )
                 }
 
@@ -2321,7 +2326,7 @@ class DecodeSpec :
                                     "q" to listOf("v"),
                                     "0" to mapOf("0" to "x", "2" to "z"),
                                     "1" to "",
-                                )
+                                ),
                         )
                     decode("a[][1]=w&a[2]=x&a[1]=z") shouldBe mapOf("a" to listOf("w", "x", "z"))
                     decode(
@@ -2338,12 +2343,12 @@ class DecodeSpec :
                                             mapOf("0" to "q", "1" to "x", "2" to "y"),
                                             "y",
                                         ),
-                                )
+                                ),
                         )
                 }
 
                 it(
-                    "enforces complete canonical index boundary matrix across all 8 boundaries (D9 / F01)"
+                    "enforces complete canonical index boundary matrix across all 8 boundaries (D9 / F01)",
                 ) {
                     val hugeDigits = "9".repeat(4301)
                     data class BoundaryCase(
@@ -2400,7 +2405,7 @@ class DecodeSpec :
                                     "9007199254740991" to "x",
                                     "9007199254740992" to "kept",
                                     "9007199254740993" to "y",
-                                )
+                                ),
                         )
                     decode("a[9007199254740991]=x&a=y&a[9007199254740992]=kept") shouldBe
                         mapOf(
@@ -2408,7 +2413,7 @@ class DecodeSpec :
                                 mapOf(
                                     "9007199254740991" to "x",
                                     "9007199254740992" to listOf("y", "kept"),
-                                )
+                                ),
                         )
                     decode("a=y&a[9007199254740991]=x&a[9007199254740992]=kept") shouldBe
                         mapOf(
@@ -2416,12 +2421,12 @@ class DecodeSpec :
                                 mapOf(
                                     "0" to "y",
                                     "9007199254740992" to listOf("x", "kept"),
-                                )
+                                ),
                         )
                 }
 
                 it(
-                    "does not mutate caller-owned structured inputs and preserves special collections (U11 / F03)"
+                    "does not mutate caller-owned structured inputs and preserves special collections (U11 / F03)",
                 ) {
                     // Plain Map & List non-mutation on merge and Undefined compaction
                     val innerMap = mutableMapOf<String, Any?>("keep" to "1", "drop" to Undefined())
@@ -2504,7 +2509,7 @@ class DecodeSpec :
                         val d2 = mutableMapOf<String, Any?>("old" to "v", "drop" to Undefined())
                         val resList =
                             decode(
-                                linkedMapOf("a" to wrap(d2), "[a]" to listOf(mapOf("new" to "x")))
+                                linkedMapOf("a" to wrap(d2), "[a]" to listOf(mapOf("new" to "x"))),
                             )
                         val aVal = resList["a"]
                         if (expectSet) {
@@ -2585,7 +2590,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "writes widened aliases through nested Set members, including singleton merges"
+                    "writes widened aliases through nested Set members, including singleton merges",
                 ) {
                     for (singleton in listOf(false, true)) {
                         val child = sortedMapOf(1 to "one")
@@ -2603,7 +2608,7 @@ class DecodeSpec :
                                     "[a]" to operand,
                                     "b" to child,
                                     "b[new]" to "two",
-                                )
+                                ),
                             )
                         val set = decoded["a"].shouldBeInstanceOf<Set<*>>()
                         val member = set.first().shouldBeInstanceOf<Map<*, *>>()
@@ -2651,7 +2656,7 @@ class DecodeSpec :
                                 "a" to setOf(mapOf("value" to "x")),
                                 "[a]" to listOf("separator", mapOf("value" to "x")),
                                 "a[tag]" to "z",
-                            )
+                            ),
                         )
                     equalMaps["a"] shouldBe
                         mapOf("0" to mapOf("value" to "x"), "1" to "separator", "tag" to "z")
@@ -2706,7 +2711,7 @@ class DecodeSpec :
                                 "[a]" to listOf("tail", mapOf("stable" to "v")),
                                 "b" to original,
                                 "b[self]" to original,
-                            )
+                            ),
                         )
                     val set = decoded["a"].shouldBeInstanceOf<MutableSet<Any?>>()
                     val shared = decoded["b"].shouldBeInstanceOf<Map<*, *>>()
@@ -2737,7 +2742,7 @@ class DecodeSpec :
                     val original = setOf(list)
                     val result =
                         decode(
-                            linkedMapOf("a" to setOf("first"), "[a]" to "second", "b" to original)
+                            linkedMapOf("a" to setOf("first"), "[a]" to "second", "b" to original),
                         )
 
                     result["a"] shouldBe setOf("first", "second")
@@ -2764,7 +2769,7 @@ class DecodeSpec :
                             linkedMapOf(
                                 "a" to setOf(original),
                                 "[a]" to listOf(mapOf("added" to "value")),
-                            )
+                            ),
                         )
                     val result = decoded["a"].shouldBeInstanceOf<Set<*>>()
                     val member = result.single().shouldBeInstanceOf<Map<*, *>>()
@@ -2909,7 +2914,7 @@ class DecodeSpec :
                     val original = setOf(mapOf("old" to "value"))
                     val decoded =
                         decode(
-                            linkedMapOf("a" to original, "[a]" to listOf(mapOf("new" to "value")))
+                            linkedMapOf("a" to original, "[a]" to listOf(mapOf("new" to "value"))),
                         )
                     val set = decoded["a"].shouldBeInstanceOf<MutableSet<Any?>>()
                     val expected = mapOf("old" to "value", "new" to "value")
@@ -2955,7 +2960,7 @@ class DecodeSpec :
                                 "[a]" to sparse,
                                 "b" to incompatible,
                                 "[b]" to sparse,
-                            )
+                            ),
                         )
                     val a = decoded["a"].shouldBeInstanceOf<SortedMap<*, *>>()
                     val b = decoded["b"].shouldBeInstanceOf<Map<*, *>>()
@@ -2970,7 +2975,7 @@ class DecodeSpec :
                     original["self"] = original
                     val decoded =
                         decode(
-                            linkedMapOf("a" to setOf(original), "[a]" to listOf(mapOf("y" to "z")))
+                            linkedMapOf("a" to setOf(original), "[a]" to listOf(mapOf("y" to "z"))),
                         )
                     val set = decoded["a"].shouldBeInstanceOf<MutableSet<Any?>>()
                     val merged = set.single().shouldBeInstanceOf<Map<*, *>>()
@@ -2988,7 +2993,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "preserves singleton and two-entry IdentityHashMap semantics across copy, merge, overflow, and conflict (F03)"
+                    "preserves singleton and two-entry IdentityHashMap semantics across copy, merge, overflow, and conflict (F03)",
                 ) {
                     // F03 Fixture 5: Singleton IdentityHashMap
                     val k1 = String(charArrayOf('k'))
@@ -2997,7 +3002,7 @@ class DecodeSpec :
 
                     val copiedOnly =
                         decode(mapOf("a" to singletonId))["a"].shouldBeInstanceOf<
-                            IdentityHashMap<*, *>
+                            IdentityHashMap<*, *>,
                         >()
                     copiedOnly shouldNotBeSameInstanceAs singletonId
                     copiedOnly[k1] shouldBe 1
@@ -3106,7 +3111,7 @@ class DecodeSpec :
                                     "a[9007199254740991]" to "x",
                                     "[a]" to id9007,
                                     "a" to "y",
-                                )
+                                ),
                             )["a"]
                             .shouldBeInstanceOf<IdentityHashMap<*, *>>()
                     skipped.size shouldBe 3
@@ -3122,7 +3127,7 @@ class DecodeSpec :
                                     "[a]" to twoId,
                                     "a" to "y",
                                     "a[9007199254740992]" to "kept",
-                                )
+                                ),
                             )["a"]
                             .shouldBeInstanceOf<IdentityHashMap<*, *>>()
                     mergedSynth.entries.count { it.key == "9007199254740992" } shouldBe 1
@@ -3139,7 +3144,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "preserves TreeMap comparators, collision-checked right priming, and HybridIdentityMap widening (F03)"
+                    "preserves TreeMap comparators, collision-checked right priming, and HybridIdentityMap widening (F03)",
                 ) {
                     // Case-insensitive TreeMap
                     val ciTree =
@@ -3187,7 +3192,7 @@ class DecodeSpec :
                                 linkedMapOf(
                                     "a" to linkedMapOf("A" to "1", "a" to "2"),
                                     "[a]" to ciB,
-                                )
+                                ),
                             )["a"]
                             .shouldBeInstanceOf<LinkedHashMap<*, *>>()
                     ciAborted shouldBe mapOf("A" to "1", "a" to "2", "B" to "3")
@@ -3221,7 +3226,10 @@ class DecodeSpec :
                     // Left-operand NPE widening -> unwrapped HybridIdentityMap
                     val boxLeftNull =
                         decode(
-                                linkedMapOf("a" to boxTree, "[a]" to mapOf<Any?, Any?>(null to "z"))
+                                linkedMapOf(
+                                    "a" to boxTree,
+                                    "[a]" to mapOf<Any?, Any?>(null to "z"),
+                                ),
                             )["a"]
                             .shouldBeInstanceOf<Utils.HybridIdentityMap>()
                     boxLeftNull.size shouldBe 3
@@ -3254,7 +3262,7 @@ class DecodeSpec :
                 }
 
                 it(
-                        "terminates cleanly when cyclic structured inputs meet during merge (D6 / 6b64e77 safety guard)"
+                        "terminates cleanly when cyclic structured inputs meet during merge (D6 / 6b64e77 safety guard)",
                     )
                     .config(timeout = 5.seconds) {
                         // Two cyclic maps meeting on the same path
@@ -3324,7 +3332,7 @@ class DecodeSpec :
                                             "p" to mapOf("y" to "2"),
                                             "q" to mapOf("y" to "3"),
                                         ),
-                                )
+                                ),
                             )
                         val diamondA = diamond["a"].shouldBeInstanceOf<Map<*, *>>()
                         (diamondA["p"] === diamondA["q"]) shouldBe true
@@ -3334,7 +3342,7 @@ class DecodeSpec :
                                     mapOf(
                                         "p" to mapOf("x" to "1", "y" to listOf("2", "3")),
                                         "q" to mapOf("x" to "1", "y" to listOf("2", "3")),
-                                    )
+                                    ),
                             )
                         shared shouldBe mapOf("x" to "1")
                     }
@@ -3375,7 +3383,7 @@ class DecodeSpec :
                 }
 
                 it(
-                    "enforces canonical numeric-root currentListLength for lists and UTF-16 strings independent of parseLists (D10)"
+                    "enforces canonical numeric-root currentListLength for lists and UTF-16 strings independent of parseLists (D10)",
                 ) {
                     val strict = DecodeOptions(listLimit = 1, throwOnLimitExceeded = true)
                     val strictNoLists =

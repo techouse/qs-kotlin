@@ -161,7 +161,7 @@ internal object Encoder {
                 undefined = undefined,
                 path = KeyPathNode.fromMaterialized(prefixValue),
                 context = rootContext,
-            )
+            ),
         )
 
         var lastResult: Any = emptyList<Any?>()
@@ -271,7 +271,7 @@ internal object Encoder {
                                     Utils.bytesToString(obj, context.charset) ?: obj.toString()
                                 "${context.formatter(materializedPath())}=${
                                     context.formatter(
-                                        rawValue
+                                        rawValue,
                                     )
                                 }"
                             }
@@ -479,7 +479,7 @@ internal object Encoder {
                             path = keyPath,
                             context = childContext,
                             currentDepth = frame.currentDepth + 1,
-                        )
+                        ),
                     )
                     continue
                 }

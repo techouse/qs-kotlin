@@ -47,7 +47,7 @@ tasks.register<JacocoReport>("jacocoJvmReport") {
         html.required.set(true)
         html.outputLocation.set(layout.buildDirectory.dir("reports/jacoco/jacocoJvmReport/html"))
         xml.outputLocation.set(
-            layout.buildDirectory.file("reports/jacoco/jacocoJvmReport/jacoco.xml")
+            layout.buildDirectory.file("reports/jacoco/jacocoJvmReport/jacoco.xml"),
         )
     }
     classDirectories.setFrom(files(layout.buildDirectory.dir("classes/kotlin/main")))
@@ -100,7 +100,7 @@ publishing {
             pom {
                 name.set("qs-kotlin")
                 description.set(
-                    "A query string encoding and decoding library for Android and Kotlin/JVM. Ported from qs for JavaScript."
+                    "A query string encoding and decoding library for Android and Kotlin/JVM. Ported from qs for JavaScript.",
                 )
                 url.set("https://techouse.github.io/qs-kotlin/")
                 inceptionYear.set("2025")

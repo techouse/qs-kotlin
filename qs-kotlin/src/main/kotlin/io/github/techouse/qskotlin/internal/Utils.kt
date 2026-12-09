@@ -1549,7 +1549,7 @@ internal object Utils {
 
     internal fun listLimitExceeded(limit: Int): IndexOutOfBoundsException =
         IndexOutOfBoundsException(
-            "List limit exceeded. Only $limit element${if (limit == 1) "" else "s"} allowed in a list."
+            "List limit exceeded. Only $limit element${if (limit == 1) "" else "s"} allowed in a list.",
         )
 
     private fun enforceListLimit(values: List<Any?>, options: DecodeOptions): Any {
@@ -1846,7 +1846,7 @@ internal object Utils {
                 source = source,
                 options = options,
                 onResult = { value -> result = value },
-            )
+            ),
         )
 
         fun unpackIfNeeded(value: Any?, fromNonListIterable: Boolean): Any? =
@@ -2379,7 +2379,7 @@ internal object Utils {
                             mutableTarget.addAll(
                                 sourceIterable
                                     .filterNot { it is Undefined }
-                                    .map { unpackIfNeeded(it, fromNonList) }
+                                    .map { unpackIfNeeded(it, fromNonList) },
                             )
                         } else {
                             mutableTarget.add(currentSource)
@@ -2685,7 +2685,7 @@ internal object Utils {
                                             writeKey,
                                         )
                                     },
-                                )
+                                ),
                             )
                             continue
                         }
@@ -2755,7 +2755,7 @@ internal object Utils {
                                     source = item,
                                     options = frame.options,
                                     onResult = { value -> targetList[idx] = value },
-                                )
+                                ),
                             )
                             continue
                         }
@@ -3319,7 +3319,7 @@ internal object Utils {
         }
 
         private fun <T> viewIterator(
-            select: (MutableMap.MutableEntry<Any?, Any?>) -> T
+            select: (MutableMap.MutableEntry<Any?, Any?>) -> T,
         ): MutableIterator<T> {
             val iterator = super.entries.iterator()
             return object : MutableIterator<T> {

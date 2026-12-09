@@ -219,7 +219,7 @@ class DecoderInternalSpec :
                         DecodeOptions(
                             decoder = { text, _, kind ->
                                 if (kind == DecodeKind.KEY && text == "hide") null else text
-                            }
+                            },
                         ),
                     )
 
