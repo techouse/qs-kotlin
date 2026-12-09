@@ -31,7 +31,7 @@ internal object Decoder {
         if (value is String && value.isNotEmpty() && options.comma && value.contains(',')) {
             if (options.throwOnLimitExceeded) {
                 if (options.listLimit < 0 || commaCountReachesLimit(value, options.listLimit)) {
-                    Utils.throwListLimitExceeded(options.listLimit)
+                    throw Utils.listLimitExceeded(options.listLimit)
                 }
             }
             return splitCommaValue(value)
@@ -42,7 +42,7 @@ internal object Decoder {
                 currentListLength > 0 &&
                 currentListLength >= options.listLimit
         ) {
-            Utils.throwListLimitExceeded(options.listLimit)
+            throw Utils.listLimitExceeded(options.listLimit)
         }
 
         return value
@@ -78,7 +78,7 @@ internal object Decoder {
     private fun collectNonEmptyParts(
         input: String,
         delimiter: Delimiter,
-        maxParts: Int? = null,
+        maxParts: Int?,
     ): List<String> =
         when (delimiter) {
             is StringDelimiter -> collectNonEmptyStringParts(input, delimiter.value, maxParts)
@@ -90,9 +90,6 @@ internal object Decoder {
         delimiter: String,
         maxParts: Int?,
     ): List<String> {
-        require(delimiter.isNotEmpty()) { "Delimiter must not be empty." }
-        if (maxParts != null && maxParts <= 0) return emptyList()
-
         val parts = newSplitBuffer(maxParts)
         var start = 0
         while (true) {
@@ -116,8 +113,6 @@ internal object Decoder {
         parts: Iterable<String>,
         maxParts: Int?,
     ): List<String> {
-        if (maxParts != null && maxParts <= 0) return emptyList()
-
         val out = newSplitBuffer(maxParts)
         for (part in parts) {
             if (part.isEmpty()) continue
@@ -128,11 +123,8 @@ internal object Decoder {
     }
 
     private fun newSplitBuffer(maxParts: Int?): ArrayList<String> =
-        when {
-            maxParts == null -> ArrayList()
-            maxParts <= 0 -> ArrayList()
-            else -> ArrayList(minOf(maxParts, MAX_PREALLOCATED_SPLIT_PARTS))
-        }
+        if (maxParts == null) ArrayList()
+        else ArrayList(minOf(maxParts, MAX_PREALLOCATED_SPLIT_PARTS))
 
     /**
      * Parses a query string into a map of key-value pairs, handling various options for decoding.
@@ -141,7 +133,6 @@ internal object Decoder {
      * @param str The query string to parse.
      * @param options The decoding options that affect how the string is parsed.
      * @return A mutable map containing the parsed key-value pairs.
-     * @throws IllegalArgumentException if the parameter limit is not a positive integer.
      * @throws IndexOutOfBoundsException if the parameter limit is exceeded and
      *   `throwOnLimitExceeded` is true.
      */
@@ -162,10 +153,6 @@ internal object Decoder {
             }
 
         val limit = if (options.parameterLimit == Int.MAX_VALUE) null else options.parameterLimit
-
-        if (limit != null && limit <= 0) {
-            throw IllegalArgumentException("Parameter limit must be a positive integer.")
-        }
 
         val takeCount =
             if (limit != null) {
@@ -203,7 +190,6 @@ internal object Decoder {
             if (i == skipIndex) continue
 
             val part = parts[i]
-            if (part.isEmpty()) continue
             val bracketEqualsPos = part.indexOf("]=")
             val pos = if (bracketEqualsPos == -1) part.indexOf('=') else bracketEqualsPos + 1
             val keySlice = if (pos == -1) part else part.take(pos)
@@ -233,7 +219,7 @@ internal object Decoder {
                         0
                     }
                 val parsedValue = parseListValue(rawValue, options, currentListLength)
-                parsedCommaList = rawValue.isNotEmpty() && options.comma && rawValue.contains(',')
+                parsedCommaList = parsedValue is List<*>
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
                         options.decodeValue(v as String?, charset)
@@ -260,17 +246,13 @@ internal object Decoder {
                 value = if (value is Iterable<*>) listOf(value) else value
             }
 
-            if (parsedCommaList && value is List<*> && value.size > options.listLimit) {
-                if (options.throwOnLimitExceeded) {
-                    Utils.throwListLimitExceeded(options.listLimit)
+            // Strict comma limits are checked before splitting. Applying a decoder or wrapping
+            // the result as an append group cannot grow the list at this point.
+            if (parsedCommaList && !options.throwOnLimitExceeded) {
+                val items = value as List<*>
+                if (items.size > options.listLimit) {
+                    value = Utils.combine(emptyList<Any?>(), items, options.listLimit)
                 }
-                value =
-                    Utils.combine(
-                        emptyList<Any?>(),
-                        value,
-                        options.listLimit,
-                        options.throwOnLimitExceeded,
-                    )
             }
 
             val existing = obj.containsKey(key)
@@ -383,7 +365,7 @@ internal object Decoder {
                     }
 
                     isBracketedNumeric && options.throwOnLimitExceeded -> {
-                        Utils.throwListLimitExceeded(options.listLimit)
+                        throw Utils.listLimitExceeded(options.listLimit)
                     }
 
                     isBracketedNumeric -> {
