@@ -84,8 +84,9 @@ class UtilsSpec :
                 Utils.encode("foo bar", StandardCharsets.ISO_8859_1) shouldBe "foo%20bar"
                 // parentheses
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1) shouldBe "foo%28bar%29"
+                // Node qs encodes parentheses in iso-8859-1 mode in every format (`escape` does)
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1, Format.RFC1738) shouldBe
-                    "foo(bar)"
+                    "foo%28bar%29"
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1, Format.WHATWG) shouldBe
                     "foo%28bar%29"
             }
@@ -98,7 +99,7 @@ class UtilsSpec :
 
             test("encodes unicode with ISO-8859-1 charset") {
                 Utils.encode("abc 123 💩", StandardCharsets.ISO_8859_1) shouldBe
-                    "abc%20123%20%26%2355357%3B%26%2356489%3B"
+                    "abc%20123%20%26%23128169%3B"
             }
 
             test("encodes unicode with UTF-8 charset") {
@@ -125,9 +126,22 @@ class UtilsSpec :
                 Utils.encode("💩") shouldBe "%F0%9F%92%A9"
             }
 
-            test("encodes emoji with ISO-8859-1 charset") {
-                Utils.encode("💩", StandardCharsets.ISO_8859_1) shouldBe
-                    "%26%2355357%3B%26%2356489%3B"
+            test("encodes emoji with ISO-8859-1 charset as one numeric entity per code point") {
+                Utils.encode("💩", StandardCharsets.ISO_8859_1) shouldBe "%26%23128169%3B"
+                Utils.encode("😀", StandardCharsets.ISO_8859_1) shouldBe "%26%23128512%3B"
+                Utils.encode("a😀b", StandardCharsets.ISO_8859_1) shouldBe "a%26%23128512%3Bb"
+            }
+
+            test("encodes BMP characters outside Latin-1 as one entity in ISO-8859-1") {
+                Utils.encode("☺✓", StandardCharsets.ISO_8859_1) shouldBe
+                    "%26%239786%3B%26%2310003%3B"
+            }
+
+            test("encodes parentheses in ISO-8859-1 mode in every format") {
+                for (format in Format.entries) {
+                    Utils.encode("(x) y", StandardCharsets.ISO_8859_1, format) shouldBe
+                        "%28x%29%20y"
+                }
             }
 
             test("encodes null values") { Utils.encode(null) shouldBe "" }
@@ -169,9 +183,11 @@ class UtilsSpec :
                 Utils.encode("\uD83DX") shouldBe "%EF%BF%BDX"
                 Utils.encode("\uDC00X") shouldBe "%EF%BF%BDX"
                 Utils.encode("\uD83D\uD83D\uDE00") shouldBe "%EF%BF%BD%F0%9F%98%80"
-                // Latin-1 numeric-entity surrogate path remains unchanged
-                Utils.encode("\uD83D", StandardCharsets.ISO_8859_1) shouldBe "%26%2355357%3B"
-                Utils.encode("\uDC00", StandardCharsets.ISO_8859_1) shouldBe "%26%2356320%3B"
+                // A lone surrogate is not a character; ISO-8859-1 mode writes U+FFFD as an entity
+                Utils.encode("\uD83D", StandardCharsets.ISO_8859_1) shouldBe "%26%2365533%3B"
+                Utils.encode("\uDC00", StandardCharsets.ISO_8859_1) shouldBe "%26%2365533%3B"
+                Utils.encode("\uD83D\uD83D\uDE00", StandardCharsets.ISO_8859_1) shouldBe
+                    "%26%2365533%3B%26%23128512%3B"
             }
 
             test("does not split surrogate pairs across segment boundaries") {
@@ -211,7 +227,7 @@ class UtilsSpec :
                 ) shouldBe "*%7E%28%29%40%2F_+%2B%C3%A9%F0%9F%98%80"
                 Format.WHATWG.format(
                     Utils.encode(sample, StandardCharsets.ISO_8859_1, Format.WHATWG),
-                ) shouldBe "*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B"
+                ) shouldBe "*%7E%28%29@/_+%2B%E9%26%23128512%3B"
 
                 // Verify every ASCII byte 0x00..0x7F matches WHATWG
                 // application/x-www-form-urlencoded

@@ -2606,6 +2606,23 @@ class EncodeSpec :
                 ) shouldBe "a%5Bb%5D[]"
             }
 
+            it("encodes parentheses in ISO-8859-1 mode in every format") {
+                for (format in Format.entries) {
+                    encode(
+                        mapOf("a" to "(x) y"),
+                        EncodeOptions(charset = StandardCharsets.ISO_8859_1, format = format),
+                    ) shouldBe if (format == Format.RFC3986) "a=%28x%29%20y" else "a=%28x%29+y"
+                }
+            }
+
+            it("writes one numeric entity per code point in ISO-8859-1 mode") {
+                val iso = EncodeOptions(charset = StandardCharsets.ISO_8859_1)
+                encode(mapOf("a" to "😀"), iso) shouldBe "a=%26%23128512%3B"
+                encode(mapOf("a" to "\uD83D"), iso) shouldBe "a=%26%2365533%3B"
+                encode(mapOf("a" to "\uDE00"), iso) shouldBe "a=%26%2365533%3B"
+                encode(mapOf("a" to "☺é"), iso) shouldBe "a=%26%239786%3B%E9"
+            }
+
             it("supports Format.WHATWG in UTF-8 and ISO-8859-1") {
                 val sample = "*~()@/_ +é😀"
                 encode(mapOf("a" to sample), EncodeOptions(format = Format.WHATWG)) shouldBe
@@ -2613,7 +2630,7 @@ class EncodeSpec :
                 encode(
                     mapOf("a" to sample),
                     EncodeOptions(format = Format.WHATWG, charset = StandardCharsets.ISO_8859_1),
-                ) shouldBe "a=*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B"
+                ) shouldBe "a=*%7E%28%29@/_+%2B%E9%26%23128512%3B"
                 encode(
                     mapOf("a b" to "c~d*(e)"),
                     EncodeOptions(format = Format.WHATWG),

@@ -2880,6 +2880,47 @@ internal object Utils {
         }
 
     /**
+     * ISO-8859-1 percent-encoding, like the JavaScript `escape` that Node `qs` builds on: ASCII
+     * letters, digits and `@*_-./` stay, `+` becomes `%2B` (a literal `+` decodes back to a space),
+     * and every other Latin-1 character becomes `%XX`. Parentheses are always encoded, in every
+     * [Format]. A character outside Latin-1 becomes one numeric entity per code point, the way
+     * browsers write it (`&#128512;` for a surrogate pair), and a lone surrogate becomes U+FFFD.
+     */
+    private fun encodeLatin1(str: String): String {
+        val out = StringBuilder(str.length + 16)
+        var i = 0
+        while (i < str.length) {
+            val ch = str[i]
+            val c = ch.code
+            when {
+                c == 0x2B -> out.append("%2B")
+                (c in 0x30..0x39) ||
+                    (c in 0x41..0x5A) ||
+                    (c in 0x61..0x7A) ||
+                    c == 0x40 || // @
+                    c == 0x2A || // *
+                    c == 0x5F || // _
+                    c == 0x2D || // -
+                    c == 0x2E || // .
+                    c == 0x2F -> out.append(ch) // /
+                c < 0x100 -> out.append(HexTable[c])
+                else -> {
+                    var codePoint = c
+                    if (ch.isHighSurrogate() && i + 1 < str.length && str[i + 1].isLowSurrogate()) {
+                        codePoint = Character.toCodePoint(ch, str[i + 1])
+                        i++
+                    } else if (ch.isSurrogate()) {
+                        codePoint = 0xFFFD
+                    }
+                    out.append("%26%23").append(codePoint).append("%3B")
+                }
+            }
+            i++
+        }
+        return out.toString()
+    }
+
+    /**
      * Encodes a value into a URL-encoded string.
      *
      * @param value The value to encode.
@@ -2913,13 +2954,7 @@ internal object Utils {
         }
 
         if (charset == StandardCharsets.ISO_8859_1) {
-            @Suppress("DEPRECATION")
-            return escape(str, format)
-                .replace(Regex("%u[0-9a-f]{4}", RegexOption.IGNORE_CASE)) { match ->
-                    val code = match.value.substring(2).toInt(16)
-                    "%26%23$code%3B"
-                }
-                .replace("+", "%2B")
+            return encodeLatin1(str)
         }
 
         val buffer = StringBuilder()

@@ -1,3 +1,7 @@
+## Unreleased
+
+* [FIX] align `ISO-8859-1` encoding with Node `qs` `6.17.2`: write one numeric entity per code point (`😀` as `%26%23128512%3B`, not two surrogate-half entities), write a lone surrogate as the U+FFFD entity (`%26%2365533%3B`), and encode `(` and `)` in every `Format`, as JavaScript `escape` does (`Format.RFC1738` no longer leaves them bare in `ISO-8859-1` mode)
+
 ## 2.0.1
 
 * [FIX] write `Double` and `Float` values like JavaScript `String(x)`, as Node `qs` does: `1e20` as `100000000000000000000`, `1e-6` as `0.000001`, `1e21` as `1e+21`, `1e-7` as `1e-7`, `2.0` as `2`, `-0.0` as `0`, and `NaN`/`Infinity` as in JavaScript; this applies to values, comma lists and keys, and no longer depends on the JDK's `Double.toString` (which is not always the shortest before JDK 19 or on Android)
