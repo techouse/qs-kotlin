@@ -15,8 +15,6 @@ import kotlin.math.abs
  * before JDK 19 or on Android.
  */
 internal object JsNumber {
-    private const val MIN_NORMAL_FLOAT = 1.17549435E-38f
-
     /** Formats a [Double] like JavaScript `String(x)`. */
     fun format(value: Double): String =
         when {
@@ -47,7 +45,7 @@ internal object JsNumber {
             value == 0.0f -> "0"
             else -> {
                 val magnitude = abs(value)
-                val start = if (magnitude < MIN_NORMAL_FLOAT) 1 else 6
+                val start = if (magnitude < java.lang.Float.MIN_NORMAL) 1 else 6
                 val text =
                     layout(
                         shortest(BigDecimal(magnitude.toDouble()), start, 9) {
