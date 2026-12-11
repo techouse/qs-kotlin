@@ -138,8 +138,9 @@ data class DecodeOptions(
 
     /**
      * Set to `true` to interpret HTML numeric entities (`&#...;`) in ISO-8859-1 mode. Supports both
-     * BMP and astral Unicode code points (`0..0x10FFFF`), preserves comma-split list elements, and
-     * leaves out-of-range (`> 0x10FFFF`) or non-ASCII-digit entities literal.
+     * BMP and astral Unicode code points (`0..0x10FFFF`), preserves comma-split list elements,
+     * decodes out-of-range (`> 0x10FFFF`) numbers and lone surrogate halves to U+FFFD, and leaves
+     * non-ASCII-digit entities literal.
      */
     val interpretNumericEntities: Boolean = false,
 

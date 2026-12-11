@@ -14,6 +14,8 @@ import java.nio.charset.StandardCharsets
 /** A helper object for decoding query strings into structured data. */
 internal object Decoder {
     private const val MAX_PREALLOCATED_SPLIT_PARTS = 1_024
+    private val SENTINEL_CHARSET_LOWER = Sentinel.CHARSET.toString().lowercase()
+    private val SENTINEL_ISO_LOWER = Sentinel.ISO.toString().lowercase()
 
     /**
      * Parses a list value from a string or any other type, applying the options provided.
@@ -168,16 +170,28 @@ internal object Decoder {
             )
         }
 
+        // Only a literal `]=` still ends the key after the first `=`; splitting the raw string
+        // (before `%5B`/`%5D` were normalized) is deferred to the rare part that needs it.
+        val rawParts: List<String> by lazy {
+            if (cleanStr === baseStr) parts
+            else collectNonEmptyParts(baseStr, options.delimiter, takeCount)
+        }
+
+        fun hasLiteralBracketEquals(index: Int): Boolean =
+            rawParts.size != parts.size || rawParts[index].contains("]=")
+
         var skipIndex = -1 // Keep track of where the utf8 sentinel was found
         var charset: Charset = options.charset
 
         if (options.charsetSentinel) {
             for (i: Int in parts.indices) {
                 if (parts[i].startsWith("utf8=")) {
+                    // Percent escapes are case-insensitive, so the sentinel matches in either hex
+                    // case.
                     charset =
-                        when (parts[i]) {
-                            Sentinel.CHARSET.toString() -> StandardCharsets.UTF_8
-                            Sentinel.ISO.toString() -> StandardCharsets.ISO_8859_1
+                        when (parts[i].lowercase()) {
+                            SENTINEL_CHARSET_LOWER -> StandardCharsets.UTF_8
+                            SENTINEL_ISO_LOWER -> StandardCharsets.ISO_8859_1
                             else -> charset
                         }
                     skipIndex = i
@@ -190,24 +204,41 @@ internal object Decoder {
             if (i == skipIndex) continue
 
             val part = parts[i]
-            val bracketEqualsPos = part.indexOf("]=")
-            val pos = if (bracketEqualsPos == -1) part.indexOf('=') else bracketEqualsPos + 1
-            val keySlice = if (pos == -1) part else part.take(pos)
-            // `[]` belongs to the key only when immediately preceding `=`, not in values or bare
-            // keys.
-            val isEmptyBracketKey = pos > 1 && part[pos - 2] == '[' && part[pos - 1] == ']'
 
-            val key: String
+            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens
+            // before the first `=`, or a literal `]=` in the raw input, moves the split point.
+            val equalsPos = part.indexOf('=')
+            val bracketEqualsPos = part.indexOf("]=")
+            val pos =
+                if (
+                    bracketEqualsPos == -1 ||
+                        bracketEqualsPos + 1 == equalsPos ||
+                        (part.lastIndexOf('[', equalsPos) == -1 && !hasLiteralBracketEquals(i))
+                ) {
+                    equalsPos
+                } else {
+                    bracketEqualsPos + 1
+                }
+            val keySlice = if (pos == -1) part else part.take(pos)
+            // `[]` belongs to the key, so look for it at the split point, not anywhere in the
+            // part. A bare `a[]` (no `=`) is an empty-bracket key too.
+            val keyEnd = if (pos == -1) part.length else pos
+            val isEmptyBracketKey = keyEnd > 1 && part[keyEnd - 2] == '[' && part[keyEnd - 1] == ']'
+
+            // A decoder that returns null for the key drops the parameter.
+            var key: String = options.decodeKey(keySlice, charset) ?: continue
+            // These escapes are decoded case-insensitively later, so give each one a single
+            // spelling for `duplicates`.
+            if (options.getDecodeDotInKeys && key.contains("%2e")) {
+                key = key.replace("%2e", "%2E")
+            }
+
             var value: Any?
             var parsedCommaList = false
 
             if (pos == -1) {
-                // Decode a bare key (no '=') using key-aware decoding
-                key = options.decodeKey(keySlice, charset).orEmpty()
                 value = if (options.strictNullHandling) null else ""
             } else {
-                // Decode the key slice as a key; values decode as values
-                key = options.decodeKey(keySlice, charset).orEmpty()
                 val rawValue = part.substring(pos + 1)
                 val currentListLength =
                     if (
@@ -435,6 +466,7 @@ internal object Decoder {
      * - Dot edge cases:
      *     * leading `.` before a regular segment → bracket notation (e.g., `".a"` becomes `"[a]"`),
      *     * double dots `"a..b"` → the first dot is preserved (`"a.\[b]"`),
+     *     * a dot before a bracket `"a.\[b]"` → the dot is preserved (the key is `"a."`),
      *     * trailing dot `"a."` → trailing '.' is preserved and ignored by the splitter.
      *
      * Examples:
@@ -480,11 +512,9 @@ internal object Decoder {
             }
 
             // Top-level dot: look ahead to decide what to do with it.
-            // Degenerate ".[" → skip the dot so "a.[b]" behaves like "a[b]"
-            i + 1 < s.length && s[i + 1] == '[' -> rewriteTopLevelDots(s, i + 1, depth, sb)
-
-            // Preserve literal dot for "a." (trailing) and for "a..b" (the first dot)
-            i + 1 >= s.length || s[i + 1] == '.' -> {
+            // Preserve the literal dot for "a." (trailing), for "a..b" (the first dot) and for
+            // "a.[b]", which stays `{"a." => {"b" => ...}}` (Node qs 6.17.2).
+            i + 1 >= s.length || s[i + 1] == '.' || s[i + 1] == '[' -> {
                 sb.append('.')
                 rewriteTopLevelDots(s, i + 1, depth, sb)
             }

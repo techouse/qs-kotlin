@@ -1743,7 +1743,7 @@ class DecodeSpec :
 
                 it("mixed-case: top-level encoded dot then bracket with allowDots=true") {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
-                    decode("a%2E[b]=x", opt) shouldBe mapOf("a" to mapOf("b" to "x"))
+                    decode("a%2E[b]=x", opt) shouldBe mapOf("a." to mapOf("b" to "x"))
                 }
 
                 it(
@@ -1774,12 +1774,14 @@ class DecodeSpec :
 
                 it("top-level encoded dot before bracket (lowercase) with allowDots=true") {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
-                    decode("a%2e[b]=x", opt) shouldBe mapOf("a" to mapOf("b" to "x"))
+                    // Node qs 6.17.2 keeps a dot that is followed by a bracket in the key
+                    decode("a%2e[b]=x", opt) shouldBe mapOf("a." to mapOf("b" to "x"))
                 }
 
                 it("plain dot before bracket with allowDots=true") {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
-                    decode("a.[b]=x", opt) shouldBe mapOf("a" to mapOf("b" to "x"))
+                    // Node qs 6.17.2: `a.[b]` is `{"a." => {"b" => "x"}}`
+                    decode("a.[b]=x", opt) shouldBe mapOf("a." to mapOf("b" to "x"))
                 }
 
                 it("kind-aware decoder receives KEY for top-level and bracketed keys") {
@@ -1989,13 +1991,14 @@ class DecodeSpec :
                     ) shouldBe mapOf("a" to mapOf("b" to "2[]=3"))
                     decode("a[b]=1,2[]=3", DecodeOptions(comma = true)) shouldBe
                         mapOf("a" to mapOf("b" to listOf("1", "2[]=3")))
-                    // Bare a[] without '=' is NOT treated as an empty-bracket assignment in v6.17.1
+                    // A bare a[] (no '=') is an empty-bracket key too, so it always combines
+                    // regardless of `duplicates` (Node qs 6.17.2)
                     decode("a[]=1&a[]", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
-                        mapOf("a" to listOf("1"))
+                        mapOf("a" to listOf("1", ""))
                     decode("a[]&a[]", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
-                        mapOf("a" to listOf(""))
+                        mapOf("a" to listOf("", ""))
                     decode("a[]=1&a[]", DecodeOptions(duplicates = Duplicates.LAST)) shouldBe
-                        mapOf("a" to listOf(""))
+                        mapOf("a" to listOf("1", ""))
                     decode("a[]&a[]=1", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
                         mapOf("a" to listOf("", "1"))
                     // Mixed percent-encoded brackets work even when parseLists=false
@@ -2023,10 +2026,18 @@ class DecodeSpec :
 
                 it("pins ']=' split behavior for parser-differential security guidance (U12)") {
                     decode("a=b[c]=d") shouldBe mapOf("a=b" to mapOf("c" to "d"))
-                    decode("q=%5B1%5D=2") shouldBe mapOf("q=" to listOf("2"))
-                    decode("role=guest%5Bx%5Dy%5D=z") shouldBe
-                        mapOf("role=guest" to mapOf("x" to "z"))
-                    decode("role=guest%5D=admin") shouldBe mapOf("role=guest]" to "admin")
+                    // Node qs 6.17.2: an encoded bracket after the first `=` never moves the split
+                    decode("q=%5B1%5D=2") shouldBe mapOf("q" to "[1]=2")
+                    decode("role=guest%5Bx%5Dy%5D=z") shouldBe mapOf("role" to "guest[x]y]=z")
+                    decode("role=guest%5D=admin") shouldBe mapOf("role" to "guest]=admin")
+                    decode("q=x%5B%5D=1") shouldBe mapOf("q" to "x[]=1")
+                    decode("next=/search?filter%5Bname%5D=x") shouldBe
+                        mapOf("next" to "/search?filter[name]=x")
+                    decode("a=%5Bx%5D=1&b=%5By%5D=2") shouldBe mapOf("a" to "[x]=1", "b" to "[y]=2")
+                    // a group that opens before the first `=` still ends the key at its `]=`
+                    decode("a[>=]=23") shouldBe mapOf("a" to mapOf(">=" to "23"))
+                    decode("a%5B>=%5D=23") shouldBe mapOf("a" to mapOf(">=" to "23"))
+                    decode("a%5Bk=v]=w") shouldBe mapOf("a" to mapOf("k=v" to "w"))
                 }
 
                 it(
