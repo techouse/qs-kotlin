@@ -2904,7 +2904,8 @@ internal object Utils {
             when (value) {
                 is ByteBuffer -> bytesToString(value, charset)
                 is ByteArray -> bytesToString(value, charset)
-                else -> value?.toString()
+                null -> null
+                else -> JsNumber.toJsString(value)
             }
 
         if (str.isNullOrEmpty()) {

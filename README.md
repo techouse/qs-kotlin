@@ -1463,6 +1463,22 @@ QS.encode(
 // => "a=b;c=d"
 ```
 
+### Numbers
+
+`Double` and `Float` values are written like JavaScript `String(x)`: the shortest digits that round-trip, plain
+notation from `1e-7` up to `1e21`, otherwise a lower-case exponent with a sign, and no trailing `.0`. `NaN`,
+`Infinity` and `-0.0` become `NaN`, `Infinity` and `0`, and a `Float` uses its own shortest digits (`0.1f` is `0.1`).
+Other numbers, such as `Int`, `Long` and `BigDecimal`, use `toString()`.
+
+Kotlin:
+```kotlin
+QS.encode(
+  mapOf("a" to 1e20, "b" to 1e21, "c" to 1e-7, "d" to 2.0),
+  EncodeOptions(encode = false)
+)
+// => "a=100000000000000000000&b=1e+21&c=1e-7&d=2"
+```
+
 ### Dates
 
 By default, `LocalDateTime` is serialized using `toString()`.
