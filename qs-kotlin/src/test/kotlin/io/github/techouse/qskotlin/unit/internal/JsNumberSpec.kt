@@ -127,6 +127,14 @@ class JsNumberSpec :
                 ) shouldBe "a[100000000000000000000]=x&a[2.5]=y"
             }
 
+            it("formats floating-point root keys like nested keys") {
+                // { [2.0]: 'x', [1e21]: 'y' } in JavaScript has the keys '2' and '1e+21'.
+                encode(
+                    mapOf(2.0 to "x", 1e21 to "y", 0.5f to "z"),
+                    EncodeOptions(encode = false),
+                ) shouldBe "2=x&1e+21=y&0.5=z"
+            }
+
             it("formats floats in the default encoder") {
                 Utils.encode(1e21) shouldBe "1e%2B21"
                 Utils.encode(2.0f) shouldBe "2"
