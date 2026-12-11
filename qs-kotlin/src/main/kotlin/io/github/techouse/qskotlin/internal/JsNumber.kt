@@ -82,12 +82,10 @@ internal object JsNumber {
         val stripped = number.stripTrailingZeros()
         val digits = stripped.unscaledValue().toString()
         val k = digits.length
-        val n = k - stripped.scale()
-
-        return when {
-            n in k..21 -> digits + "0".repeat(n - k)
-            n in 1..21 -> digits.substring(0, n) + "." + digits.substring(n)
-            n in -5..0 -> "0." + "0".repeat(-n) + digits
+        return when (val n = k - stripped.scale()) {
+            in k..21 -> digits + "0".repeat(n - k)
+            in 1..21 -> digits.substring(0, n) + "." + digits.substring(n)
+            in -5..0 -> "0." + "0".repeat(-n) + digits
             else -> {
                 val power = n - 1
                 val significand = if (k == 1) digits else "${digits[0]}.${digits.substring(1)}"
