@@ -1561,24 +1561,48 @@ class UtilsSpec :
                 Utils.interpretNumericEntities("&#+;") shouldBe "&#+;"
             }
 
-            test("out-of-range code points remain unchanged") {
-                // Max valid is 0x10FFFF (1114111). One above should be left as literal.
-                Utils.interpretNumericEntities("&#1114112;") shouldBe "&#1114112;"
+            test("code points above U+10FFFF decode to U+FFFD (Decision A, Node qs 6.17.2)") {
+                // Max valid is 0x10FFFF (1114111). One above is not a code point.
+                Utils.interpretNumericEntities("&#1114112;") shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("&#1114172;") shouldBe "\uFFFD" // not '<'
                 // Max valid boundary 0x10FFFF decodes to surrogate pair
                 Utils.interpretNumericEntities("&#1114111;") shouldBe
                     String(Character.toChars(0x10FFFF))
                 // Leading zeros still decode properly
                 Utils.interpretNumericEntities("&#0;") shouldBe "\u0000"
                 Utils.interpretNumericEntities("&#0000000000000065;") shouldBe "A"
-                // Values that would wrap 32-bit Int must stay literal (D4 / F07)
-                Utils.interpretNumericEntities("&#4294967361;") shouldBe "&#4294967361;"
-                Utils.interpretNumericEntities("&#99999999999999999999;") shouldBe
-                    "&#99999999999999999999;"
+                // Values that would wrap 32-bit Int must not wrap
+                Utils.interpretNumericEntities("&#4294967361;") shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("&#99999999999999999999;") shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("a&#1114112;b&#65;") shouldBe "a\uFFFDbA"
                 val hugeEntity = "&#${"9".repeat(5000)};"
-                Utils.interpretNumericEntities(hugeEntity) shouldBe hugeEntity
+                Utils.interpretNumericEntities(hugeEntity) shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("&#${"0".repeat(5000)}65;") shouldBe "A"
                 // Non-ASCII Unicode digits (Arabic-Indic / fullwidth) must stay literal
                 Utils.interpretNumericEntities("&#\u0666\u0665;") shouldBe "&#\u0666\u0665;"
                 Utils.interpretNumericEntities("&#\uFF16\uFF15;") shouldBe "&#\uFF16\uFF15;"
+            }
+
+            test("a lone surrogate-half entity decodes to U+FFFD") {
+                for (code in listOf(0xD800, 0xDBFF, 0xDC00, 0xDFFF)) {
+                    Utils.interpretNumericEntities("&#$code;") shouldBe "\uFFFD"
+                    Utils.interpretNumericEntities("a&#$code;z") shouldBe "a\uFFFDz"
+                }
+                // a low half first, or a high half not followed by a low half, never pairs
+                Utils.interpretNumericEntities("&#56832;&#55357;") shouldBe "\uFFFD\uFFFD"
+                Utils.interpretNumericEntities("&#56320;&#56320;") shouldBe "\uFFFD\uFFFD"
+                Utils.interpretNumericEntities("&#55357;&#65;") shouldBe "\uFFFDA"
+                Utils.interpretNumericEntities("&#55357;&#1114112;") shouldBe "\uFFFD\uFFFD"
+            }
+
+            test("surrogate-pair entities decode wherever they appear") {
+                val pair = "&#55357;&#56832;" // U+1F600
+                Utils.interpretNumericEntities(pair) shouldBe "\uD83D\uDE00"
+                Utils.interpretNumericEntities("a${pair}b") shouldBe "a\uD83D\uDE00b"
+                Utils.interpretNumericEntities(pair + pair) shouldBe "\uD83D\uDE00\uD83D\uDE00"
+                // an unpaired high half before a pair is U+FFFD, then the pair decodes
+                Utils.interpretNumericEntities("&#55357;$pair") shouldBe "\uFFFD\uD83D\uDE00"
+                Utils.interpretNumericEntities("$pair&#56832;") shouldBe "\uD83D\uDE00\uFFFD"
             }
         }
 

@@ -2175,7 +2175,7 @@ class DecodeSpec :
                     ) shouldBe mapOf("a" to mapOf("0" to mapOf("0" to "1", "1" to "2", "2" to "3")))
                 }
 
-                it("decodes astral numeric entities while keeping >0x10FFFF literal (U24 / D4)") {
+                it("decodes astral numeric entities and maps >0x10FFFF to U+FFFD (Decision A)") {
                     val opt =
                         DecodeOptions(
                             charset = StandardCharsets.ISO_8859_1,
@@ -2184,8 +2184,12 @@ class DecodeSpec :
                     decode("a=%26%23128512%3B", opt) shouldBe mapOf("a" to "😀")
                     decode("a=%26%231114111%3B", opt) shouldBe
                         mapOf("a" to String(Character.toChars(0x10FFFF)))
-                    decode("a=%26%231114112%3B", opt) shouldBe mapOf("a" to "&#1114112;")
-                    decode("a=%26%234294967361%3B", opt) shouldBe mapOf("a" to "&#4294967361;")
+                    decode("a=%26%231114112%3B", opt) shouldBe mapOf("a" to "\uFFFD")
+                    decode("a=%26%234294967361%3B", opt) shouldBe mapOf("a" to "\uFFFD")
+                    decode("a=%26%2355357%3B", opt) shouldBe mapOf("a" to "\uFFFD")
+                    decode("a=%26%2355357%3B%26%2356832%3B", opt) shouldBe mapOf("a" to "😀")
+                    decode("a=x%26%2356832%3B%26%2355357%3B%26%2356832%3By", opt) shouldBe
+                        mapOf("a" to "x\uFFFD😀y")
                 }
             }
 

@@ -1,5 +1,6 @@
 ## Unreleased
 
+* [FIX] align `interpretNumericEntities` with Node `qs` `6.17.2` (Decision A, supersedes the earlier D4 handling): a numeric entity above U+10FFFF (`&#1114112;`, or any run of digits too large for a code point) and a lone surrogate-half entity (`&#55357;` not followed by a low-half entity) decode to U+FFFD instead of staying literal or becoming `?`; two surrogate-half entities still combine into one code point; digit runs are parsed with a bound, so a 5,000-digit entity gives U+FFFD in linear time
 * [FIX] align `ISO-8859-1` encoding with Node `qs` `6.17.2`: write one numeric entity per code point (`😀` as `%26%23128512%3B`, not two surrogate-half entities), write a lone surrogate as the U+FFFD entity (`%26%2365533%3B`), and encode `(` and `)` in every `Format`, as JavaScript `escape` does (`Format.RFC1738` no longer leaves them bare in `ISO-8859-1` mode)
 
 ## 2.0.1

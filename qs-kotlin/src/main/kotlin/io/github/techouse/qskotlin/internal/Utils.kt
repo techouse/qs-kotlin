@@ -3624,8 +3624,12 @@ internal object Utils {
         }
 
     /**
-     * Interpret numeric entities in a string, converting them to their Unicode characters. This
-     * function supports both decimal and hexadecimal numeric entities.
+     * Interpret numeric entities in a string, converting them to their Unicode characters.
+     *
+     * Follows Node `qs` `6.17.2` (Decision A): a number above U+10FFFF, and a surrogate half that
+     * is not part of a pair, decode to U+FFFD, as HTML does. Two entities that write a high and a
+     * low surrogate (older ISO-8859-1 `stringify` output) combine into one code point. Digit runs
+     * are parsed with a bound, so an entity with thousands of digits cannot overflow.
      *
      * @param str The input string potentially containing numeric entities.
      * @return A new string with numeric entities replaced by their corresponding characters.
@@ -3639,32 +3643,53 @@ internal object Utils {
     }
 
     private const val MAX_UNICODE_CODE_POINT = 0x10FFFF
+    private const val REPLACEMENT_CHARACTER = '\uFFFD'
+
+    /** A decimal numeric entity at [start] (`&#digits;`): its bounded value and the end index. */
+    private class NumericEntity(val value: Int, val end: Int)
+
+    /**
+     * Reads `&#digits;` at [i]. The value is `-1` when it is above U+10FFFF, however many digits it
+     * has. Returns `null` when there is no entity at [i].
+     */
+    private fun numericEntityAt(str: String, i: Int): NumericEntity? {
+        if (i + 2 >= str.length || str[i] != '&' || str[i + 1] != '#') return null
+        val start = i + 2
+        val end = digitsEnd(str, start)
+        // Needs at least one ASCII digit and a terminating ';'.
+        if (end == start || end >= str.length || str[end] != ';') return null
+        return NumericEntity(digitsValue(str, start, end), end + 1)
+    }
 
     private tailrec fun interpretEntitiesFrom(str: String, i: Int, sb: StringBuilder): String {
         val n = str.length
         if (i >= n) return sb.toString()
 
-        if (str[i] == '&' && i + 2 < n && str[i + 1] == '#') {
-            val start = i + 2
-            val end = digitsEnd(str, start)
-            // Needs at least one ASCII digit and a terminating ';'.
-            if (end > start && end < n && str[end] == ';') {
-                val code = digitsValue(str, start, end)
-                if (code in 0..MAX_UNICODE_CODE_POINT) {
-                    // BMP values (incl. lone surrogate halves) are one UTF-16 unit; larger ones a
-                    // pair.
-                    if (code <= 0xFFFF) sb.append(code.toChar())
-                    else sb.append(String(Character.toChars(code)))
-                    return interpretEntitiesFrom(str, end + 1, sb)
-                }
-            }
-            // Invalid or out-of-range entity: leave '&' literal.
-            sb.append('&')
+        val entity = if (str[i] == '&') numericEntityAt(str, i) else null
+        if (entity == null) {
+            sb.append(str[i])
             return interpretEntitiesFrom(str, i + 1, sb)
         }
 
-        sb.append(str[i])
-        return interpretEntitiesFrom(str, i + 1, sb)
+        val code = entity.value
+        var next = entity.end
+        when {
+            code < 0 -> sb.append(REPLACEMENT_CHARACTER)
+            code > 0xFFFF -> sb.appendCodePoint(code)
+            code in 0xD800..0xDFFF -> {
+                // Older ISO-8859-1 `stringify` output wrote an astral character as two
+                // surrogate-half entities. A lone surrogate half is not a character.
+                val low = if (code <= 0xDBFF) numericEntityAt(str, next) else null
+                if (low != null && low.value in 0xDC00..0xDFFF) {
+                    sb.append(code.toChar()).append(low.value.toChar())
+                    next = low.end
+                } else {
+                    sb.append(REPLACEMENT_CHARACTER)
+                }
+            }
+            else -> sb.append(code.toChar())
+        }
+        return interpretEntitiesFrom(str, next, sb)
     }
 
     private tailrec fun digitsEnd(str: String, j: Int): Int =
