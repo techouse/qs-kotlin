@@ -7,7 +7,7 @@ import kotlin.math.abs
 
 /**
  * Formats binary floating-point numbers like JavaScript `Number.prototype.toString()` (ECMAScript
- * `Number::toString`): the shortest digits that round-trip, plain notation for `1e-7 <= |x| <
+ * `Number::toString`): the shortest digits that round-trip, plain notation for `1e-6 <= |x| <
  * 1e21`, otherwise an exponent with a lower-case `e` and an explicit sign (`1e+21`, `1e-7`), no
  * trailing `.0`, `0` for negative zero, and `NaN`, `Infinity`, `-Infinity`.
  *
@@ -28,7 +28,13 @@ internal object JsNumber {
                 val start = if (magnitude < java.lang.Double.MIN_NORMAL) 1 else 15
                 val text =
                     layout(
-                        shortest(BigDecimal(magnitude), start, 17) { it.toDouble() == magnitude },
+                        shortest(
+                            BigDecimal(magnitude),
+                            start,
+                            17,
+                            { it.toDouble() == magnitude },
+                            { it.toDouble() > magnitude },
+                        ),
                     )
                 if (value < 0) "-$text" else text
             }
@@ -48,28 +54,40 @@ internal object JsNumber {
                 val start = if (magnitude < java.lang.Float.MIN_NORMAL) 1 else 6
                 val text =
                     layout(
-                        shortest(BigDecimal(magnitude.toDouble()), start, 9) {
-                            it.toFloat() == magnitude
-                        },
+                        shortest(
+                            BigDecimal(magnitude.toDouble()),
+                            start,
+                            9,
+                            { it.toFloat() == magnitude },
+                            { it.toFloat() > magnitude },
+                        ),
                     )
                 if (value < 0) "-$text" else text
             }
         }
 
     /**
-     * The exact value rounded to the fewest significant digits (from [from] to [to]) that still
-     * reads back as the same number. Rounding to nearest also picks the closest candidate when
-     * several have that many digits, as ECMAScript requires.
+     * The fewest significant digits (from [from] to [to]) that still read back as the same number,
+     * rounded to the candidate closest to the [exact] value, as ECMAScript requires. [isAbove]
+     * tells whether a candidate reads back above the value.
      */
     private inline fun shortest(
         exact: BigDecimal,
         from: Int,
         to: Int,
         roundTrips: (BigDecimal) -> Boolean,
+        isAbove: (BigDecimal) -> Boolean,
     ): BigDecimal {
         for (precision in from until to) {
-            val candidate = exact.round(MathContext(precision, RoundingMode.HALF_EVEN))
-            if (roundTrips(candidate)) return candidate
+            val nearest = exact.round(MathContext(precision, RoundingMode.HALF_EVEN))
+            if (roundTrips(nearest)) return nearest
+            // At a power of two the values that round to this number reach further on one side than
+            // the other, so the nearest decimal can miss while its neighbour on the far side still
+            // reads back.
+            val neighbour =
+                if (isAbove(nearest)) nearest.subtract(nearest.ulp())
+                else nearest.add(nearest.ulp())
+            if (roundTrips(neighbour)) return neighbour
         }
         return exact.round(MathContext(to, RoundingMode.HALF_EVEN))
     }

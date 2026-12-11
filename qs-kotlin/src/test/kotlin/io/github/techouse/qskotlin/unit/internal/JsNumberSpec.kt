@@ -33,6 +33,10 @@ class JsNumberSpec :
                     1.2345e-7 to "1.2345e-7",
                     -1.5e-7 to "-1.5e-7",
                     4.9e-324 to "5e-324",
+                    // 2^-44: at a power of two the nearest 16-digit decimal does not round-trip,
+                    // but
+                    // its upper neighbour does.
+                    5.684341886080802e-14 to "5.684341886080802e-14",
                     2.0 to "2",
                     100.0 to "100",
                     0.1 to "0.1",
@@ -63,8 +67,13 @@ class JsNumberSpec :
                     3.4028235e38f to "3.4028235e+38",
                     1e-7f to "1e-7",
                     1.5e-6f to "0.0000015",
+                    -2.5f to "-2.5",
+                    // 2^87, a power of two whose shortest form is not the nearest 8-digit decimal.
+                    1.5474251e26f to "1.5474251e+26",
+                    1e-45f to "1e-45",
                     -0f to "0",
                     Float.NaN to "NaN",
+                    Float.POSITIVE_INFINITY to "Infinity",
                     Float.NEGATIVE_INFINITY to "-Infinity",
                 )
                 .forEach { (value, expected) ->
