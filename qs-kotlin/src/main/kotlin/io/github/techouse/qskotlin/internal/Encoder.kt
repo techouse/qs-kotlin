@@ -268,7 +268,8 @@ internal object Encoder {
                                 "${context.formatter(keyValue)}=${context.formatter(encodedValue)}"
                             } else {
                                 val rawValue =
-                                    Utils.bytesToString(obj, context.charset) ?: obj.toString()
+                                    Utils.bytesToString(obj, context.charset)
+                                        ?: JsNumber.toJsString(obj)
                                 "${context.formatter(materializedPath())}=${
                                     context.formatter(
                                         rawValue,
@@ -319,7 +320,8 @@ internal object Encoder {
                                                     Utils.bytesToString(el, context.charset) ?: ""
 
                                                 is Undefined -> ""
-                                                else -> el?.toString() ?: ""
+                                                null -> ""
+                                                else -> JsNumber.toJsString(el)
                                             }
                                         }
                                     }
@@ -444,8 +446,8 @@ internal object Encoder {
 
                     val encodedKey: String =
                         if (context.allowDots && context.encodeDotInKeys)
-                            key.toString().replace(".", "%2E")
-                        else key.toString()
+                            JsNumber.toJsString(key).replace(".", "%2E")
+                        else JsNumber.toJsString(key)
 
                     val adjustedPath = frame.adjustedPath
                     val keyPath: KeyPathNode =
@@ -548,7 +550,7 @@ internal object Encoder {
             val entry = current.entries.first()
             val value = entry.value
             if (value == null && context.skipNulls) return emptyList<Any?>()
-            val key = entry.key.toString()
+            val key = JsNumber.toJsString(entry.key)
             val encodedKey =
                 if (context.allowDots && context.encodeDotInKeys) key.replace(".", "%2E") else key
             val pathForChildren = path
@@ -601,7 +603,8 @@ internal object Encoder {
                     val encodedValue = context.encoder.invoke(leaf, context.charset, context.format)
                     "${context.formatter(keyValue)}=${context.formatter(encodedValue)}"
                 } else {
-                    val rawValue = Utils.bytesToString(leaf, context.charset) ?: leaf.toString()
+                    val rawValue =
+                        Utils.bytesToString(leaf, context.charset) ?: JsNumber.toJsString(leaf)
                     "${context.formatter(path.materialize())}=${context.formatter(rawValue)}"
                 }
             return listOf(fragment)

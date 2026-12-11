@@ -7,6 +7,7 @@ import io.github.techouse.qskotlin.enums.ListFormat
 import io.github.techouse.qskotlin.enums.Sentinel
 import io.github.techouse.qskotlin.internal.Decoder
 import io.github.techouse.qskotlin.internal.Encoder
+import io.github.techouse.qskotlin.internal.JsNumber
 import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
@@ -185,7 +186,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
 
     var obj: Map<String, Any?> =
         when (data) {
-            is Map<*, *> -> data.mapKeys { it.key.toString() }
+            is Map<*, *> -> data.mapKeys { JsNumber.toJsString(it.key) }
             is Iterable<*> ->
                 buildMap {
                     var i = 0

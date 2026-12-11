@@ -1,3 +1,11 @@
+## 2.0.1
+
+* [FIX] write `Double` and `Float` values like JavaScript `String(x)`, as Node `qs` does: `1e20` as `100000000000000000000`, `1e-6` as `0.000001`, `1e21` as `1e+21`, `1e-7` as `1e-7`, `2.0` as `2`, `-0.0` as `0`, and `NaN`/`Infinity` as in JavaScript; this applies to values, comma lists and keys, and no longer depends on the JDK's `Double.toString` (which is not always the shortest before JDK 19 or on Android)
+
+### Upgrade Notes (`2.0.0` → `2.0.1`)
+
+- **Floating-point output:** whole-number doubles lose their `.0` (`2.0` encodes as `2`), and exponents follow JavaScript (`1.0E7` becomes `10000000`, `1.0E-6` becomes `0.000001`, `1.0E21` becomes `1e+21`). Encode a `String` yourself if you need the JVM form.
+
 ## 2.0.0
 
 * [BREAKING] add `Format.WHATWG` enum constant for WHATWG `application/x-www-form-urlencoded` (`URLSearchParams`) encoding; Kotlin exhaustive `when (format)` and Java exhaustive `switch` expressions without an `else`/`default` branch must handle `Format.WHATWG`
