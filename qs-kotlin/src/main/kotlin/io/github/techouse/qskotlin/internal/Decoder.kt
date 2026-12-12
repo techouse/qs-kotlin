@@ -413,8 +413,9 @@ internal object Decoder {
                     // Proper list index (e.g., "[3]") and allowed by listLimit -> build a list.
                     isBracketedNumeric && idx < options.listLimit.toLong() -> {
                         val list = SingleSlotList(idx.toInt(), leaf)
-                        // Object input may be merged by code that needs a mutable list.
-                        obj = if (copyState == null) list else list.materialize()
+                        // Object input can hold sets, which would keep an inner slot list as
+                        // a member, so there only the outermost level stays compact.
+                        obj = if (copyState == null || i == 1) list else list.materialize()
                     }
 
                     isBracketedNumeric && options.throwOnLimitExceeded -> {
