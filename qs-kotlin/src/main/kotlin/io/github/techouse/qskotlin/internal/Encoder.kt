@@ -114,6 +114,58 @@ internal object Encoder {
         }
     }
 
+    private class TextFrame(val container: Any, val items: Iterator<*>) {
+        var first = true
+        var entry: Map.Entry<*, *>? = null
+    }
+
+    // Kotlin collection text for the default comma encoder. Keep the active path by identity
+    // so shared children render at every occurrence and only back edges get a cycle marker.
+    internal fun commaText(value: Any?): String {
+        if (value !is Collection<*> && value !is Map<*, *>) return value.toString()
+        val text = StringBuilder()
+        val active = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+        val stack = ArrayDeque<TextFrame>()
+        fun appendItem(item: Any?) {
+            when {
+                item !is Collection<*> && item !is Map<*, *> -> text.append(item)
+                !active.add(item) ->
+                    text.append(if (item is Map<*, *>) "(this Map)" else "(this Collection)")
+                item is Map<*, *> -> {
+                    text.append('{')
+                    stack.add(TextFrame(item, item.entries.iterator()))
+                }
+                else -> {
+                    text.append('[')
+                    stack.add(TextFrame(item, (item as Collection<*>).iterator()))
+                }
+            }
+        }
+        appendItem(value)
+        while (stack.isNotEmpty()) {
+            val frame = stack.last()
+            val entry = frame.entry
+            if (entry != null) {
+                frame.entry = null
+                text.append('=')
+                appendItem(entry.value)
+            } else if (frame.items.hasNext()) {
+                if (!frame.first) text.append(", ")
+                frame.first = false
+                val next = frame.items.next()
+                if (frame.container is Map<*, *>) {
+                    frame.entry = next as Map.Entry<*, *>
+                    appendItem(next.key)
+                } else appendItem(next)
+            } else {
+                text.append(if (frame.container is Map<*, *>) '}' else ']')
+                active.remove(frame.container)
+                stack.removeLast()
+            }
+        }
+        return text.toString()
+    }
+
     // Mutable traversal frame; kept local to avoid leaking internal state.
     private class Frame(
         var obj: Any?,
@@ -383,6 +435,7 @@ internal object Encoder {
                                         el is ByteArray || el is ByteBuffer ->
                                             Utils.bytesToString(el, context.charset) ?: ""
 
+                                        el is Collection<*> || el is Map<*, *> -> commaText(el)
                                         else -> JsNumber.toJsString(el)
                                     }
                                 }
