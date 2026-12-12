@@ -152,7 +152,10 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             val parsed =
                 Decoder.parseKeys(key, value, options, decodeFromString, copyState) ?: return
 
-            if (obj.isEmpty() && parsed is MutableMap<*, *>) {
+            // A leading [index] beyond the limit is an overflow list fragment. Merge it
+            // into the root object so later root collisions combine by key instead of
+            // appending to that fragment as though the entire query were a list.
+            if (obj.isEmpty() && parsed is MutableMap<*, *> && !Utils.isOverflow(parsed)) {
                 @Suppress("UNCHECKED_CAST")
                 obj = parsed as MutableMap<String, Any?>
                 owned.add(obj)

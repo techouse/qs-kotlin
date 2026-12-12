@@ -151,8 +151,8 @@ class QsParserSpec :
 
                 decode("a=2&[a]=1", options) shouldBe mapOf("a" to listOf("2", "1"))
 
-                decode("[0]=x&0=y", options) shouldBe mapOf("0" to listOf("x", "y"))
-                decode("[]=x&0=y", options) shouldBe mapOf("0" to listOf("x", "y"))
+                decode("[0]=x&0=y", options) shouldBe mapOf("0" to listOf("y", "x"))
+                decode("[]=x&0=y", options) shouldBe mapOf("0" to listOf("y", "x"))
 
                 decode(".a=x&a=y", DecodeOptions(allowDots = true)) shouldBe
                     mapOf("a" to listOf("x", "y"))

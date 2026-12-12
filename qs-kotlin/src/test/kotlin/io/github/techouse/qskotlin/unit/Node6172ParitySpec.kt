@@ -56,6 +56,13 @@ class Node6172ParitySpec :
                 decode(linkedMapOf("[0]" to "x", "0" to "y"))["0"] shouldBe listOf("x", "y")
             }
 
+            it("keeps the root an object when the first index exceeds the limit") {
+                decode("[0]=x&[0][]=y&[1]=z", DecodeOptions(listLimit = 0)) shouldBe
+                    mapOf("0" to mapOf("0" to "x", "1" to "y"), "1" to "z")
+                decode("[2]=x&[0]=y&[0][k]=z", DecodeOptions(listLimit = 1)) shouldBe
+                    mapOf("2" to "x", "0" to mapOf("0" to "y", "1" to mapOf("k" to "z")))
+            }
+
             it("keeps the key order of input without such a collision") {
                 decode("b=1&0=x&a[k]=v").keys.toList() shouldBe listOf("b", "0", "a")
             }
