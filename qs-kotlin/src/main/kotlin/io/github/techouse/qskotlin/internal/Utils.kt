@@ -1069,7 +1069,7 @@ internal object Utils {
         }
 
     internal fun getOverflowMaxIndex(map: Map<*, *>): Long? =
-        if (map is OverflowMap) map.maxIndex.takeIf { it >= 0L }
+        if (map is OverflowMap) map.maxIndex.takeIf { it >= -1L }
         else overflowMetaTable[map]?.maxIndex
 
     /** An overflow map that is an object past `listLimit`, not a stand-in for a list. */
@@ -3520,7 +3520,8 @@ internal object Utils {
      * and tracked in [overflowMetaTable] instead.
      */
     internal class OverflowMap : LinkedHashMap<Any?, Any?>() {
-        var maxIndex: Long = -1L
+        // -2 until the map stands for a list; -1 is an empty list past a negative limit.
+        var maxIndex: Long = -2L
         var generatedIndices: MutableSet<Long>? = null
 
         /** True once this map holds a named key (or merged an object): not a list stand-in. */
@@ -3660,7 +3661,7 @@ internal object Utils {
      * @return True if the object is an overflow map, false otherwise.
      */
     fun isOverflow(value: Any?): Boolean =
-        (value is OverflowMap && value.maxIndex >= 0L) ||
+        (value is OverflowMap && value.maxIndex >= -1L) ||
             (value is Map<*, *> && overflowMetaTable[value] != null)
 
     /**

@@ -145,5 +145,13 @@ class Node6172MergeSpec :
                 decode(linkedMapOf("a" to "b", "" to "y")) shouldBe mapOf("a" to "b")
                 decode(linkedMapOf("" to null, "a" to "b")) shouldBe mapOf("a" to "b")
             }
+
+            it("appends at index 0 after an empty list past a negative limit") {
+                val options = DecodeOptions(listLimit = -1, strictMerge = false)
+                decode(linkedMapOf("a[]" to emptyList<Any>(), "a" to "x"), options) shouldBe
+                    mapOf("a" to mapOf("0" to "x"))
+                decode(linkedMapOf("a[][]" to emptyList<Any>()), options) shouldBe
+                    mapOf("a" to emptyMap<String, Any>())
+            }
         }
     })
