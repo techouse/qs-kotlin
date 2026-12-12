@@ -375,7 +375,7 @@ internal object Decoder {
                             (leaf == "" || (options.strictNullHandling && leaf == null)) ->
                             mutableListOf<Any?>()
 
-                        Utils.isOverflow(leaf) -> leaf
+                        Utils.isOverflow(leaf) || leaf is SingleSlotList -> leaf
                         else -> {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =

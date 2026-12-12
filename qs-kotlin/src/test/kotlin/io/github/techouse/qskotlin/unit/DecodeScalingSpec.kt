@@ -42,6 +42,12 @@ class DecodeScalingSpec :
                     { n ->
                         query(n) { if (it % 2 == 0) "a=$it" else "a[k$it]=$it" }
                     },
+                "indices after a named key" to { n -> "a[k]=v&" + query(n) { "a[$it]=$it" } },
+                "growing inner indices" to { n -> query(n) { "a[${it / 2}][$it]=$it" } },
+                "growing inner indices in Map input" to
+                    { n ->
+                        (0 until n).associate { "a[${it / 2}][$it]" to "$it" }
+                    },
                 "indexed Map input" to
                     { n ->
                         (0 until n).associate { "a[$it]" to "$it" }

@@ -1317,6 +1317,8 @@ internal object Utils {
     }
 
     private fun countDefined(values: List<Any?>): Int {
+        if (values is SparseList) return values.occupied
+        if (values is SingleSlotList) return if (values.element is Undefined) 0 else 1
         var count = 0
         for (v in values) {
             if (v !is Undefined) count++
@@ -1326,12 +1328,7 @@ internal object Utils {
 
     private fun listToOverflowMap(values: List<Any?>): OverflowMap {
         val overflow = OverflowMap()
-        for (i in values.indices) {
-            val v = values[i]
-            if (v !is Undefined) {
-                overflow[i.toString()] = v
-            }
-        }
+        values.forEachDefined { index, value -> overflow[index.toString()] = value }
         overflow.maxIndex = values.lastIndex.toLong()
         return overflow
     }
@@ -1601,10 +1598,9 @@ internal object Utils {
     /** The entries of a list or overflow map in the order JavaScript walks them (indices first). */
     private fun listLikeEntries(source: Any?, copyState: CopyState?): List<Pair<String, Any?>> {
         if (source is List<*>) {
-            val entries = ArrayList<Pair<String, Any?>>(source.size)
-            for (i in source.indices) {
-                val item = resolveReplacement(source[i], copyState)
-                if (item !is Undefined) entries.add(i.toString() to item)
+            val entries = ArrayList<Pair<String, Any?>>()
+            source.forEachDefined { i, value ->
+                entries.add(i.toString() to resolveReplacement(value, copyState))
             }
             return entries
         }
@@ -2055,19 +2051,27 @@ internal object Utils {
                     if (currentSource !is Map<*, *>) {
                         when {
                             currentTarget is List<*> -> {
-                                val canReuseList =
-                                    currentTarget is MutableList<*> && isOwned(currentTarget)
-                                if (currentSource is Iterable<*>) {
-                                    @Suppress("UNCHECKED_CAST")
-                                    val targetList: MutableList<Any?> =
-                                        if (canReuseList) {
-                                            currentTarget as MutableList<Any?>
-                                        } else if (currentTarget is ConflictList) {
-                                            ConflictList().apply { addAll(currentTarget) }
-                                        } else {
-                                            ArrayList(currentTarget)
+                                @Suppress("UNCHECKED_CAST")
+                                fun writableList(): MutableList<Any?> {
+                                    val list =
+                                        when {
+                                            currentTarget is MutableList<*> &&
+                                                isOwned(currentTarget) ->
+                                                currentTarget as MutableList<Any?>
+                                            currentTarget is ConflictList ->
+                                                ConflictList().apply { addAll(currentTarget) }
+                                            currentTarget is SingleSlotList ||
+                                                currentSource is SingleSlotList ->
+                                                SparseList().apply {
+                                                    currentTarget.forEachDefined(::write)
+                                                }
+                                            else -> ArrayList(currentTarget)
                                         }
-                                    owned?.add(targetList)
+                                    owned?.add(list)
+                                    return list
+                                }
+                                if (currentSource is Iterable<*>) {
+                                    val targetList = writableList()
                                     val sourceList: List<Any?> =
                                         if (currentSource is List<*>) {
                                             currentSource
@@ -2104,17 +2108,7 @@ internal object Utils {
                                         overflow.maxIndex = nextIndex.toLong()
                                         overflow
                                     } else {
-                                        @Suppress("UNCHECKED_CAST")
-                                        val targetList: MutableList<Any?> =
-                                            if (canReuseList) {
-                                                currentTarget as MutableList<Any?>
-                                            } else if (currentTarget is ConflictList) {
-                                                ConflictList().apply { addAll(currentTarget) }
-                                            } else {
-                                                ArrayList(currentTarget)
-                                            }
-                                        targetList.add(currentSource)
-                                        targetList
+                                        writableList().apply { add(currentSource) }
                                     }
                                 finishFrame(frame, merged)
                                 continue
@@ -2230,14 +2224,11 @@ internal object Utils {
 
                             currentTarget is Map<*, *> -> {
                                 if (currentSource is List<*>) {
-                                    val definedIndices = ArrayList<Int>(currentSource.size)
-                                    val definedKeys = ArrayList<String>(currentSource.size)
-                                    val from = (currentSource as? SingleSlotList)?.slot ?: 0
-                                    for (i in from until currentSource.size) {
-                                        if (currentSource[i] !is Undefined) {
-                                            definedIndices.add(i)
-                                            definedKeys.add(i.toString())
-                                        }
+                                    val definedIndices = ArrayList<Int>()
+                                    val definedKeys = ArrayList<String>()
+                                    currentSource.forEachDefined { i, _ ->
+                                        definedIndices.add(i)
+                                        definedKeys.add(i.toString())
                                     }
                                     val targetIsOverflow = isOverflow(currentTarget)
                                     val targetIsConflict =
@@ -2454,7 +2445,16 @@ internal object Utils {
                                                 if (currentTarget is Undefined) emptyList()
                                                 else listOf(currentTarget)
                                             val combined =
-                                                if (fromNonList) {
+                                                if (currentSource is SingleSlotList) {
+                                                    SparseList().apply {
+                                                        addAll(targetPrefix)
+                                                        write(
+                                                            Math.addExact(size, currentSource.slot),
+                                                            currentSource.element,
+                                                        )
+                                                        owned?.add(this)
+                                                    }
+                                                } else if (fromNonList) {
                                                     targetPrefix +
                                                         currentSource
                                                             .filterNot { it is Undefined }
@@ -2482,15 +2482,21 @@ internal object Utils {
                     val sourceIterable = iterableFacet(currentSource, copyState)
                     if (currentTarget == null || currentTarget !is Map<*, *>) {
                         if (currentTarget is Iterable<*>) {
-                            val fromNonList = currentTarget !is List<*>
                             val wasConflict = currentTarget is ConflictList
                             val indexed = LinkedHashMap<Any?, Any?>()
                             var totalLen = 0
-                            for (v in currentTarget) {
-                                if (v !is Undefined) {
-                                    indexed[totalLen.toString()] = unpackIfNeeded(v, fromNonList)
+                            if (currentTarget is List<*>) {
+                                currentTarget.forEachDefined { i, value ->
+                                    indexed[i.toString()] = value
                                 }
-                                totalLen++
+                                totalLen = currentTarget.size
+                            } else {
+                                for (v in currentTarget) {
+                                    if (v !is Undefined) {
+                                        indexed[totalLen.toString()] = unpackIfNeeded(v, true)
+                                    }
+                                    totalLen++
+                                }
                             }
                             if (wasConflict) {
                                 val conflictObj = ConflictMap()
@@ -2961,6 +2967,10 @@ internal object Utils {
                         continue
                     }
 
+                    if (targetList is SparseList) {
+                        targetList.write(idx, item)
+                        continue
+                    }
                     while (targetList.size <= idx) {
                         targetList.add(Undefined.Companion())
                     }
@@ -3342,8 +3352,8 @@ internal object Utils {
                                 v = resolved
                             }
                         }
-                        if (v is SingleSlotList) {
-                            v = v.materialize(allowSparseLists)
+                        if (v is SingleSlotList || v is SparseList) {
+                            v = materializeSlots(v, allowSparseLists)
                             e.setValue(v)
                         }
                         when (v) {
@@ -3381,8 +3391,8 @@ internal object Utils {
                                 v = resolved
                             }
                         }
-                        if (v is SingleSlotList) {
-                            v = v.materialize(allowSparseLists)
+                        if (v is SingleSlotList || v is SparseList) {
+                            v = materializeSlots(v, allowSparseLists)
                             it.set(v)
                         }
                         when (v) {
@@ -3411,6 +3421,13 @@ internal object Utils {
         return root
     }
 
+    private fun materializeSlots(value: Any?, allowSparseLists: Boolean): Any? =
+        when (value) {
+            is SingleSlotList -> value.materialize(allowSparseLists)
+            is SparseList -> value.materialize(allowSparseLists)
+            else -> value
+        }
+
     private enum class SetMemberVisit {
         ACTIVE,
         ACYCLIC,
@@ -3429,9 +3446,7 @@ internal object Utils {
         // sets and their members need no rebuilding, even for very deep or cyclic graphs.
         private fun resolveMember(value: Any?): Any? {
             val resolved = resolveReplacement(value, copyState)
-            return if (owner != null && resolved is SingleSlotList)
-                resolved.materialize(allowSparseLists)
-            else resolved
+            return if (owner != null) materializeSlots(resolved, allowSparseLists) else resolved
         }
 
         private val visits = IdentityHashMap<Any, SetMemberVisit>()

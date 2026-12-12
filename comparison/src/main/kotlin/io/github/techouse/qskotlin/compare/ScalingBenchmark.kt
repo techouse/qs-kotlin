@@ -78,7 +78,7 @@ private val workloads: List<Workload> =
         Workload("list of maps a[i][k]") { n ->
             decode(query(n) { "a[${it / 2}][k${it % 2}]=$it" }, big)
         },
-        Workload("[] after object a[k]") { n ->
+        Workload("indexed after object a[k]") { n ->
             decode("a[k]=v&" + query(n) { "a[$it]=$it" }, big)
         },
         Workload("values appended to overflow") { n ->
@@ -94,6 +94,12 @@ private val workloads: List<Workload> =
         },
         Workload("nested sparse, two writes each") { n ->
             decode(query(n) { "a[${it / 2}][${10 + it % 2 * 10}]=$it" }, big)
+        },
+        Workload("growing inner indices") { n ->
+            decode(query(n) { "a[${it / 2}][$it]=$it" }, big)
+        },
+        Workload("growing inner indices Map input") { n ->
+            decode((0 until n).associate { "a[${it / 2}][$it]" to "$it" }, big)
         },
         Workload("typed decoder duplicates") { n ->
             val decoder = Decoder { value, _, _ -> value?.toIntOrNull() ?: value }
