@@ -2945,10 +2945,7 @@ internal object Utils {
 
                     if (idx < targetList.size && targetList[idx] !is Undefined) {
                         val childTarget = targetList[idx]
-                        val targetIsContainer =
-                            childTarget is Map<*, *> || childTarget is Iterable<*>
-                        val sourceIsContainer = item is Map<*, *> || item is Iterable<*>
-                        if (targetIsContainer && sourceIsContainer) {
+                        if (isObjectLike(childTarget) && isObjectLike(item)) {
                             stack.add(
                                 MergeFrame(
                                     target = childTarget,

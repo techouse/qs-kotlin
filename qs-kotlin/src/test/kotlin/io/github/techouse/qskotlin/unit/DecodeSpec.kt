@@ -368,8 +368,8 @@ class DecodeSpec :
                 decode("a=b&a[0]=c") shouldBe mapOf("a" to listOf("b", "c"))
                 decode("[a]=1&a=2") shouldBe mapOf("a" to listOf("1", "2"))
                 decode("a=2&[a]=1") shouldBe mapOf("a" to listOf("2", "1"))
-                decode("[0]=x&0=y") shouldBe mapOf("0" to listOf("x", "y"))
-                decode("[]=x&0=y") shouldBe mapOf("0" to listOf("x", "y"))
+                decode("[0]=x&0=y") shouldBe mapOf("0" to listOf("y", "x"))
+                decode("[]=x&0=y") shouldBe mapOf("0" to listOf("y", "x"))
                 decode(".a=x&a=y", DecodeOptions(allowDots = true)) shouldBe
                     mapOf("a" to listOf("x", "y"))
                 decode(".a[b]=x&a=y", DecodeOptions(allowDots = true)) shouldBe

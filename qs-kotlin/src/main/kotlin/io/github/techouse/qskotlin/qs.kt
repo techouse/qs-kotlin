@@ -167,8 +167,23 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         }
 
         if (decodeFromString) {
-            for ((key, value) in tempObj!!) {
-                processEntry(key, value)
+            // JavaScript visits array-index property names before bracket and dot keys.
+            // Move only the plain names that can collide. A repeated top-level [] can
+            // contribute several positions. Preserve Kotlin order for unrelated keys.
+            val entries = tempObj!!
+            val appendGroup = entries["[]"]
+            val first =
+                entries.keys.filterTo(LinkedHashSet()) { key ->
+                    val index = Utils.parseCanonicalIndex(key)
+                    index != null &&
+                        index < 4_294_967_295L &&
+                        (key in structuredRoots ||
+                            (appendGroup is List<*> && index < appendGroup.size) ||
+                            (appendGroup is Map<*, *> && appendGroup.containsKey(key)))
+                }
+            for (key in first) processEntry(key, entries[key])
+            for ((key, value) in entries) {
+                if (key !in first) processEntry(key, value)
             }
         } else {
             for ((key, value) in structuredEntries!!) {
