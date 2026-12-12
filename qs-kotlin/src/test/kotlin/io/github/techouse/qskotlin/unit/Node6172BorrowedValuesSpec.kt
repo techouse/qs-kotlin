@@ -151,6 +151,32 @@ class Node6172BorrowedValuesSpec :
                 node shouldBe mutableListOf("x")
             }
 
+            it("keeps positional Set merges free of padding on consecutive writes") {
+                val member = mapOf("b" to listOf("s"))
+                val set = setOf(member)
+                val input =
+                    linkedMapOf<String, Any?>(
+                        "a" to set,
+                        "a[0][b][4]" to "x",
+                        "a[3][k][2]" to "y",
+                        "a[4][k][2]" to "z",
+                    )
+                for (sparse in listOf(false, true)) {
+                    val options = DecodeOptions(allowSparseLists = sparse)
+                    val result = decode(input, options)
+                    internalTypes(result) shouldBe emptyList<String>()
+                    val members = result["a"] as Set<*>
+                    members.size shouldBe 3
+                    (members.first() as Map<*, *>)["b"] shouldBe
+                        if (sparse) listOf("s", null, null, null, "x") else listOf("s", "x")
+                    decode(
+                        "a=S&a[0][b][4]=x&a[3][k][2]=y&a[4][k][2]=z",
+                        returning(set, options),
+                    ) shouldBe result
+                    member["b"] shouldBe listOf("s")
+                }
+            }
+
             it("holds no placeholder when it comes from Map input") {
                 val input = linkedMapOf<String, Any?>("a" to setOf("s"), "a[3][2]" to "x")
 

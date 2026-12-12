@@ -254,6 +254,13 @@ internal object Utils {
     ) {
         private var iterableMaps: IdentityHashMap<Map<*, *>, Iterable<*>>? = null
 
+        // A detached list shared with a Set member may have to keep its identity while
+        // receiving indexed writes. Visit it at compaction even if only the Set reaches it.
+        val paddedLists: MutableSet<Any> by
+            lazy(LazyThreadSafetyMode.NONE) {
+                Collections.newSetFromMap(IdentityHashMap())
+            }
+
         var mergedSetOwner: Any? = null
             private set
 
@@ -667,6 +674,8 @@ internal object Utils {
 
         fun scheduleContainer(value: Any?): Any? {
             if (value !is Map<*, *> && value !is List<*>) return value
+            if (value is SingleSlotList || value is SparseList || value in state.copiedContainers)
+                return resolveReplacement(value, state)
             state.memo[value]?.let {
                 return it
             }
@@ -1306,6 +1315,7 @@ internal object Utils {
     }
 
     private fun positionalMembers(values: Iterable<*>): List<*>? {
+        if (values is SingleSlotList) return values.takeIf { it.element is Map<*, *> }
         if (values is List<*>)
             return values.takeIf { it.all { item -> item is Map<*, *> || item is Undefined } }
         val items = ArrayList<Any?>()
@@ -2129,9 +2139,7 @@ internal object Utils {
                                     val targetItems =
                                         if (currentTarget is Set<*>) targetValues.toList() else null
                                     val positionalTarget =
-                                        if (
-                                            sourceItems.all { it is Map<*, *> || it is Undefined }
-                                        ) {
+                                        if (positionalMembers(sourceItems) != null) {
                                             positionalMembers(targetItems ?: targetValues)
                                         } else {
                                             null
@@ -2154,13 +2162,16 @@ internal object Utils {
                                                 unpackIfNeeded(it, fromNonListIterable = true)
                                             }
                                         val fromNonList = currentSource !is List<*>
-                                        val sourceList = sourceEntries.map {
-                                            unpackIfNeeded(it, fromNonList)
-                                        }
+                                        val sourceList =
+                                            if (sourceEntries is SingleSlotList) sourceEntries
+                                            else
+                                                sourceEntries.map {
+                                                    unpackIfNeeded(it, fromNonList)
+                                                }
                                         frame.targetList = targetList
                                         frame.sourceList = sourceList
                                         frame.sourceListLength = sourceList.size
-                                        frame.listIndex = 0
+                                        frame.listIndex = (sourceList as? SingleSlotList)?.slot ?: 0
                                         frame.targetIsSet = currentTarget is Set<*>
                                         frame.sawUndefined =
                                             targetList.any { it is Undefined } ||
@@ -2171,9 +2182,12 @@ internal object Utils {
 
                                     val fromNonList = currentSource !is List<*>
                                     val filteredSource =
-                                        sourceItems
-                                            .filterNot { it is Undefined }
-                                            .map { unpackIfNeeded(it, fromNonList) }
+                                        if (sourceItems is SingleSlotList)
+                                            listOf(sourceItems.element)
+                                        else
+                                            sourceItems
+                                                .filterNot { it is Undefined }
+                                                .map { unpackIfNeeded(it, fromNonList) }
                                     val merged =
                                         when (currentTarget) {
                                             is Set<*> -> {
@@ -2971,6 +2985,12 @@ internal object Utils {
                         targetList.write(idx, item)
                         continue
                     }
+                    // Sets have encounter order but no empty positions.
+                    if (frame.targetIsSet && idx >= targetList.size) {
+                        targetList.add(item)
+                        continue
+                    }
+                    if (idx > targetList.size) copyState?.paddedLists?.add(targetList)
                     while (targetList.size <= idx) {
                         targetList.add(Undefined.Companion())
                     }
@@ -3336,6 +3356,11 @@ internal object Utils {
         val visited: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
         visited.add(root)
+        if (copyState?.mergedSetOwner != null) {
+            for (list in copyState.paddedLists) {
+                if (visited.add(list)) stack.add(list)
+            }
+        }
 
         while (stack.isNotEmpty()) {
             when (val node = stack.removeLast()) {
