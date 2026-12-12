@@ -20,10 +20,11 @@ import java.util.TreeMap
 class MergeContractsSpec :
     FunSpec({
         test("structured numeric operands follow the merge truthiness of their own type") {
-            val ignored =
+            // qs 6.17.2: falsy values are real merge values; only Undefined is skipped
+            val ignored = listOf(Undefined())
+            val retained =
                 listOf(
                     null,
-                    Undefined(),
                     "",
                     false,
                     0.toByte(),
@@ -36,9 +37,6 @@ class MergeContractsSpec :
                     0.0,
                     -0.0,
                     Double.NaN,
-                )
-            val retained =
-                listOf(
                     "0",
                     true,
                     1.toByte(),
@@ -291,7 +289,8 @@ class MergeContractsSpec :
         test("overflow views reject additions and direct removal clears generated provenance") {
             val base = Utils.MAX_SAFE_ARRAY_INDEX
             val key = (base + 1).toString()
-            val result = decode("a[$base]=old&a=next")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+            val result =
+                decode("a[0]=zero&a[$base]=old&a=next")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
             shouldThrow<UnsupportedOperationException> {
                 result.entries.add(SimpleEntry("name", "v"))
             }
@@ -307,13 +306,19 @@ class MergeContractsSpec :
             Utils.getOverflowGeneratedIndices(result) shouldBe emptySet<Long>()
             result[key] = "explicit"
             Utils.merge("prefix", result) shouldBe
-                mapOf("0" to "prefix", key to "explicit", (base + 2).toString() to "old")
+                mapOf(
+                    "0" to "prefix",
+                    "1" to "zero",
+                    key to "explicit",
+                    (base + 2).toString() to "old",
+                )
         }
 
         test("compacting an undefined overflow slot retires its generated provenance") {
             val base = Utils.MAX_SAFE_ARRAY_INDEX
             val key = (base + 1).toString()
-            val result = decode("a[$base]=old&a=next")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+            val result =
+                decode("a[0]=zero&a[$base]=old&a=next")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
             result[key] = Undefined()
 
             Utils.compact(linkedMapOf("a" to result))
@@ -321,7 +326,12 @@ class MergeContractsSpec :
             result.maxIndex shouldBe base + 1
             result[key] = "explicit"
             Utils.merge("prefix", result) shouldBe
-                mapOf("0" to "prefix", key to "explicit", (base + 2).toString() to "old")
+                mapOf(
+                    "0" to "prefix",
+                    "1" to "zero",
+                    key to "explicit",
+                    (base + 2).toString() to "old",
+                )
         }
 
         test("compacting sorted overflow slots preserves the comparator and remaining provenance") {
@@ -331,6 +341,7 @@ class MergeContractsSpec :
             val sorted =
                 TreeMap<Any?, Any?>(compareBy { it.toString() }).apply {
                     put("named", Undefined())
+                    put("0", "zero")
                     put(removed, Undefined())
                     put(retained, "generated")
                     put(1, Undefined())
@@ -338,21 +349,28 @@ class MergeContractsSpec :
             Utils.setOverflowMeta(sorted, base + 2, mutableSetOf(base + 1, base + 2))
 
             Utils.compact(linkedMapOf("a" to sorted))
-            sorted.keys.toList() shouldBe listOf(retained)
+            sorted.keys.toList() shouldBe listOf("0", retained)
             Utils.getOverflowGeneratedIndices(sorted) shouldBe setOf(base + 2)
             sorted[removed] = "explicit"
 
             val shifted = Utils.merge("prefix", sorted).shouldBeInstanceOf<SortedMap<*, *>>()
             shifted.comparator() shouldBeSameInstanceAs sorted.comparator()
             shifted shouldBe
-                mapOf("0" to "prefix", removed to "explicit", (base + 3).toString() to "generated")
+                mapOf(
+                    "0" to "prefix",
+                    "1" to "zero",
+                    removed to "explicit",
+                    (base + 3).toString() to "generated",
+                )
         }
 
         test("metadata for generated keys survives copying an identity-backed overflow map") {
             val base = Utils.MAX_SAFE_ARRAY_INDEX
             val generated = (base + 1).toString()
             val original =
-                decode("a[$base]=base&a=generated")["a"].shouldBeInstanceOf<Utils.OverflowMap>()
+                decode("a[0]=zero&a[$base]=base&a=generated")["a"].shouldBeInstanceOf<
+                    Utils.OverflowMap,
+                >()
             val explicit = String(generated.toCharArray())
             val extras = IdentityHashMap<Any?, Any?>().apply { put(explicit, "explicit") }
             val identity = Utils.merge(original, extras).shouldBeInstanceOf<IdentityHashMap<*, *>>()
@@ -599,7 +617,8 @@ class MergeContractsSpec :
             val decoded = decode(linkedMapOf("a" to reused, "[a]" to cleared, "alias" to reused))
             val actual = decoded["a"].shouldBeInstanceOf<Utils.OverflowMap>()
             actual shouldBe mapOf("4" to "left")
-            actual.maxIndex shouldBe 8L
+            // an overflow target merging an empty overflow keeps its own index (qs 6.17.2)
+            actual.maxIndex shouldBe 4L
             decoded["alias"] shouldBeSameInstanceAs actual
             reused.maxIndex shouldBe 4L
         }
@@ -743,8 +762,9 @@ class MergeContractsSpec :
             Utils.setOverflowMeta(sorted, 2)
             val result = Utils.merge("prefix", sorted).shouldBeInstanceOf<Utils.OverflowMap>()
 
-            result shouldBe mapOf("0" to "prefix", "3" to "original")
-            result.maxIndex shouldBe 3L
+            // a source without key 0 keeps its indices (qs 6.17.2)
+            result shouldBe mapOf("0" to "prefix", "2" to "original")
+            result.maxIndex shouldBe 2L
             sorted.entries.map { it.key to it.value } shouldBe listOf("2" to "original")
         }
 

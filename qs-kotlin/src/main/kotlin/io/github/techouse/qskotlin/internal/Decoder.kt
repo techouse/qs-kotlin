@@ -336,6 +336,17 @@ internal object Decoder {
             } else 0
 
         var leaf = if (valuesParsed) value else parseListValue(value, options, currentListLength)
+        // Object input splits a comma value here, so an oversized group becomes an overflow map
+        // exactly as string input does.
+        if (leaf !== value && leaf is List<*> && leaf.size > options.listLimit) {
+            leaf =
+                Utils.combine(
+                    emptyList<Any?>(),
+                    leaf,
+                    options.listLimit,
+                    options.throwOnLimitExceeded,
+                )
+        }
 
         for (i in chain.size - 1 downTo 0) {
             val root: String = chain[i]

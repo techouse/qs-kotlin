@@ -117,6 +117,8 @@ internal object Utils {
         var maxIndex: Long,
         var generatedIndices: MutableSet<Long>? = null,
         var generatedKeyRefs: MutableSet<String>? = null,
+        /** An overflow map that began as an object or holds a named key is not a list stand-in. */
+        var named: Boolean = false,
     )
 
     internal class ConflictMeta(var maxIndex: Long)
@@ -762,6 +764,7 @@ internal object Utils {
                 setOverflowMeta(target, maxIdx, null, null)
             }
         }
+        if (isOverflow(source) && isNamedOverflow(source)) markNamedOverflow(target)
         if (isConflict(source) && !isOverflow(target)) {
             val conflictMax = getConflictMaxIndex(source)
             if (conflictMax != null) {
@@ -1069,6 +1072,18 @@ internal object Utils {
         if (map is OverflowMap) map.maxIndex.takeIf { it >= 0L }
         else overflowMetaTable[map]?.maxIndex
 
+    /** An overflow map that is an object past `listLimit`, not a stand-in for a list. */
+    internal fun isNamedOverflow(map: Map<*, *>): Boolean =
+        if (map is OverflowMap) map.named else overflowMetaTable[map]?.named == true
+
+    internal fun markNamedOverflow(map: MutableMap<Any?, Any?>) {
+        if (map is OverflowMap) {
+            map.named = true
+        } else {
+            overflowMetaTable[map]?.named = true
+        }
+    }
+
     internal fun getOverflowGeneratedIndices(map: Map<*, *>): MutableSet<Long>? =
         if (map is OverflowMap) map.generatedIndices else overflowMetaTable[map]?.generatedIndices
 
@@ -1349,7 +1364,9 @@ internal object Utils {
             copyMapMetadata(currentSource, resultMap)
             return resultMap
         }
-        val shift = 1L
+        // The target goes at 0. A source that already holds 0 is an appended list and shifts by 1,
+        // but one without 0 (like `a[20]` past `listLimit`) keeps the indices it was given.
+        val shift = if (currentSource.keys.any { parseCanonicalIndex(it) == 0L }) 1L else 0L
         val sourceMax = getOverflowMaxIndex(currentSource)!!
         val sourceGenIndices = getOverflowGeneratedIndices(currentSource)
         val sourceGenKeyRefs = getOverflowGeneratedKeyRefs(currentSource)
@@ -1504,6 +1521,7 @@ internal object Utils {
         START,
         LIST_ITER,
         MAP_ITER,
+        OVERFLOW_ITER,
     }
 
     private data class MergeFrame(
@@ -1530,7 +1548,68 @@ internal object Utils {
         var hasPendingWriteKey: Boolean = false,
         var pendingWriteKey: Any? = null,
         var preExistingUniqueStringKeys: Map<String, String>? = null,
+        var overflowTarget: OverflowMap? = null,
+        var overflowEntries: List<Pair<String, Any?>>? = null,
+        var overflowIndex: Int = 0,
     )
+
+    private fun isObjectLike(value: Any?): Boolean =
+        value is Map<*, *> || value is Iterable<*> || isOpaqueObject(value)
+
+    /**
+     * An overflow map stands for a list past `listLimit`, so a list (or another overflow map)
+     * merged into it is merged as a list: a free index takes the value, two objects at the same
+     * index merge, and any other value at a taken index is appended after the highest one. Returns
+     * the overflow map to merge into (converting a list target), or `null` when the pair is not two
+     * list-like values, so that the generic object merge applies. An overflow map that holds a
+     * named key, or that merged an object, is an object past the limit, not a list stand-in.
+     */
+    private fun listLikeOverflowTarget(
+        target: Any?,
+        source: Any?,
+        copyState: CopyState?,
+    ): OverflowMap? {
+        val sourceIsList = source is List<*>
+        val sourceIsOverflow = source is OverflowMap && isOverflow(source)
+        if (!sourceIsList && !sourceIsOverflow) return null
+        if (!sourceIsList && isConflict(target)) return null
+        return when {
+            target is OverflowMap && isOverflow(target) && !target.named ->
+                writableTrackedMap(target, copyState) as? OverflowMap
+            target is List<*> && target !is ConflictList && sourceIsOverflow ->
+                listToOverflowMap(target)
+            else -> null
+        }
+    }
+
+    private fun writableTrackedMap(map: Map<*, *>, copyState: CopyState?): Map<*, *> =
+        if (copyState != null && map !in copyState.copiedContainers) {
+            copyInputValue(map, copyState) as Map<*, *>
+        } else {
+            map
+        }
+
+    /** The entries of a list or overflow map in the order JavaScript walks them (indices first). */
+    private fun listLikeEntries(source: Any?, copyState: CopyState?): List<Pair<String, Any?>> {
+        if (source is List<*>) {
+            val entries = ArrayList<Pair<String, Any?>>(source.size)
+            for (i in source.indices) {
+                val item = resolveReplacement(source[i], copyState)
+                if (item !is Undefined) entries.add(i.toString() to item)
+            }
+            return entries
+        }
+        val indexed = ArrayList<Pair<Long, Pair<String, Any?>>>()
+        val named = ArrayList<Pair<String, Any?>>()
+        for ((key, value) in source as Map<*, *>) {
+            val text = key.toString()
+            val index = parseCanonicalIndex(key)
+            val entry = text to resolveReplacement(value, copyState)
+            if (index != null) indexed.add(index to entry) else named.add(entry)
+        }
+        indexed.sortBy { it.first }
+        return indexed.map { it.second } + named
+    }
 
     internal fun isFalsyPrimitiveForMerge(value: Any?): Boolean =
         when (value) {
@@ -1552,8 +1631,26 @@ internal object Utils {
             "List limit exceeded. Only $limit element${if (limit == 1) "" else "s"} allowed in a list.",
         )
 
+    /**
+     * A built-in object that merges as a value, like a primitive: [merge] neither merges into it
+     * nor reads its keys (the Kotlin counterpart of a JavaScript `Date`, `RegExp` or `Buffer`).
+     */
+    internal fun isOpaqueObject(value: Any?): Boolean =
+        value != null &&
+            value !is CharSequence &&
+            value !is Number &&
+            value !is Boolean &&
+            value !is Char &&
+            value !is Enum<*> &&
+            value !is Map<*, *> &&
+            value !is Iterable<*> &&
+            value !is Undefined
+
     private fun enforceListLimit(values: List<Any?>, options: DecodeOptions): Any {
-        if (values.size <= options.listLimit) return values
+        // Parsed lists stay sparse until compaction, so count the elements, not the holes.
+        if (values.size <= options.listLimit || countDefined(values) <= options.listLimit) {
+            return values
+        }
         if (options.throwOnLimitExceeded) throw listLimitExceeded(options.listLimit)
         return listToOverflowMap(values)
     }
@@ -1904,7 +2001,9 @@ internal object Utils {
                     val currentTarget = resolveReplacement(frame.target, copyState)
                     val currentSource = resolveReplacement(frame.source, copyState)
 
-                    if (isFalsyPrimitiveForMerge(currentSource)) {
+                    // Only a hole (`undefined`) is the absence of a value. `null`, `""`, `0`, and
+                    // `false` are values to merge (Node qs 6.17.2).
+                    if (currentSource is Undefined) {
                         finishFrame(frame, currentTarget)
                         continue
                     }
@@ -1925,6 +2024,16 @@ internal object Utils {
                         if (currentTarget !== currentSource) {
                             indexActiveFrame(currentSource, frame)
                         }
+                    }
+
+                    val listLikeTarget =
+                        listLikeOverflowTarget(currentTarget, currentSource, copyState)
+                    if (listLikeTarget != null) {
+                        frame.overflowTarget = listLikeTarget
+                        frame.overflowEntries = listLikeEntries(currentSource, copyState)
+                        frame.overflowIndex = 0
+                        frame.phase = MergePhase.OVERFLOW_ITER
+                        continue
                     }
 
                     val targetIterable = iterableFacet(currentTarget, copyState)
@@ -2292,6 +2401,19 @@ internal object Utils {
                                         )
                                     }
                                 val oldMutableTarget = mutableTarget
+                                // A value that is not a string key (an opaque object) is kept
+                                // as a value, and an empty or `null` value adds no key.
+                                if (isOpaqueObject(currentSource)) {
+                                    finishFrame(
+                                        frame,
+                                        limitedPair(currentTarget, currentSource, options),
+                                    )
+                                    continue
+                                }
+                                if (currentSource == null || currentSource == "") {
+                                    finishFrame(frame, currentTarget)
+                                    continue
+                                }
                                 val legacyKey = currentSource.toString()
                                 mutableTarget =
                                     putMapEntryGuarded(
@@ -2370,7 +2492,18 @@ internal object Utils {
                             continue
                         }
 
-                        val mutableTarget = mutableListOf<Any?>()
+                        // With `strictMerge`, a conflict that starts with the primitive also
+                        // appends later conflicts, so mark the pair like an object-first conflict.
+                        val mutableTarget: MutableList<Any?> =
+                            if (
+                                options.strictMerge &&
+                                    sourceIterable == null &&
+                                    currentTarget !is Undefined
+                            ) {
+                                ConflictList()
+                            } else {
+                                mutableListOf()
+                            }
                         if (currentTarget !is Undefined) {
                             mutableTarget.add(currentTarget)
                         }
@@ -2697,8 +2830,54 @@ internal object Utils {
                     if (liveSourceMap != null && isOverflow(liveSourceMap)) {
                         inheritOverflowIndex(mergeTarget, getOverflowMaxIndex(liveSourceMap)!!)
                     }
+                    // An overflow map that absorbed an object is an object past the limit now.
+                    if (sourceKeys.isNotEmpty() && isOverflow(mergeTarget)) {
+                        markNamedOverflow(mergeTarget)
+                    }
 
                     finishFrame(frame, mergeTarget)
+                    continue
+                }
+
+                MergePhase.OVERFLOW_ITER -> {
+                    val target = frame.overflowTarget!!
+                    val entries = frame.overflowEntries!!
+                    if (frame.overflowIndex >= entries.size) {
+                        finishFrame(frame, target)
+                        continue
+                    }
+
+                    val (key, item) = entries[frame.overflowIndex++]
+                    if (target.containsKey(key)) {
+                        val targetItem = resolveReplacement(target[key], copyState)
+                        if (isObjectLike(targetItem) && isObjectLike(item)) {
+                            stack.add(
+                                MergeFrame(
+                                    target = targetItem,
+                                    source = item,
+                                    options = frame.options,
+                                    onResult = { value -> target[key] = value },
+                                ),
+                            )
+                        } else {
+                            // Any other value at a taken index goes after the highest one.
+                            val (next, nextStr) =
+                                nextFreeIndex(target, getOverflowMaxIndex(target)!!, null)
+                            target[nextStr] = item
+                            target.maxIndex = next
+                            if (next > MAX_SAFE_ARRAY_INDEX) {
+                                recordGeneratedOverflowKey(target, next, nextStr)
+                            }
+                        }
+                    } else {
+                        target[key] = item
+                        val index = parseCanonicalIndex(key)
+                        if (index == null) {
+                            target.named = true
+                        } else if (index > target.maxIndex) {
+                            target.maxIndex = index
+                        }
+                    }
                     continue
                 }
 
@@ -3326,6 +3505,9 @@ internal object Utils {
         var maxIndex: Long = -1L
         var generatedIndices: MutableSet<Long>? = null
 
+        /** True once this map holds a named key (or merged an object): not a list stand-in. */
+        var named: Boolean = false
+
         fun addGeneratedIndex(index: Long) {
             val set = generatedIndices ?: LinkedHashSet<Long>().also { generatedIndices = it }
             set.add(index)
@@ -3464,6 +3646,34 @@ internal object Utils {
             (value is Map<*, *> && overflowMetaTable[value] != null)
 
     /**
+     * Appends the entries of the overflow map [source] to [target] after [offset], keeping each
+     * entry's position relative to the others, and records the new highest index.
+     */
+    private fun appendOverflow(
+        target: MutableMap<Any?, Any?>,
+        offset: Long,
+        source: Map<*, *>,
+    ): MutableMap<Any?, Any?> {
+        var result = target
+        val sourceMax = getOverflowMaxIndex(source) ?: -1L
+        for ((key, value) in source.entries.toList()) {
+            val index = parseCanonicalIndex(key)
+            if (index == null) {
+                result = putMapEntryGuarded(result, key, value)
+                continue
+            }
+            val destination = Math.addExact(offset, index)
+            val destinationKey = destination.toString()
+            result = putAppendEntry(result, destinationKey, value, isOverflow = true)
+            if (destination > MAX_SAFE_ARRAY_INDEX) {
+                recordGeneratedOverflowKey(result, destination, destinationKey)
+            }
+        }
+        updateOverflowMaxIndex(result, Math.addExact(offset, maxOf(sourceMax, 0L)))
+        return result
+    }
+
+    /**
      * Combines two objects into a list or a map if the list limit is exceeded.
      *
      * @param a The first object to combine.
@@ -3479,6 +3689,11 @@ internal object Utils {
 
             @Suppress("UNCHECKED_CAST") var targetMap = a as MutableMap<Any?, Any?>
             var curMax = getOverflowMaxIndex(targetMap)!!
+            // An overflow map stands for a list past the limit: append its values the way
+            // `addAll` spreads a list.
+            if (b is Map<*, *> && isOverflow(b)) {
+                return appendOverflow(targetMap, Math.addExact(curMax, 1L), b)
+            }
             val exactKeys =
                 if (targetMap is IdentityHashMap<*, *> || targetMap is SortedMap<*, *>) {
                     buildExactStringKeys(targetMap)
@@ -3511,6 +3726,10 @@ internal object Utils {
         when (a) {
             is Iterable<*> -> result.addAll(a)
             else -> result.add(a)
+        }
+
+        if (b is Map<*, *> && isOverflow(b)) {
+            return appendOverflow(listToOverflowMap(result), result.size.toLong(), b)
         }
 
         @Suppress("UNCHECKED_CAST")
