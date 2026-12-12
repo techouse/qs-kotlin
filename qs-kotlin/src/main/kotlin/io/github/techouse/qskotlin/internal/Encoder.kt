@@ -58,6 +58,44 @@ internal object Encoder {
             if (value === encoder) this else copy(encoder = value)
     }
 
+    /**
+     * A comma list whose elements were already encoded one by one and joined with a literal `,`.
+     * The joined text is written as-is; only the key is still encoded.
+     */
+    private class CommaJoined(val text: String)
+
+    /**
+     * Serializes the dates inside a nested list the way the comma format joins it, copying a list
+     * only when one of its elements changed. A list that is already being joined is left as is.
+     */
+    private fun serializeJoinedDates(
+        value: Any?,
+        serializeDate: DateSerializer?,
+        joining: MutableSet<Any?> = Collections.newSetFromMap(IdentityHashMap()),
+    ): Any? =
+        when (value) {
+            is Instant -> value.toString()
+            is LocalDateTime -> serializeDate?.invoke(value) ?: value.toString()
+            is List<*> -> {
+                if (!joining.add(value)) {
+                    value
+                } else {
+                    var copy: MutableList<Any?>? = null
+                    for (i in value.indices) {
+                        val serialized = serializeJoinedDates(value[i], serializeDate, joining)
+                        if (copy == null && serialized !== value[i]) {
+                            copy = ArrayList(value.size)
+                            for (j in 0 until i) copy.add(value[j])
+                        }
+                        copy?.add(serialized)
+                    }
+                    joining.remove(value)
+                    copy ?: value
+                }
+            }
+            else -> value
+        }
+
     // Mutable traversal frame; kept local to avoid leaking internal state.
     private class Frame(
         var obj: Any?,
@@ -196,6 +234,8 @@ internal object Encoder {
                     checkDepth(frame.currentDepth, frame.context.depth)
                     var obj: Any? = frame.obj
                     val context = frame.context
+                    val joined = obj as? CommaJoined
+                    if (joined != null) obj = joined.text
                     var pathText: String? = null
                     fun materializedPath(): String {
                         return pathText ?: frame.path.materialize().also { pathText = it }
@@ -213,14 +253,25 @@ internal object Encoder {
                         obj = context.serializeDate?.invoke(obj) ?: obj.toString()
                     } else if (context.isCommaGenerator && obj is Iterable<*>) {
                         obj = obj.map { value ->
-                            when (value) {
-                                is Instant -> value.toString()
-                                is LocalDateTime ->
-                                    context.serializeDate?.invoke(value) ?: value.toString()
-
-                                else -> value
-                            }
+                            serializeJoinedDates(value, context.serializeDate)
                         }
+                    }
+
+                    if (joined != null && obj === joined.text) {
+                        val keyValue =
+                            if (context.encoder != null && !context.encodeValuesOnly) {
+                                context.encoder.invoke(
+                                    materializedPath(),
+                                    context.charset,
+                                    context.format,
+                                )
+                            } else {
+                                materializedPath()
+                            }
+                        finishFrame(
+                            "${context.formatter(keyValue)}=${context.formatter(joined.text)}",
+                        )
+                        continue
                     }
 
                     if (!frame.undefined && obj == null) {
@@ -299,39 +350,34 @@ internal object Encoder {
 
                                 frame.effectiveCommaLength = filtered.size
 
-                                val joinSource =
-                                    if (context.encodeValuesOnly && context.encoder != null) {
-                                        filtered.map { el ->
-                                            if (el == null || el is Undefined) {
-                                                ""
-                                            } else {
-                                                context.encoder.invoke(
-                                                    el,
-                                                    context.charset,
-                                                    context.format,
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        filtered.map { el ->
-                                            when (el) {
-                                                is ByteArray,
-                                                is ByteBuffer ->
-                                                    Utils.bytesToString(el, context.charset) ?: ""
+                                val joinSource = filtered.map { el ->
+                                    when {
+                                        el == null || el is Undefined -> ""
+                                        context.encoder != null ->
+                                            context.encoder.invoke(
+                                                el,
+                                                context.charset,
+                                                context.format,
+                                            )
 
-                                                is Undefined -> ""
-                                                null -> ""
-                                                else -> JsNumber.toJsString(el)
-                                            }
-                                        }
+                                        el is ByteArray || el is ByteBuffer ->
+                                            Utils.bytesToString(el, context.charset) ?: ""
+
+                                        else -> JsNumber.toJsString(el)
                                     }
-
-                                if (joinSource.isNotEmpty()) {
-                                    val joined = joinSource.joinToString(",")
-                                    listOf(mapOf("value" to joined.ifEmpty { null }))
-                                } else {
-                                    listOf(mapOf("value" to Undefined.Companion()))
                                 }
+
+                                val first = filtered.firstOrNull()
+                                val commaValue: Any? =
+                                    when {
+                                        filtered.isEmpty() -> Undefined.Companion()
+                                        // a lone null is a null value, but a lone "" is not
+                                        filtered.size == 1 &&
+                                            (first == null || first is Undefined) -> null
+
+                                        else -> CommaJoined(joinSource.joinToString(","))
+                                    }
+                                listOf(mapOf("value" to commaValue))
                             }
 
                             context.filter is IterableFilter -> {

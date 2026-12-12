@@ -248,8 +248,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     val valueEncoder: ValueEncoder? =
         when {
             !options.encode -> null
-            options.getListFormat == ListFormat.COMMA && options.encodeValuesOnly ->
-                options::encodeCommaElement
+            options.getListFormat == ListFormat.COMMA -> options::encodeCommaElement
             else -> options::getEncoder
         }
 

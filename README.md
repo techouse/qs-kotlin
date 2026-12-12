@@ -1240,6 +1240,12 @@ QS.encode(
 `null` entries instead of preserving empty slots (for example, `listOf("one", null, "two")`
 becomes `one,two`).
 
+Each item is encoded on its own and the items are joined with a literal `,`, so
+`listOf("c,d", "e")` becomes `a=c%2Cd,e` (as Node `qs` 6.17.2 does). A comma inside an item stays
+`%2C`, and `DecodeOptions(comma = true)` splits only on the literal comma, so the list round-trips.
+Earlier releases encoded the joined value as a whole (`a=c%2Cd%2Ce`), which decoded back to the
+single string `c,d,e`.
+
 ### Nested maps
 
 Kotlin:

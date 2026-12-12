@@ -60,7 +60,7 @@ class EncodeSpec :
                         mapOf("a" to listOf("b", "c")),
                         EncodeOptions(listFormat = ListFormat.COMMA, commaRoundTrip = null),
                     )
-                result3 shouldBe "a=b%2Cc"
+                result3 shouldBe "a=b,c"
             }
 
             it("Default DateTime serialization") {
@@ -295,7 +295,7 @@ class EncodeSpec :
                             ListFormat.INDICES to "a%5B0%5D=x&a%5B1%5D=y",
                             ListFormat.BRACKETS to "a%5B%5D=x&a%5B%5D=y",
                             ListFormat.REPEAT to "a=x&a=y",
-                            ListFormat.COMMA to "a=x%2Cy",
+                            ListFormat.COMMA to "a=x,y",
                         )
                     for ((format, output) in expected) {
                         val input = mapOf("a" to listOf("x", "y"))
@@ -502,12 +502,12 @@ class EncodeSpec :
                 encode(
                     mapOf("a" to listOf("b", "c", "d")),
                     EncodeOptions(listFormat = ListFormat.COMMA),
-                ) shouldBe "a=b%2Cc%2Cd"
+                ) shouldBe "a=b,c,d"
 
                 encode(
                     mapOf("a" to listOf("b", "c", "d")),
                     EncodeOptions(listFormat = ListFormat.COMMA, commaRoundTrip = true),
-                ) shouldBe "a=b%2Cc%2Cd"
+                ) shouldBe "a=b,c,d"
 
                 encode(mapOf("a" to listOf("b", "c", "d"))) shouldBe
                     "a%5B0%5D=b&a%5B1%5D=c&a%5B2%5D=d"
@@ -644,7 +644,7 @@ class EncodeSpec :
                     encode(
                         mapOf("a" to listOf("c,d", "e")),
                         EncodeOptions(listFormat = ListFormat.COMMA),
-                    ) shouldBe "a=c%2Cd%2Ce"
+                    ) shouldBe "a=c%2Cd,e"
 
                     encode(
                         mapOf("a" to listOf("c,d", "e")),
@@ -658,7 +658,7 @@ class EncodeSpec :
                     encode(
                         mapOf("a" to listOf("c,d", "e")),
                         EncodeOptions(listFormat = ListFormat.COMMA, commaRoundTrip = true),
-                    ) shouldBe "a=c%2Cd%2Ce"
+                    ) shouldBe "a=c%2Cd,e"
                 }
             }
 
@@ -757,7 +757,7 @@ class EncodeSpec :
                         encodeValuesOnly = false,
                         listFormat = ListFormat.COMMA,
                     ),
-                ) shouldBe "a=%2C%2C%2Cc%2Cd%25"
+                ) shouldBe "a=%2C,,c%2Cd%25"
 
                 encode(
                     mapOf("a" to listOf(",", "", "c,d%")),
@@ -2063,7 +2063,7 @@ class EncodeSpec :
 
                     val opts = EncodeOptions(listFormat = ListFormat.COMMA)
                     val joined = "${a},${b}"
-                    val expected = "a=${Utils.encode(joined)}"
+                    val expected = "a=${Utils.encode(a.toString())},${Utils.encode(b.toString())}"
 
                     encode(mapOf("a" to listOf(a, b)), opts) shouldBe expected
                 }
@@ -2210,10 +2210,11 @@ class EncodeSpec :
                             encoder = jEnc::apply,
                         ),
                     )
-                out shouldBe "XL=XA,B"
-                calls shouldHaveSize 2 // key then joined value
-                calls[0] shouldBe "l"
-                calls[1] shouldBe "a,b"
+                out shouldBe "XL=XA,XB"
+                calls shouldHaveSize 3 // one call per element, then the key (qs 6.17.2)
+                calls[0] shouldBe "a"
+                calls[1] shouldBe "b"
+                calls[2] shouldBe "l"
             }
 
             it("IterableFilter includes missing key triggers undefined path and skips it") {
@@ -2477,7 +2478,7 @@ class EncodeSpec :
             it("preserves empty slots when encoding an entire comma value") {
                 val input = mapOf("a" to listOf("first", Undefined(), "last"))
                 val comma = EncodeOptions(listFormat = ListFormat.COMMA)
-                encode(input, comma) shouldBe "a=first%2C%2Clast"
+                encode(input, comma) shouldBe "a=first,,last"
                 encode(input, comma.copy(encode = false)) shouldBe "a=first,,last"
             }
 
@@ -2534,7 +2535,7 @@ class EncodeSpec :
                 encode(
                     mapOf("a" to listOf("b", "c")),
                     EncodeOptions(listFormat = ListFormat.COMMA),
-                ) shouldBe "a=b%2Cc"
+                ) shouldBe "a=b,c"
             }
 
             it("preserves structural separator dots with encodeDotInKeys at depth >= 3") {
