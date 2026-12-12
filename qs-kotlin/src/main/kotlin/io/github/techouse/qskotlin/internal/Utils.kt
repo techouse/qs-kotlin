@@ -1676,7 +1676,13 @@ internal object Utils {
         options: DecodeOptions = DecodeOptions(),
         copyState: CopyState? = null,
         activePairs: MutableSet<MergePairKey>? = null,
+        owned: MutableSet<Any>? = null,
     ): Any? {
+        // Containers created by this decode may be updated in place instead of being copied again.
+        fun isOwned(container: Any): Boolean =
+            owned?.contains(container) == true ||
+                copyState?.copiedContainers?.contains(container) == true
+
         var result: Any? = null
         val stack = ArrayDeque<MergeFrame>()
         val framesByActiveObj: IdentityHashMap<Any, ArrayList<MergeFrame>>? =
@@ -2041,9 +2047,7 @@ internal object Utils {
                         when {
                             currentTarget is List<*> -> {
                                 val canReuseList =
-                                    copyState != null &&
-                                        currentTarget is MutableList<*> &&
-                                        currentTarget in copyState.copiedContainers
+                                    currentTarget is MutableList<*> && isOwned(currentTarget)
                                 if (currentSource is Iterable<*>) {
                                     @Suppress("UNCHECKED_CAST")
                                     val targetList: MutableList<Any?> =
@@ -2054,6 +2058,7 @@ internal object Utils {
                                         } else {
                                             ArrayList(currentTarget)
                                         }
+                                    owned?.add(targetList)
                                     val sourceList: List<Any?> =
                                         if (currentSource is List<*>) {
                                             currentSource
@@ -2063,11 +2068,14 @@ internal object Utils {
                                     frame.targetList = targetList
                                     frame.sourceList = sourceList
                                     frame.sourceListLength = sourceList.size
-                                    frame.listIndex = 0
+                                    frame.listIndex = (sourceList as? SingleSlotList)?.slot ?: 0
                                     frame.targetIsSet = false
+                                    // Only read when lists are disabled, so skip the scan
+                                    // otherwise.
                                     frame.sawUndefined =
-                                        targetList.any { it is Undefined } ||
-                                            sourceList.any { it is Undefined }
+                                        !options.parseLists &&
+                                            (targetList.any { it is Undefined } ||
+                                                sourceList.any { it is Undefined })
                                     frame.phase = MergePhase.LIST_ITER
                                     continue
                                 }
@@ -2215,7 +2223,8 @@ internal object Utils {
                                 if (currentSource is List<*>) {
                                     val definedIndices = ArrayList<Int>(currentSource.size)
                                     val definedKeys = ArrayList<String>(currentSource.size)
-                                    for (i in currentSource.indices) {
+                                    val from = (currentSource as? SingleSlotList)?.slot ?: 0
+                                    for (i in from until currentSource.size) {
                                         if (currentSource[i] !is Undefined) {
                                             definedIndices.add(i)
                                             definedKeys.add(i.toString())
@@ -2232,9 +2241,7 @@ internal object Utils {
                                         } else {
                                             null
                                         }
-                                    val targetIsCopied =
-                                        copyState != null &&
-                                            currentTarget in copyState.copiedContainers
+                                    val targetIsCopied = isOwned(currentTarget)
                                     val keyPolicy = keyCheckMap?.let {
                                         mapKeyPolicy(
                                             currentTarget,
@@ -2267,7 +2274,10 @@ internal object Utils {
                                                                 ::identityMapHasStringKey,
                                                             ),
                                                 )
-                                                .also { copyMapMetadata(currentTarget, it) }
+                                                .also {
+                                                    copyMapMetadata(currentTarget, it)
+                                                    owned?.add(it)
+                                                }
                                         }
                                     if (!reusedInPlace && targetIsCopied) {
                                         recordWidened(currentTarget, mergeTarget, copyState)
@@ -2387,9 +2397,7 @@ internal object Utils {
                                 @Suppress("UNCHECKED_CAST")
                                 var mutableTarget: MutableMap<Any?, Any?> =
                                     if (
-                                        copyState != null &&
-                                            currentTarget is MutableMap<*, *> &&
-                                            currentTarget in copyState.copiedContainers
+                                        currentTarget is MutableMap<*, *> && isOwned(currentTarget)
                                     ) {
                                         currentTarget as MutableMap<Any?, Any?>
                                     } else {
@@ -2545,9 +2553,7 @@ internal object Utils {
                         }
 
                     val targetIsCopied =
-                        copyState != null &&
-                            currentTarget === normalizedTarget &&
-                            currentTarget in copyState.copiedContainers
+                        currentTarget === normalizedTarget && isOwned(currentTarget)
                     val keyPolicy =
                         mapKeyPolicy(
                             normalizedTarget,
@@ -2574,6 +2580,7 @@ internal object Utils {
                             )
                         }
                     if (!reusedInPlace) {
+                        owned?.add(mergeTarget)
                         if (targetIsCopied) {
                             recordWidened(currentTarget, mergeTarget, copyState)
                             onTargetWidened(currentTarget, mergeTarget)
@@ -3324,6 +3331,10 @@ internal object Utils {
                                 v = resolved
                             }
                         }
+                        if (v is SingleSlotList) {
+                            v = v.materialize()
+                            e.setValue(v)
+                        }
                         when (v) {
                             is Undefined -> {
                                 val removedKey = e.key
@@ -3349,6 +3360,7 @@ internal object Utils {
                 is MutableList<*> -> {
                     @Suppress("UNCHECKED_CAST") val list = node as MutableList<Any?>
                     val it = list.listIterator()
+                    var hasHoles = false
                     while (it.hasNext()) {
                         var v = it.next()
                         if (hasReplacements) {
@@ -3358,8 +3370,13 @@ internal object Utils {
                                 v = resolved
                             }
                         }
+                        if (v is SingleSlotList) {
+                            v = v.materialize()
+                            it.set(v)
+                        }
                         when (v) {
-                            is Undefined -> if (allowSparseLists) it.set(null) else it.remove()
+                            // removing one at a time would shift the tail for every hole
+                            is Undefined -> if (allowSparseLists) it.set(null) else hasHoles = true
 
                             is MutableMap<*, *> -> {
                                 if (visited.add(v)) {
@@ -3374,6 +3391,7 @@ internal object Utils {
                             }
                         }
                     }
+                    if (hasHoles) list.removeAll { it is Undefined }
                 }
             }
         }
@@ -3752,6 +3770,26 @@ internal object Utils {
         }
 
         return result
+    }
+
+    /**
+     * [combine] for a list the caller itself built with [combine]: appends `b` to it, so that a run
+     * of duplicate keys does not copy the list each time. Returns `false`, leaving the list as it
+     * was, when the result would not be that same list (it is not a list, `b` is an overflow map,
+     * or the limit would be exceeded).
+     */
+    fun appendInPlace(a: Any?, b: Any?, limit: Int): Boolean {
+        if (a !is MutableList<*> || (b is Map<*, *> && isOverflow(b))) return false
+        @Suppress("UNCHECKED_CAST") val list = a as MutableList<Any?>
+        if (b is Iterable<*>) {
+            val items = if (b is Collection<*>) b else b.toList()
+            if (items.size > limit - list.size) return false
+            list.addAll(items)
+        } else {
+            if (list.size >= limit) return false
+            list.add(b)
+        }
+        return true
     }
 
     /**

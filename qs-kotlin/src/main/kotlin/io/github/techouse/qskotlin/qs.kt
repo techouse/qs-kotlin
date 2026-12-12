@@ -15,6 +15,8 @@ import io.github.techouse.qskotlin.models.FunctionFilter
 import io.github.techouse.qskotlin.models.IterableFilter
 import io.github.techouse.qskotlin.models.ValueEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.IdentityHashMap
 
 private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
     when {
@@ -71,6 +73,9 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     }
 
     var obj = mutableMapOf<String, Any?>()
+    // Containers this decode created, which merging may update in place (query strings only).
+    val owned: MutableSet<Any>? =
+        if (decodeFromString) Collections.newSetFromMap(IdentityHashMap()) else null
 
     val hasEntries =
         if (decodeFromString) tempObj?.isNotEmpty() == true
@@ -144,6 +149,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             if (obj.isEmpty() && parsed is MutableMap<*, *>) {
                 @Suppress("UNCHECKED_CAST")
                 obj = parsed as MutableMap<String, Any?>
+                owned?.add(obj)
                 return
             }
 
@@ -152,7 +158,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             val activePairs = if (!decodeFromString) HashSet<Utils.MergePairKey>() else null
             @Suppress("UNCHECKED_CAST")
             obj =
-                Utils.merge(obj, parsed, options, copyState, activePairs)
+                Utils.merge(obj, parsed, options, copyState, activePairs, owned)
                     as MutableMap<String, Any?>
         }
 

@@ -7,7 +7,6 @@ import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Delimiter
 import io.github.techouse.qskotlin.models.RegexDelimiter
 import io.github.techouse.qskotlin.models.StringDelimiter
-import io.github.techouse.qskotlin.models.Undefined
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 
@@ -200,6 +199,9 @@ internal object Decoder {
             }
         }
 
+        // Keys whose list was built by `combine` here, so later duplicates can append to it.
+        val combinedKeys = HashSet<String>()
+
         for (i in parts.indices) {
             if (i == skipIndex) continue
 
@@ -289,17 +291,27 @@ internal object Decoder {
             val existing = obj.containsKey(key)
             when {
                 existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
-                    obj[key] =
-                        Utils.combine(
-                            obj[key],
-                            value,
-                            options.listLimit,
-                            options.throwOnLimitExceeded,
-                        )
+                    val current = obj[key]
+                    if (
+                        key !in combinedKeys ||
+                            !Utils.appendInPlace(current, value, options.listLimit)
+                    ) {
+                        val combined =
+                            Utils.combine(
+                                current,
+                                value,
+                                options.listLimit,
+                                options.throwOnLimitExceeded,
+                            )
+                        obj[key] = combined
+                        if (combined is MutableList<*>) combinedKeys.add(key)
+                        else combinedKeys.remove(key)
+                    }
                 }
 
                 !existing || options.duplicates == Duplicates.LAST -> {
                     obj[key] = value
+                    combinedKeys.remove(key)
                 }
             }
         }
@@ -400,10 +412,9 @@ internal object Decoder {
 
                     // Proper list index (e.g., "[3]") and allowed by listLimit -> build a list.
                     isBracketedNumeric && idx < options.listLimit.toLong() -> {
-                        val intIdx = idx.toInt()
-                        val list = MutableList<Any?>(intIdx + 1) { Undefined.Companion() }
-                        list[intIdx] = leaf
-                        obj = list
+                        val list = SingleSlotList(idx.toInt(), leaf)
+                        // Object input may be merged by code that needs a mutable list.
+                        obj = if (copyState == null) list else list.materialize()
                     }
 
                     isBracketedNumeric && options.throwOnLimitExceeded -> {
