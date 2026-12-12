@@ -21,6 +21,7 @@ internal class SingleSlotList(val slot: Int, val element: Any?) :
         return Undefined.Instance
     }
 
-    fun materialize(): MutableList<Any?> =
-        MutableList<Any?>(size) { Undefined.Instance }.also { it[slot] = element }
+    fun materialize(allowSparseLists: Boolean): MutableList<Any?> =
+        if (allowSparseLists) MutableList<Any?>(size) { null }.also { it[slot] = element }
+        else arrayListOf(element)
 }

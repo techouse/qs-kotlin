@@ -1,0 +1,167 @@
+package io.github.techouse.qskotlin.unit
+
+import io.github.techouse.qskotlin.decode
+import io.github.techouse.qskotlin.models.DecodeOptions
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.kotest.matchers.types.shouldNotBeSameInstanceAs
+import java.util.Collections
+import java.util.IdentityHashMap
+
+/** Regression tests for the findings of the independent reviews of the 6.17.2 work. */
+class Node6172BorrowedValuesSpec :
+    DescribeSpec({
+        describe("a decoder that returns a list for a comma value") {
+            val value = listOf("x", "y", "z")
+            val options = DecodeOptions(comma = true, listLimit = 2)
+
+            it("applies the soft limit to the result") {
+                decode("a=S", returning(value, options)) shouldBe
+                    mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z"))
+                decode("a=1&a=S", returning(value, options)) shouldBe
+                    mapOf("a" to mapOf("0" to "1", "1" to "x", "2" to "y", "3" to "z"))
+            }
+
+            it("applies the strict limit to the result") {
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode("a=S", returning(value, options.copy(throwOnLimitExceeded = true)))
+                }
+            }
+
+            it("counts a []= group as one element") {
+                for (strict in listOf(false, true)) {
+                    decode(
+                        "a[]=S",
+                        returning(value, options.copy(throwOnLimitExceeded = strict)),
+                    ) shouldBe mapOf("a" to listOf(value))
+                }
+            }
+        }
+
+        describe("a decoder that returns a one-shot iterable") {
+            val expected = mapOf("a" to mapOf("0" to "1", "1" to "2", "2" to "3", "3" to "4"))
+
+            it("is read once when a duplicate takes a list past the limit") {
+                val cursor = listOf("3", "4").iterator()
+                val options = returning(Iterable { cursor }, DecodeOptions(listLimit = 2))
+
+                decode("a=1&a=2&a=S", options) shouldBe expected
+            }
+
+            it("accepts a constrainOnce sequence") {
+                val once = sequenceOf("3", "4").constrainOnce().asIterable()
+
+                decode("a=1&a=2&a=S", returning(once, DecodeOptions(listLimit = 2))) shouldBe
+                    expected
+            }
+
+            it("is read once when the list stays within the limit") {
+                val once = sequenceOf("3", "4").constrainOnce().asIterable()
+
+                decode("a=1&a=2&a=S", returning(once)) shouldBe
+                    mapOf("a" to listOf("1", "2", "3", "4"))
+            }
+        }
+
+        describe("a container the decoder got from an earlier decode") {
+            val saved =
+                listOf(
+                    "a[21]=x",
+                    "a[]=1&a[]=2&a[]=3&a[]=4&a[]=5&a[]=6&a[]=7&a[]=8&a[]=9&a[]=10&a[]=11" +
+                        "&a[]=12&a[]=13&a[]=14&a[]=15&a[]=16&a[]=17&a[]=18&a[]=19&a[]=20&a[]=21",
+                    "a[b]=c&a=d",
+                    "a[b]=c&a=d&a[e]=f",
+                    "a=d&a[b]=c",
+                    "a[b]=c",
+                    "a[]=b",
+                )
+            val followUps =
+                listOf(
+                    "a=S&a[0]=y",
+                    "a=S&a[]=y",
+                    "a=S&a=y",
+                    "a=S&a[k]=y",
+                    "a=S&a[30]=y",
+                    "a=S&a=y&a=z",
+                    "a[0]=y&a=S",
+                    "a=S&a[0][0]=y",
+                )
+
+            it("is never written to") {
+                val written = mutableListOf<String>()
+                for (source in saved) {
+                    for (followUp in followUps) {
+                        val value = decode(source)["a"]
+                        val before = snapshot(value)
+                        decode(followUp, returning(value))
+                        if (snapshot(value) != before) written.add("$source then $followUp")
+                        // nor when it is nested inside what the decoder returns
+                        for (wrapper in listOf(listOf(value), mapOf("k" to value))) {
+                            val path = if (wrapper is List<*>) "0" else "k"
+                            decode("a=S&a[$path][0]=y&a[$path][q]=y", returning(wrapper))
+                            if (snapshot(value) != before) written.add("$source inside $path")
+                        }
+                    }
+                }
+                written shouldBe emptyList<String>()
+            }
+
+            it("still merges into a separate copy") {
+                val value = decode("a[21]=x")["a"]
+                val merged = decode("a=S&a[0]=y", returning(value))["a"]
+
+                merged shouldNotBeSameInstanceAs value
+                merged shouldBe mapOf("21" to "x", "0" to "y")
+                value shouldBe mapOf("21" to "x")
+            }
+        }
+
+        describe("a set the decoder returns") {
+            it("is passed through when it holds a cyclic list") {
+                val cyclic = mutableListOf<Any?>()
+                cyclic.add(cyclic)
+                val set = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                set.add(cyclic)
+
+                decode("a=S", returning(set))["a"] shouldBeSameInstanceAs set
+            }
+
+            it("merges a cyclic member without structural hashing") {
+                val cyclic = mutableListOf<Any?>()
+                cyclic.add(cyclic)
+                val set = Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>())
+                set.add(cyclic)
+                val merged = decode("a=S&a[2][3]=x", returning(set))["a"] as Set<*>
+                val member = merged.first() as List<*>
+                member.first() shouldBeSameInstanceAs member
+                merged.last() shouldBe listOf("x")
+                set.single() shouldBeSameInstanceAs cyclic
+            }
+
+            it("holds no placeholder however deep the merge is") {
+                val query = "a=S&a[3]" + "[k]".repeat(1_001) + "[2]=x"
+                val result =
+                    decode(query, returning(linkedSetOf("s"), DecodeOptions(depth = 1_006)))
+
+                internalTypes(result) shouldBe emptyList<String>()
+                var node: Any? = (result["a"] as Set<*>).last()
+                repeat(1_001) { node = (node as Map<*, *>)["k"] }
+                node shouldBe mutableListOf("x")
+            }
+
+            it("holds no placeholder when it comes from Map input") {
+                val input = linkedMapOf<String, Any?>("a" to setOf("s"), "a[3][2]" to "x")
+
+                val dense = decode(input)
+                internalTypes(dense) shouldBe emptyList<String>()
+                (dense["a"] as Set<*>).toList() shouldBe listOf("s", listOf("x"))
+
+                val sparse = decode(input, DecodeOptions(allowSparseLists = true))
+                internalTypes(sparse) shouldBe emptyList<String>()
+                (sparse["a"] as Set<*>).toList() shouldBe listOf("s", listOf(null, null, "x"))
+                (input["a"] as Set<*>).toList() shouldBe listOf("s")
+            }
+        }
+    })

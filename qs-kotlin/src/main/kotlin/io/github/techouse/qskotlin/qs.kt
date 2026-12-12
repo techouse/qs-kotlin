@@ -57,10 +57,15 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     }
 
     val decodeFromString = input is String
-    val copyState: Utils.CopyState? = if (!decodeFromString) Utils.CopyState() else null
 
     val tempObj: MutableMap<String, Any?>? =
         if (input is String) Decoder.parseQueryStringValues(input, options) else null
+    // Callback values can be borrowed containers, including cyclic graphs and results of
+    // previous decodes. Give their merges the same ownership and cycle tracking as Map input.
+    val copyState =
+        if (tempObj == null || tempObj.values.any { it is Map<*, *> || it is Iterable<*> })
+            Utils.CopyState()
+        else null
     val structuredEntries: List<Pair<String, Any?>>? =
         if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
 
@@ -154,9 +159,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 return
             }
 
-            // Structured-input active-pair cycle guard (post-v6.17.1 safety exception from
-            // 6b64e77, Decision D6); disabled (null) on query-string decodes.
-            val activePairs = if (!decodeFromString) HashSet<Utils.MergePairKey>() else null
+            val activePairs = if (copyState != null) HashSet<Utils.MergePairKey>() else null
             @Suppress("UNCHECKED_CAST")
             obj =
                 Utils.merge(obj, parsed, options, copyState, activePairs, owned)

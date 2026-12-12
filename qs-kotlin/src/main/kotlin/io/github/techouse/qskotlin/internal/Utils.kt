@@ -42,7 +42,6 @@ internal object Utils {
      *   explicit keys untouched.
      */
     internal const val MAX_SAFE_ARRAY_INDEX = 9_007_199_254_740_991L
-    private const val MAX_CLEANING_DEPTH = 1_000
 
     /**
      * Thread-safe, GC-safe identity-keyed weak table storing overflow/conflict metadata for
@@ -1582,6 +1581,10 @@ internal object Utils {
             else -> null
         }
     }
+
+    // Metadata records list origin, not ownership in this decode.
+    internal fun ownedCopyOfOverflow(value: Any?): Any? =
+        if (isOverflow(value)) copyInputValue(value, CopyState()) else value
 
     private fun writableTrackedMap(map: Map<*, *>, copyState: CopyState?): Map<*, *> =
         if (copyState != null && map !in copyState.copiedContainers) {
@@ -3316,8 +3319,6 @@ internal object Utils {
         val visited: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
         visited.add(root)
-        // Results of [withoutHoles], shared so a container reached twice is cleaned once.
-        val cleanedSets = IdentityHashMap<Any, Any>()
 
         while (stack.isNotEmpty()) {
             when (val node = stack.removeLast()) {
@@ -3335,14 +3336,8 @@ internal object Utils {
                             }
                         }
                         if (v is SingleSlotList) {
-                            v = v.materialize()
+                            v = v.materialize(allowSparseLists)
                             e.setValue(v)
-                        }
-                        // Only query strings: a custom decoder's set. Sets of Map input have
-                        // their own identity tracking and are left to SetMemberGraph.
-                        if (copyState == null && v is Set<*>) {
-                            val cleaned = withoutHoles(v, allowSparseLists, cleanedSets)
-                            if (cleaned !== v) e.setValue(cleaned)
                         }
                         when (v) {
                             is Undefined -> {
@@ -3380,12 +3375,8 @@ internal object Utils {
                             }
                         }
                         if (v is SingleSlotList) {
-                            v = v.materialize()
+                            v = v.materialize(allowSparseLists)
                             it.set(v)
-                        }
-                        if (copyState == null && v is Set<*>) {
-                            val cleaned = withoutHoles(v, allowSparseLists, cleanedSets)
-                            if (cleaned !== v) it.set(cleaned)
                         }
                         when (v) {
                             // removing one at a time would shift the tail for every hole
@@ -3408,60 +3399,9 @@ internal object Utils {
                 }
             }
         }
-        if (copyState?.mergedSetOwner != null) SetMemberGraph(copyState).visit(root)
+        if (copyState?.mergedSetOwner != null)
+            SetMemberGraph(copyState, allowSparseLists).visit(root)
         return root
-    }
-
-    /**
-     * [compact] does not edit sets, but a merge can leave a list with holes (or a [SingleSlotList])
-     * inside one. Returns a cleaned copy of [value] when it, or anything inside it, holds either,
-     * and [value] itself otherwise, so a container that holds neither, such as a caller's or a
-     * custom decoder's own set, is never rebuilt or written to.
-     */
-    private fun withoutHoles(
-        value: Any?,
-        allowSparseLists: Boolean,
-        cleaned: IdentityHashMap<Any, Any>,
-        depth: Int = 0,
-    ): Any? {
-        if (value !is Map<*, *> && value !is List<*> && value !is Set<*>) return value
-        cleaned[value]?.let {
-            return it
-        }
-        if (depth >= MAX_CLEANING_DEPTH) return value
-        cleaned[value] = value // a cycle back to this container leaves it as it is
-
-        var changed = value is SingleSlotList
-        fun clean(item: Any?): Any? =
-            withoutHoles(item, allowSparseLists, cleaned, depth + 1).also {
-                if (it !== item) changed = true
-            }
-
-        val result: Any =
-            when (value) {
-                is Map<*, *> -> {
-                    val copy = LinkedHashMap<Any?, Any?>()
-                    for ((key, item) in value) {
-                        if (item is Undefined) changed = true else copy[key] = clean(item)
-                    }
-                    copy
-                }
-
-                else -> {
-                    val items = value as Iterable<*>
-                    val copy = ArrayList<Any?>()
-                    for (item in items) {
-                        if (item !is Undefined) {
-                            copy.add(clean(item))
-                        } else {
-                            changed = true
-                            if (allowSparseLists && value is List<*>) copy.add(null)
-                        }
-                    }
-                    if (value is Set<*>) LinkedHashSet(copy) else copy
-                }
-            }
-        return (if (changed) result else value).also { cleaned[value] = it }
     }
 
     private enum class SetMemberVisit {
@@ -3474,7 +3414,19 @@ internal object Utils {
         var reachesCycle = false
     }
 
-    private class SetMemberGraph(private val copyState: CopyState? = null) {
+    private class SetMemberGraph(
+        private val copyState: CopyState? = null,
+        private val allowSparseLists: Boolean = false,
+    ) {
+        // Materialize only parser-created slots, before hashing the final members. Borrowed
+        // sets and their members need no rebuilding, even for very deep or cyclic graphs.
+        private fun resolveMember(value: Any?): Any? {
+            val resolved = resolveReplacement(value, copyState)
+            return if (owner != null && resolved is SingleSlotList)
+                resolved.materialize(allowSparseLists)
+            else resolved
+        }
+
         private val visits = IdentityHashMap<Any, SetMemberVisit>()
         private val owner = copyState?.mergedSetOwner
 
@@ -3487,7 +3439,7 @@ internal object Utils {
                 is Map<*, *> -> sequence {
                         for (entry in node.entries) {
                             val original = entry.value
-                            val resolved = resolveReplacement(original, copyState)
+                            val resolved = resolveMember(original)
                             if (resolved !== original) {
                                 @Suppress("UNCHECKED_CAST")
                                 (entry as MutableMap.MutableEntry<Any?, Any?>).setValue(resolved)
@@ -3501,7 +3453,7 @@ internal object Utils {
                         val iterator = node.listIterator()
                         while (iterator.hasNext()) {
                             val original = iterator.next()
-                            val resolved = resolveReplacement(original, copyState)
+                            val resolved = resolveMember(original)
                             if (resolved !== original) {
                                 @Suppress("UNCHECKED_CAST")
                                 (iterator as MutableListIterator<Any?>).set(resolved)
@@ -3512,7 +3464,7 @@ internal object Utils {
                         .iterator()
                 is MergedSet -> {
                     if (node.owner === owner) {
-                        node.candidates.replaceAll { resolveReplacement(it, copyState) }
+                        node.candidates.replaceAll { resolveMember(it) }
                     }
                     node.mergeCandidates().iterator()
                 }
@@ -3848,9 +3800,8 @@ internal object Utils {
         if (a !is MutableList<*> || (b is Map<*, *> && isOverflow(b))) return false
         @Suppress("UNCHECKED_CAST") val list = a as MutableList<Any?>
         if (b is Iterable<*>) {
-            val items = if (b is Collection<*>) b else b.toList()
-            if (items.size > limit - list.size) return false
-            list.addAll(items)
+            if (b !is Collection<*> || b.size > limit - list.size) return false
+            list.addAll(b)
         } else {
             if (list.size >= limit) return false
             list.add(b)

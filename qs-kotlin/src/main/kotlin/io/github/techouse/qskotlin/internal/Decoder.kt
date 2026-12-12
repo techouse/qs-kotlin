@@ -199,7 +199,8 @@ internal object Decoder {
             }
         }
 
-        // Keys whose list was built by `combine` here, so later duplicates can append to it.
+        // Keys whose list or overflow map was built by `combine` here, so later duplicates can
+        // append to it.
         val combinedKeys = HashSet<String>()
 
         for (i in parts.indices) {
@@ -236,7 +237,6 @@ internal object Decoder {
             }
 
             var value: Any?
-            var parsedCommaList = false
 
             if (pos == -1) {
                 value = if (options.strictNullHandling) null else ""
@@ -252,7 +252,6 @@ internal object Decoder {
                         0
                     }
                 val parsedValue = parseListValue(rawValue, options, currentListLength)
-                parsedCommaList = parsedValue is List<*>
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
                         options.decodeValue(v as String?, charset)
@@ -279,13 +278,16 @@ internal object Decoder {
                 value = if (value is Iterable<*>) listOf(value) else value
             }
 
-            // Strict comma limits are checked before splitting. Applying a decoder or wrapping
-            // the result as an append group cannot grow the list at this point.
-            if (parsedCommaList && !options.throwOnLimitExceeded) {
-                val items = value as List<*>
-                if (items.size > options.listLimit) {
-                    value = Utils.combine(emptyList<Any?>(), items, options.listLimit)
-                }
+            // Strict limits on a raw comma group were checked before splitting. What the decoder
+            // returned, or the group wrapped by `[]=`, is checked here, as Node qs does.
+            if (options.comma && value is List<*> && value.size > options.listLimit) {
+                value =
+                    Utils.combine(
+                        emptyList<Any?>(),
+                        value,
+                        options.listLimit,
+                        options.throwOnLimitExceeded,
+                    )
             }
 
             val existing = obj.containsKey(key)
@@ -296,16 +298,18 @@ internal object Decoder {
                         key !in combinedKeys ||
                             !Utils.appendInPlace(current, value, options.listLimit)
                     ) {
-                        val combined =
+                        // Only a container built here is appended to in place: an overflow map
+                        // that the decoder returned may belong to the caller.
+                        val base =
+                            if (key in combinedKeys) current else Utils.ownedCopyOfOverflow(current)
+                        obj[key] =
                             Utils.combine(
-                                current,
+                                base,
                                 value,
                                 options.listLimit,
                                 options.throwOnLimitExceeded,
                             )
-                        obj[key] = combined
-                        if (combined is MutableList<*>) combinedKeys.add(key)
-                        else combinedKeys.remove(key)
+                        combinedKeys.add(key)
                     }
                 }
 
@@ -412,10 +416,7 @@ internal object Decoder {
 
                     // Proper list index (e.g., "[3]") and allowed by listLimit -> build a list.
                     isBracketedNumeric && idx < options.listLimit.toLong() -> {
-                        val list = SingleSlotList(idx.toInt(), leaf)
-                        // Object input can hold sets, which would keep an inner slot list as
-                        // a member, so there only the outermost level stays compact.
-                        obj = if (copyState == null || i == 1) list else list.materialize()
+                        obj = SingleSlotList(idx.toInt(), leaf)
                     }
 
                     isBracketedNumeric && options.throwOnLimitExceeded -> {
