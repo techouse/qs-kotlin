@@ -1352,50 +1352,31 @@ internal object Utils {
 
     private data class ShiftEntry(val oldIdx: Long, val entryPos: Int)
 
-    private fun shiftOverflowMap(
-        currentTarget: Any?,
-        currentSource: Map<*, *>,
-    ): MutableMap<Any?, Any?> {
-        if (currentTarget is Undefined) {
-            val resultMap = allocateEmptyTargetForShift(currentSource)
-            for ((k, v) in currentSource) {
-                resultMap[k] = v
-            }
-            copyMapMetadata(currentSource, resultMap)
-            return resultMap
-        }
-        // The target goes at 0. A source that already holds 0 is an appended list and shifts by 1,
-        // but one without 0 (like `a[20]` past `listLimit`) keeps the indices it was given.
-        val shift = if (currentSource.keys.any { parseCanonicalIndex(it) == 0L }) 1L else 0L
-        val sourceMax = getOverflowMaxIndex(currentSource)!!
-        val sourceGenIndices = getOverflowGeneratedIndices(currentSource)
-        val sourceGenKeyRefs = getOverflowGeneratedKeyRefs(currentSource)
-        val isPureIdentitySource = currentSource is IdentityHashMap<*, *>
-        val hasGenIndices = !sourceGenIndices.isNullOrEmpty()
-        val maxGenDigits = if (hasGenIndices) sourceMax.toString().length else 0
+    private class ShiftPlan(
+        val keys: Array<String?>,
+        val indices: LongArray,
+        val maxIndex: Long,
+        val generated: MutableSet<Long>?,
+    )
 
-        val sourceEntries = currentSource.entries.toList()
+    // Plan before writing. A generated index above the cap moves with the list, while an
+    // explicit key with the same spelling reserves its position, even if visited last.
+    private fun planShift(
+        currentSource: Map<*, *>,
+        sourceEntries: List<Map.Entry<*, *>>,
+        shift: Long,
+        occupied: (String) -> Boolean,
+    ): ShiftPlan {
+        val sourceMax = getOverflowMaxIndex(currentSource)!!
         val explicitStringKeys = HashSet<String>()
         val shiftable = ArrayList<ShiftEntry>(sourceEntries.size)
 
         for (entryPos in sourceEntries.indices) {
             val k = sourceEntries[entryPos].key
-            val canon = parseCanonicalIndex(k)
-            if (canon != null) {
-                shiftable.add(ShiftEntry(canon, entryPos))
+            val index = overflowIndex(currentSource, k)
+            if (index != null) {
+                shiftable.add(ShiftEntry(index, entryPos))
                 continue
-            }
-            if (hasGenIndices && k is String) {
-                val genIdx = parseGeneratedIndex(k, maxGenDigits)
-                if (
-                    genIdx != null &&
-                        genIdx in sourceGenIndices &&
-                        (!isPureIdentitySource ||
-                            (sourceGenKeyRefs != null && k in sourceGenKeyRefs))
-                ) {
-                    shiftable.add(ShiftEntry(genIdx, entryPos))
-                    continue
-                }
             }
             if (k is String) {
                 explicitStringKeys.add(k)
@@ -1420,7 +1401,7 @@ internal object Utils {
                     base
                 }
             var destStr = dest.toString()
-            while (destStr in explicitStringKeys || destStr == "0") {
+            while (destStr in explicitStringKeys || occupied(destStr)) {
                 dest = Math.addExact(dest, 1L)
                 destStr = dest.toString()
             }
@@ -1438,11 +1419,31 @@ internal object Utils {
             }
         }
 
+        return ShiftPlan(destKeyByEntryPos, destIdxByEntryPos, resultMax, resultGeneratedIndices)
+    }
+
+    private fun shiftOverflowMap(
+        currentTarget: Any?,
+        currentSource: Map<*, *>,
+    ): MutableMap<Any?, Any?> {
+        if (currentTarget is Undefined) {
+            val resultMap = allocateEmptyTargetForShift(currentSource)
+            for ((k, v) in currentSource) {
+                resultMap[k] = v
+            }
+            copyMapMetadata(currentSource, resultMap)
+            return resultMap
+        }
+        // The target goes at 0. A source that already holds 0 is an appended list and shifts by 1,
+        // but one without 0 (like `a[20]` past `listLimit`) keeps the indices it was given.
+        val shift = if (currentSource.keys.any { parseCanonicalIndex(it) == 0L }) 1L else 0L
+        val sourceEntries = currentSource.entries.toList()
+        val plan = planShift(currentSource, sourceEntries, shift) { it == "0" }
         val plannedEntries = ArrayList<Pair<Any?, Any?>>(sourceEntries.size + 1)
         plannedEntries.add("0" to currentTarget)
         for (entryPos in sourceEntries.indices) {
             val entry = sourceEntries[entryPos]
-            val outKey = destKeyByEntryPos[entryPos] ?: entry.key
+            val outKey = plan.keys[entryPos] ?: entry.key
             plannedEntries.add(outKey to entry.value)
         }
 
@@ -1483,11 +1484,11 @@ internal object Utils {
         }
 
         val resultGeneratedKeyRefs =
-            if (resultMap is IdentityHashMap<*, *> && !resultGeneratedIndices.isNullOrEmpty()) {
+            if (resultMap is IdentityHashMap<*, *> && !plan.generated.isNullOrEmpty()) {
                 val refs = Collections.newSetFromMap(IdentityHashMap<String, Boolean>())
                 for (entryPos in sourceEntries.indices) {
-                    if (destIdxByEntryPos[entryPos] > MAX_SAFE_ARRAY_INDEX) {
-                        refs.add(destKeyByEntryPos[entryPos]!!)
+                    if (plan.indices[entryPos] > MAX_SAFE_ARRAY_INDEX) {
+                        refs.add(plan.keys[entryPos]!!)
                     }
                 }
                 refs.ifEmpty { null }
@@ -1495,7 +1496,7 @@ internal object Utils {
                 null
             }
 
-        setOverflowMeta(resultMap, resultMax, resultGeneratedIndices, resultGeneratedKeyRefs)
+        setOverflowMeta(resultMap, plan.maxIndex, plan.generated, resultGeneratedKeyRefs)
         return resultMap
     }
 
@@ -1593,6 +1594,10 @@ internal object Utils {
             map
         }
 
+    private fun overflowIndex(source: Map<*, *>, key: Any?): Long? =
+        parseCanonicalIndex(key)
+            ?: if (isLiveGeneratedKey(source, key)) (key as String).toLong() else null
+
     /** The entries of a list or overflow map in the order JavaScript walks them (indices first). */
     private fun listLikeEntries(source: Any?, copyState: CopyState?): List<Pair<String, Any?>> {
         if (source is List<*>) {
@@ -1607,7 +1612,7 @@ internal object Utils {
         val named = ArrayList<Pair<String, Any?>>()
         for ((key, value) in source as Map<*, *>) {
             val text = key.toString()
-            val index = parseCanonicalIndex(key)
+            val index = overflowIndex(source, key)
             val entry = text to resolveReplacement(value, copyState)
             if (index != null) indexed.add(index to entry) else named.add(entry)
         }
@@ -2882,11 +2887,16 @@ internal object Utils {
                         }
                     } else {
                         target[key] = item
-                        val index = parseCanonicalIndex(key)
+                        val sourceMap = frame.source as? Map<*, *>
+                        val index =
+                            if (sourceMap == null) parseCanonicalIndex(key)
+                            else overflowIndex(sourceMap, key)
                         if (index == null) {
                             target.named = true
-                        } else if (index > target.maxIndex) {
-                            target.maxIndex = index
+                        } else {
+                            if (index > target.maxIndex) target.maxIndex = index
+                            if (index > MAX_SAFE_ARRAY_INDEX)
+                                recordGeneratedOverflowKey(target, index, key)
                         }
                     }
                     continue
@@ -3691,21 +3701,27 @@ internal object Utils {
         source: Map<*, *>,
     ): MutableMap<Any?, Any?> {
         var result = target
-        val sourceMax = getOverflowMaxIndex(source) ?: -1L
-        for ((key, value) in source.entries.toList()) {
-            val index = parseCanonicalIndex(key)
-            if (index == null) {
-                result = putMapEntryGuarded(result, key, value)
-                continue
-            }
-            val destination = Math.addExact(offset, index)
-            val destinationKey = destination.toString()
-            result = putAppendEntry(result, destinationKey, value, isOverflow = true)
-            if (destination > MAX_SAFE_ARRAY_INDEX) {
-                recordGeneratedOverflowKey(result, destination, destinationKey)
+        val entries = source.entries.toList()
+        val occupied =
+            if (target is IdentityHashMap<*, *> || target is SortedMap<*, *>)
+                buildExactStringKeys(target)
+            else target.keys
+        val plan = planShift(source, entries, offset) { it in occupied }
+        for ((i, entry) in entries.withIndex()) {
+            val key = plan.keys[i]
+            if (key == null) {
+                val previous = result
+                result = putMapEntryGuarded(result, entry.key, entry.value)
+                if (previous !== result) copyMapMetadata(previous, result)
+                markNamedOverflow(result)
+            } else {
+                result = putAppendEntry(result, key, entry.value, isOverflow = true)
+                if (plan.indices[i] > MAX_SAFE_ARRAY_INDEX) {
+                    recordGeneratedOverflowKey(result, plan.indices[i], key)
+                }
             }
         }
-        updateOverflowMaxIndex(result, Math.addExact(offset, maxOf(sourceMax, 0L)))
+        updateOverflowMaxIndex(result, plan.maxIndex)
         return result
     }
 
