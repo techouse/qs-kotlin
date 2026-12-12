@@ -143,7 +143,9 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 }
             }
 
-            val parsed = Decoder.parseKeys(key, value, options, decodeFromString, copyState)
+            // An empty key adds nothing. (Its `null` must not be merged as a value.)
+            val parsed =
+                Decoder.parseKeys(key, value, options, decodeFromString, copyState) ?: return
 
             if (obj.isEmpty() && parsed is MutableMap<*, *>) {
                 @Suppress("UNCHECKED_CAST")

@@ -139,5 +139,11 @@ class Node6172MergeSpec :
                 (a["self"] === a) shouldBe true
                 (cyclic.containsKey("y")) shouldBe false
             }
+
+            it("ignores an empty key of Map input") {
+                decode(linkedMapOf("" to "y")) shouldBe emptyMap()
+                decode(linkedMapOf("a" to "b", "" to "y")) shouldBe mapOf("a" to "b")
+                decode(linkedMapOf("" to null, "a" to "b")) shouldBe mapOf("a" to "b")
+            }
         }
     })
