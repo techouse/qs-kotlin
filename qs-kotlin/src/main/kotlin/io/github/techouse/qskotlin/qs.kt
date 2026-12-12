@@ -73,9 +73,8 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     }
 
     var obj = mutableMapOf<String, Any?>()
-    // Containers this decode created, which merging may update in place (query strings only).
-    val owned: MutableSet<Any>? =
-        if (decodeFromString) Collections.newSetFromMap(IdentityHashMap()) else null
+    // Containers this decode created, which merging may update in place instead of copying again.
+    val owned: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
     val hasEntries =
         if (decodeFromString) tempObj?.isNotEmpty() == true
@@ -149,7 +148,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             if (obj.isEmpty() && parsed is MutableMap<*, *>) {
                 @Suppress("UNCHECKED_CAST")
                 obj = parsed as MutableMap<String, Any?>
-                owned?.add(obj)
+                owned.add(obj)
                 return
             }
 
