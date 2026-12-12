@@ -2,7 +2,9 @@ package io.github.techouse.qskotlin.compare
 
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.encode
+import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.Decoder
 import io.github.techouse.qskotlin.models.EncodeOptions
 import java.util.Locale
 
@@ -84,6 +86,24 @@ private val workloads: List<Workload> =
                 "a[30]=x&" + query(n) { "a[k$it]=$it" },
                 DecodeOptions(parameterLimit = Int.MAX_VALUE),
             )
+        },
+        Workload("sparse Map input a[20i]") { n ->
+            val input = LinkedHashMap<String, Any?>()
+            for (i in 0 until n) input["a[${i * 20}]"] = "$i"
+            decode(input, big)
+        },
+        Workload("nested sparse, two writes each") { n ->
+            decode(query(n) { "a[${it / 2}][${10 + it % 2 * 10}]=$it" }, big)
+        },
+        Workload("typed decoder duplicates") { n ->
+            val decoder = Decoder { value, _, _ -> value?.toIntOrNull() ?: value }
+            decode(query(n) { "a=$it" }, big.copy(decoder = decoder))
+        },
+        Workload("list decoder duplicates") { n ->
+            val decoder = Decoder { value, _, kind ->
+                if (kind == DecodeKind.KEY) value else listOf(value)
+            }
+            decode(query(n) { "a=$it" }, big.copy(decoder = decoder))
         },
         Workload("comma a=1,2,…") { n ->
             decode(

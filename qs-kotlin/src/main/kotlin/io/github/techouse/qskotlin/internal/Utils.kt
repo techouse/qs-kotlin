@@ -42,6 +42,7 @@ internal object Utils {
      *   explicit keys untouched.
      */
     internal const val MAX_SAFE_ARRAY_INDEX = 9_007_199_254_740_991L
+    private const val MAX_CLEANING_DEPTH = 1_000
 
     /**
      * Thread-safe, GC-safe identity-keyed weak table storing overflow/conflict metadata for
@@ -3315,6 +3316,8 @@ internal object Utils {
         val visited: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
         visited.add(root)
+        // Results of [withoutHoles], shared so a container reached twice is cleaned once.
+        val cleanedSets = IdentityHashMap<Any, Any>()
 
         while (stack.isNotEmpty()) {
             when (val node = stack.removeLast()) {
@@ -3334,6 +3337,12 @@ internal object Utils {
                         if (v is SingleSlotList) {
                             v = v.materialize()
                             e.setValue(v)
+                        }
+                        // Only query strings: a custom decoder's set. Sets of Map input have
+                        // their own identity tracking and are left to SetMemberGraph.
+                        if (copyState == null && v is Set<*>) {
+                            val cleaned = withoutHoles(v, allowSparseLists, cleanedSets)
+                            if (cleaned !== v) e.setValue(cleaned)
                         }
                         when (v) {
                             is Undefined -> {
@@ -3374,6 +3383,10 @@ internal object Utils {
                             v = v.materialize()
                             it.set(v)
                         }
+                        if (copyState == null && v is Set<*>) {
+                            val cleaned = withoutHoles(v, allowSparseLists, cleanedSets)
+                            if (cleaned !== v) it.set(cleaned)
+                        }
                         when (v) {
                             // removing one at a time would shift the tail for every hole
                             is Undefined -> if (allowSparseLists) it.set(null) else hasHoles = true
@@ -3397,6 +3410,58 @@ internal object Utils {
         }
         if (copyState?.mergedSetOwner != null) SetMemberGraph(copyState).visit(root)
         return root
+    }
+
+    /**
+     * [compact] does not edit sets, but a merge can leave a list with holes (or a [SingleSlotList])
+     * inside one. Returns a cleaned copy of [value] when it, or anything inside it, holds either,
+     * and [value] itself otherwise, so a container that holds neither, such as a caller's or a
+     * custom decoder's own set, is never rebuilt or written to.
+     */
+    private fun withoutHoles(
+        value: Any?,
+        allowSparseLists: Boolean,
+        cleaned: IdentityHashMap<Any, Any>,
+        depth: Int = 0,
+    ): Any? {
+        if (value !is Map<*, *> && value !is List<*> && value !is Set<*>) return value
+        cleaned[value]?.let {
+            return it
+        }
+        if (depth >= MAX_CLEANING_DEPTH) return value
+        cleaned[value] = value // a cycle back to this container leaves it as it is
+
+        var changed = value is SingleSlotList
+        fun clean(item: Any?): Any? =
+            withoutHoles(item, allowSparseLists, cleaned, depth + 1).also {
+                if (it !== item) changed = true
+            }
+
+        val result: Any =
+            when (value) {
+                is Map<*, *> -> {
+                    val copy = LinkedHashMap<Any?, Any?>()
+                    for ((key, item) in value) {
+                        if (item is Undefined) changed = true else copy[key] = clean(item)
+                    }
+                    copy
+                }
+
+                else -> {
+                    val items = value as Iterable<*>
+                    val copy = ArrayList<Any?>()
+                    for (item in items) {
+                        if (item !is Undefined) {
+                            copy.add(clean(item))
+                        } else {
+                            changed = true
+                            if (allowSparseLists && value is List<*>) copy.add(null)
+                        }
+                    }
+                    if (value is Set<*>) LinkedHashSet(copy) else copy
+                }
+            }
+        return (if (changed) result else value).also { cleaned[value] = it }
     }
 
     private enum class SetMemberVisit {

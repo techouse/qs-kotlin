@@ -9,6 +9,7 @@
 * [FIX] `charsetSentinel` writes nothing (not even the sentinel or the `?` of `addQueryPrefix`) when no pair is serialized, e.g. with `skipNulls`, an empty `IterableFilter` or an all-null input, as in Node `qs`
 * [CHORE] add native tests for the Node `qs` `6.17.2` items that already held in Kotlin: mixed key/index `IterableFilter` (list positions match `Int` indices only), null `IterableFilter` entries below the top level, opaque objects next to bracket keys in `Map` input, cyclic `Map` input and a decoder that returns `null` for a key
 * [PERF] decode repeated, `[]`, sequential, reversed, sparse, nested and mixed scalar/object keys, and indexed `Map` input, in linear time (16,000 indexed keys with a high `listLimit` took seconds before)
+* [FIX] no internal placeholder is left inside a `Set` returned by a custom `decoder` (indexed keys merged into one could previously leave `Undefined` holes there)
 
 ### Upgrade Notes (Unreleased)
 

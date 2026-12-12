@@ -64,37 +64,55 @@ internal object Encoder {
      */
     private class CommaJoined(val text: String)
 
+    private class JoinFrame(val source: List<*>) {
+        var index = 0
+        var copy: MutableList<Any?>? = null
+
+        fun accept(serialized: Any?) {
+            if (copy == null && serialized !== source[index]) {
+                copy = ArrayList<Any?>(source.size).apply { addAll(source.subList(0, index)) }
+            }
+            copy?.add(serialized)
+            index++
+        }
+    }
+
     /**
      * Serializes the dates inside a nested list the way the comma format joins it, copying a list
-     * only when one of its elements changed. A list that is already being joined is left as is.
+     * only when one of its elements changed. It walks with an explicit stack, so deep nesting does
+     * not overflow, and leaves a list that is already being joined as it is.
      */
-    private fun serializeJoinedDates(
-        value: Any?,
-        serializeDate: DateSerializer?,
-        joining: MutableSet<Any?> = Collections.newSetFromMap(IdentityHashMap()),
-    ): Any? =
-        when (value) {
-            is Instant -> value.toString()
-            is LocalDateTime -> serializeDate?.invoke(value) ?: value.toString()
-            is List<*> -> {
-                if (!joining.add(value)) {
-                    value
-                } else {
-                    var copy: MutableList<Any?>? = null
-                    for (i in value.indices) {
-                        val serialized = serializeJoinedDates(value[i], serializeDate, joining)
-                        if (copy == null && serialized !== value[i]) {
-                            copy = ArrayList(value.size)
-                            for (j in 0 until i) copy.add(value[j])
-                        }
-                        copy?.add(serialized)
-                    }
-                    joining.remove(value)
-                    copy ?: value
-                }
+    private fun serializeJoinedDates(value: Any?, serializeDate: DateSerializer?): Any? {
+        fun leaf(item: Any?): Any? =
+            when (item) {
+                is Instant -> item.toString()
+                is LocalDateTime -> serializeDate?.invoke(item) ?: item.toString()
+                else -> item
             }
-            else -> value
+
+        if (value !is List<*>) return leaf(value)
+
+        val joining = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+        val stack = ArrayDeque<JoinFrame>()
+        stack.add(JoinFrame(value))
+        joining.add(value)
+        while (true) {
+            val frame = stack.last()
+            if (frame.index < frame.source.size) {
+                val item = frame.source[frame.index]
+                if (item is List<*> && joining.add(item)) {
+                    stack.add(JoinFrame(item))
+                } else {
+                    frame.accept(leaf(item))
+                }
+                continue
+            }
+            stack.removeLast()
+            joining.remove(frame.source)
+            val result: Any = frame.copy ?: frame.source
+            stack.lastOrNull()?.accept(result) ?: return result
         }
+    }
 
     // Mutable traversal frame; kept local to avoid leaking internal state.
     private class Frame(
@@ -257,7 +275,9 @@ internal object Encoder {
                         }
                     }
 
-                    if (joined != null && obj === joined.text) {
+                    // A filter that left the joined text alone keeps it as it is; a replacement is
+                    // encoded like any other value. Equal text counts as unchanged, as in Node.
+                    if (joined != null && obj == joined.text) {
                         val keyValue =
                             if (context.encoder != null && !context.encodeValuesOnly) {
                                 context.encoder.invoke(
