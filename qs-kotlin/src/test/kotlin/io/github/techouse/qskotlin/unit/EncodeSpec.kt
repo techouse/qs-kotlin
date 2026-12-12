@@ -2370,7 +2370,7 @@ class EncodeSpec :
             out shouldBe Sentinel.CHARSET.toString() + ";a=1;b=2"
         }
 
-        it("adds ISO-8859-1 charset sentinel and omits delimiter when no other pairs") {
+        it("writes no ISO-8859-1 charset sentinel when no other pairs are written") {
             val out =
                 encode(
                     mapOf("a" to null),
@@ -2381,10 +2381,10 @@ class EncodeSpec :
                     ),
                 )
 
-            out shouldBe Sentinel.ISO.toString()
+            out shouldBe ""
         }
 
-        it("omits sentinel delimiter when emitted fragments are text-empty") {
+        it("writes no sentinel when emitted fragments are text-empty") {
             val out =
                 encode(
                     mapOf("" to null),
@@ -2395,7 +2395,31 @@ class EncodeSpec :
                     ),
                 )
 
-            out shouldBe Sentinel.CHARSET.toString()
+            out shouldBe ""
+        }
+
+        it("writes no sentinel and no query prefix when a filter selects nothing") {
+            val input = mapOf("a" to "b")
+            for (charset in listOf(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1)) {
+                encode(
+                    input,
+                    EncodeOptions(
+                        charsetSentinel = true,
+                        charset = charset,
+                        filter = IterableFilter(emptyList<Any?>()),
+                    ),
+                ) shouldBe ""
+                encode(
+                    input,
+                    EncodeOptions(
+                        charsetSentinel = true,
+                        charset = charset,
+                        addQueryPrefix = true,
+                        filter = IterableFilter(listOf("z")),
+                    ),
+                ) shouldBe ""
+            }
+            encode(input, EncodeOptions(charsetSentinel = true)) shouldBe "utf8=%E2%9C%93&a=b"
         }
 
         it("prepends query prefix when addQueryPrefix is true") {

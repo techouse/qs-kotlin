@@ -110,4 +110,34 @@ class Node6172MergeSpec :
                 decode("a[]&a[]=1") shouldBe mapOf("a" to listOf("", "1"))
             }
         }
+
+        describe("object input") {
+            val instant = java.time.Instant.EPOCH
+
+            it("keeps an opaque built-in object as a value next to a bracket key (item 19)") {
+                decode(linkedMapOf("a" to instant, "a[b]" to "c")) shouldBe
+                    mapOf("a" to listOf(instant, mapOf("b" to "c")))
+                decode(linkedMapOf("a[b]" to "c", "a" to instant)) shouldBe
+                    mapOf("a" to listOf(mapOf("b" to "c"), instant))
+                decode(linkedMapOf("a" to "x", "[a]" to instant)) shouldBe
+                    mapOf("a" to listOf("x", instant))
+                decode(linkedMapOf("a" to mapOf("b" to 1), "[a]" to instant)) shouldBe
+                    mapOf("a" to listOf(mapOf("b" to 1), instant))
+                decode(
+                    linkedMapOf("a" to instant, "a[b]" to "c"),
+                    DecodeOptions(strictMerge = false),
+                ) shouldBe mapOf("a" to listOf(instant, mapOf("b" to "c")))
+            }
+
+            it("merges cyclic values without recursing forever (item 20)") {
+                val cyclic = linkedMapOf<String, Any?>("x" to "1")
+                cyclic["self"] = cyclic
+                val result = decode(linkedMapOf("a" to cyclic, "a[y]" to "2"))
+                val a = result["a"] as Map<*, *>
+                a["x"] shouldBe "1"
+                a["y"] shouldBe "2"
+                (a["self"] === a) shouldBe true
+                (cyclic.containsKey("y")) shouldBe false
+            }
+        }
     })

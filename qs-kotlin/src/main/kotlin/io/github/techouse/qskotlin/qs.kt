@@ -300,6 +300,9 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     }
 
     val payloadHasText = payload.isNotEmpty()
+    // Nothing was serialized, so there is no prefix and no sentinel either (as in Node qs).
+    if (!payloadHasText) return ""
+
     val out: StringBuilder = StringBuilder()
 
     if (options.addQueryPrefix) {
@@ -313,12 +316,10 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
             // encodeURIComponent('✓')
             StandardCharsets.UTF_8 -> out.append(Sentinel.CHARSET)
         }
-        if (payloadHasText) out.append(options.delimiter.value)
+        out.append(options.delimiter.value)
     }
 
-    if (payloadHasText) {
-        out.append(payload)
-    }
+    out.append(payload)
 
     return out.toString()
 }

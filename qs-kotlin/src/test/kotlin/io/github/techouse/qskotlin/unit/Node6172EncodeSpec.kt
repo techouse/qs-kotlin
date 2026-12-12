@@ -4,6 +4,7 @@ import io.github.techouse.qskotlin.encode
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.enums.ListFormat
 import io.github.techouse.qskotlin.models.EncodeOptions
+import io.github.techouse.qskotlin.models.IterableFilter
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import java.nio.charset.StandardCharsets
@@ -134,6 +135,51 @@ class Node6172EncodeSpec :
                 val options = comma.copy(encode = false, dateSerializer = { "D${it.year}" })
                 encode(mapOf("a" to listOf(listOf(date), "y")), options) shouldBe "a=[D2020],y"
                 encode(mapOf("a" to listOf(date, "y")), options) shouldBe "a=D2020,y"
+            }
+        }
+
+        describe("filter lists") {
+            val input = mapOf("a" to mapOf("b" to listOf(1, 2, 3, 4), "c" to "d"), "c" to "f")
+
+            it("selects keys and Int list indices together") {
+                encode(
+                    input,
+                    EncodeOptions(filter = IterableFilter(listOf("a", "b", 0, 2))),
+                ) shouldBe "a%5Bb%5D%5B0%5D=1&a%5Bb%5D%5B2%5D=3"
+                encode(
+                    input,
+                    EncodeOptions(
+                        filter = IterableFilter(listOf("a", "b", 0, 2)),
+                        listFormat = ListFormat.BRACKETS,
+                    ),
+                ) shouldBe "a%5Bb%5D%5B%5D=1&a%5Bb%5D%5B%5D=3"
+                encode(
+                    input,
+                    EncodeOptions(
+                        filter = IterableFilter(listOf("a", "b", 0, 2)),
+                        listFormat = ListFormat.INDICES,
+                    ),
+                ) shouldBe "a%5Bb%5D%5B0%5D=1&a%5Bb%5D%5B2%5D=3"
+            }
+
+            it("matches list positions by Int only, so a Long index selects nothing") {
+                // The qs-compat Java adapter passed Long indices from JSON: that is what produced
+                // the empty output in the Phase 1 harness report, not the encoder.
+                encode(
+                    input,
+                    EncodeOptions(filter = IterableFilter(listOf("a", "b", 0L, 2L))),
+                ) shouldBe ""
+            }
+
+            it("skips null entries of a filter list below the top level") {
+                encode(
+                    mapOf("a" to mapOf("b" to "x", "c" to "y")),
+                    EncodeOptions(filter = IterableFilter(listOf("a", null, "b"))),
+                ) shouldBe "a%5Bb%5D=x"
+                encode(
+                    mapOf("a" to mapOf("b" to "x")),
+                    EncodeOptions(filter = IterableFilter(listOf(null, "a"))),
+                ) shouldBe ""
             }
         }
     })
