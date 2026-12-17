@@ -392,10 +392,10 @@ internal object Decoder {
                                     throw Utils.listLimitExceeded(options.listLimit)
                                 }
                                 Utils.listToOverflowMap(leaf)
-                            } else if (leaf.origin != null) {
-                                // Detach a promoted alias so `b[]` keeps point-in-time snapshot
-                                // semantics without allocating holes.
-                                leaf.cloneDetached()
+                            } else if (leaf.origin != null || leaf.isConflict) {
+                                // Detach a promoted/conflict list with ordinary list semantics,
+                                // matching dense `Utils.combine` and Node `[].concat(s)`.
+                                leaf.cloneDetached(preserveConflict = false)
                             } else {
                                 leaf
                             }

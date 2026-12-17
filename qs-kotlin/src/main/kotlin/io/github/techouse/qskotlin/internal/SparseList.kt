@@ -32,8 +32,8 @@ internal class SparseList(
         return out
     }
 
-    fun cloneDetached(): SparseList {
-        val copy = SparseList(origin = null, isConflict = isConflict)
+    fun cloneDetached(preserveConflict: Boolean = true): SparseList {
+        val copy = SparseList(origin = null, isConflict = preserveConflict && isConflict)
         copy.slots.putAll(slots)
         copy.size = size
         return copy

@@ -277,5 +277,72 @@ class DecodeScalingSpec :
             }
                 .exceptionOrNull()
                 ?.let { it is IndexOutOfBoundsException } shouldBe true
+
+            // Bracket snapshot c[] drops ConflictList state consistently across dense and promoted
+            // indices
+            for (idx in listOf(17, 18, 19)) {
+                for (hard in listOf(false, true)) {
+                    val s = decode("x[k]=q&x=v")["x"] as List<*>
+                    val res =
+                        decode(
+                            linkedMapOf<String, Any?>(
+                                "a" to s,
+                                "a[$idx]" to "x",
+                                "c[]" to s,
+                                "c[k]" to "val",
+                                "[c]" to "end",
+                            ),
+                            DecodeOptions(throwOnLimitExceeded = hard),
+                        )
+                    res["c"] shouldBe
+                        listOf(
+                            mapOf(
+                                "0" to mapOf("k" to "q"),
+                                "1" to "v",
+                                "$idx" to "x",
+                                "k" to "val",
+                            ),
+                            "end",
+                        )
+                    s shouldBe listOf(mapOf("k" to "q"), "v")
+                }
+            }
+
+            // Merged Set members never leak internal helpers after later alias writes
+            fun assertNoHelpers(value: Any?, seen: MutableSet<Any>) {
+                if (value == null || value is String || value is Number || value is Boolean) return
+                val name = value.javaClass.name
+                name.contains("SparseList") shouldBe false
+                name.contains("SingleSlotList") shouldBe false
+                name.contains("Undefined") shouldBe false
+                if (!seen.add(value)) return
+                when (value) {
+                    is Map<*, *> ->
+                        value.forEach { (k, v) ->
+                            assertNoHelpers(k, seen)
+                            assertNoHelpers(v, seen)
+                        }
+                    is Iterable<*> -> value.forEach { assertNoHelpers(it, seen) }
+                }
+            }
+
+            val setList = mutableListOf<Any?>("old")
+            val setRes =
+                decode(
+                    linkedMapOf<String, Any?>(
+                        "b" to linkedSetOf<Any?>("base"),
+                        "b[1]" to setList,
+                        "a" to setList,
+                        "a[1][17]" to "x",
+                        "a[k]" to "v",
+                    ),
+                    highLimit,
+                )
+            assertNoHelpers(
+                setRes,
+                java.util.Collections.newSetFromMap(java.util.IdentityHashMap()),
+            )
+            setRes["b"] shouldBe setOf("base", listOf("old", listOf("x")))
+            setList shouldBe listOf("old")
         }
     })
