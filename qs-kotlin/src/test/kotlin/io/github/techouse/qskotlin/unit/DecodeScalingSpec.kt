@@ -52,6 +52,15 @@ class DecodeScalingSpec :
                     { n ->
                         (0 until n).associate { "a[$it]" to "$it" }
                     },
+                "prefilled structured rows with far sparse writes" to
+                    { n ->
+                        LinkedHashMap<String, Any?>(n * 2).apply {
+                            repeat(n) { i ->
+                                this["r$i"] = mutableListOf("old")
+                                this["r$i[${4 * n}]"] = "new"
+                            }
+                        }
+                    },
             )
 
         for ((name, input) in workloads) {
@@ -74,5 +83,199 @@ class DecodeScalingSpec :
                 mapOf("a" to listOf(null, null, "c"))
             decode("a[1][2]=x&a[1][0]=y", options.copy(allowSparseLists = true)) shouldBe
                 mapOf("a" to listOf(null, listOf("y", null, "x")))
+        }
+
+        test("promoted structured lists preserve aliases, snapshots, cycles and limits") {
+            val highLimit = DecodeOptions(listLimit = 5_000)
+
+            // Threshold neighbors (16 dense, 17 promoted, 1500 far) across b[] and [b]
+            for (idx in listOf(1, 16, 17, 1_500)) {
+                for (key in listOf("b[]", "[b]")) {
+                    val lScalar = mutableListOf("old")
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to lScalar,
+                            "a[$idx]" to "new",
+                            "b" to "base",
+                            key to lScalar,
+                        ),
+                        highLimit,
+                    ) shouldBe
+                        mapOf("a" to listOf("old", "new"), "b" to listOf("base", "old", "new"))
+                    lScalar shouldBe listOf("old")
+
+                    val lList = mutableListOf("old")
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to lList,
+                            "a[$idx]" to "new",
+                            "b" to mutableListOf("base"),
+                            key to lList,
+                        ),
+                        highLimit,
+                    ) shouldBe
+                        mapOf("a" to listOf("old", "new"), "b" to listOf("base", "old", "new"))
+                    lList shouldBe listOf("old")
+
+                    val lMap = mutableListOf("old")
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to lMap,
+                            "a[$idx]" to "new",
+                            "b" to linkedMapOf<String, Any?>("p" to "base"),
+                            key to lMap,
+                        ),
+                        highLimit,
+                    ) shouldBe
+                        mapOf(
+                            "a" to listOf("old", "new"),
+                            "b" to mapOf("p" to "base", "0" to "old", "$idx" to "new"),
+                        )
+                    lMap shouldBe listOf("old")
+
+                    val lSet = mutableListOf("old")
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to lSet,
+                            "a[$idx]" to "new",
+                            "b" to linkedSetOf<Any?>("base"),
+                            key to lSet,
+                        ),
+                        highLimit,
+                    ) shouldBe
+                        mapOf(
+                            "a" to listOf("old", "new"),
+                            "b" to setOf("base", "old", "new"),
+                        )
+                    lSet shouldBe listOf("old")
+                }
+            }
+
+            // b[] detaches a point-in-time snapshot; [b] without target keeps live alias
+            val lSnap = mutableListOf("old")
+            val snapRes =
+                decode(
+                    linkedMapOf<String, Any?>(
+                        "a" to lSnap,
+                        "a[1500]" to "new",
+                        "b[]" to lSnap,
+                        "a[1501]" to "later",
+                    ),
+                    highLimit,
+                )
+            snapRes shouldBe
+                mapOf("a" to listOf("old", "new", "later"), "b" to listOf("old", "new"))
+            (snapRes["a"] !== snapRes["b"]) shouldBe true
+            lSnap shouldBe listOf("old")
+
+            val lAlias = mutableListOf("old")
+            val aliasRes =
+                decode(
+                    linkedMapOf<String, Any?>(
+                        "a" to lAlias,
+                        "a[1500]" to "new",
+                        "[b]" to lAlias,
+                        "a[1501]" to "later",
+                    ),
+                    highLimit,
+                )
+            aliasRes shouldBe
+                mapOf(
+                    "a" to listOf("old", "new", "later"),
+                    "b" to listOf("old", "new", "later"),
+                )
+            (aliasRes["a"] === aliasRes["b"]) shouldBe true
+            lAlias shouldBe listOf("old")
+
+            // b[] enforces listLimit on promoted length (soft overflow and strict throw)
+            val lSoft = mutableListOf("old")
+            decode(
+                linkedMapOf<String, Any?>(
+                    "a" to lSoft,
+                    "b" to mutableListOf<Any?>(),
+                    "a[19]" to "x",
+                    "a[]" to "z",
+                    "b[]" to lSoft,
+                ),
+            ) shouldBe
+                mapOf(
+                    "a" to listOf("old", "x", "z"),
+                    "b" to mapOf("0" to "old", "19" to "x", "20" to "z"),
+                )
+            lSoft shouldBe listOf("old")
+
+            val lStrict = mutableListOf("old")
+            runCatching {
+                decode(
+                    linkedMapOf<String, Any?>(
+                        "a" to lStrict,
+                        "b" to mutableListOf<Any?>(),
+                        "a[19]" to "x",
+                        "a[]" to "z",
+                        "b[]" to lStrict,
+                    ),
+                    DecodeOptions(throwOnLimitExceeded = true),
+                )
+            }
+                .exceptionOrNull()
+                ?.let { it is IndexOutOfBoundsException } shouldBe true
+            lStrict shouldBe listOf("old")
+
+            // Self-merge and cyclic promoted aliases terminate cleanly
+            for (key in listOf("[a]", "a[]")) {
+                val lSelf = mutableListOf("old")
+                decode(
+                    linkedMapOf<String, Any?>(
+                        "a" to lSelf,
+                        "a[17]" to "new",
+                        key to lSelf,
+                    ),
+                ) shouldBe mapOf("a" to listOf("old", "new", "old", "new"))
+                lSelf shouldBe listOf("old")
+            }
+
+            val cyclic = mutableListOf<Any?>("old")
+            cyclic.add(cyclic)
+            val cycRes =
+                decode(
+                    linkedMapOf<String, Any?>(
+                        "a" to cyclic,
+                        "a[17]" to "new",
+                        "[a]" to cyclic,
+                    ),
+                )
+            val cycOut = cycRes["a"] as List<*>
+            cycOut[0] shouldBe "old"
+            (cycOut[1] === cycOut) shouldBe true
+            cycOut.subList(2, cycOut.size) shouldBe listOf("new", "old", "new")
+
+            val cycMap = linkedMapOf<String, Any?>()
+            val cycHolder = mutableListOf<Any?>(cycMap)
+            cycMap["0"] = cycHolder
+            val cycMixed =
+                decode(
+                    linkedMapOf<String, Any?>(
+                        "a" to cycHolder,
+                        "b" to cycMap,
+                        "a[17]" to "new",
+                        "[b]" to cycHolder,
+                    ),
+                )
+            (cycMixed["a"] as List<*>)[1] shouldBe "new"
+            (cycMixed["b"] as Map<*, *>)["17"] shouldBe "new"
+
+            // Stage C3 Low K3: extreme Int.MAX_VALUE limit does not throw ArithmeticException
+            decode(
+                "a=x&a[2147483646]=y",
+                DecodeOptions(listLimit = Int.MAX_VALUE),
+            ) shouldBe mapOf("a" to mapOf("0" to "x", "2147483647" to "y"))
+            runCatching {
+                decode(
+                    "a=x&a[2147483646]=y",
+                    DecodeOptions(listLimit = Int.MAX_VALUE, throwOnLimitExceeded = true),
+                )
+            }
+                .exceptionOrNull()
+                ?.let { it is IndexOutOfBoundsException } shouldBe true
         }
     })

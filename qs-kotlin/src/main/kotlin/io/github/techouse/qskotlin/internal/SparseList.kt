@@ -8,7 +8,10 @@ import java.util.TreeMap
  * occupied positions until the output shape is known. An explicit null occupies a slot. Merging
  * only writes positions or appends. Callers receive a growable ArrayList.
  */
-internal class SparseList : AbstractMutableList<Any?>() {
+internal class SparseList(
+    val origin: MutableList<Any?>? = null,
+    val isConflict: Boolean = false,
+) : AbstractMutableList<Any?>() {
     private val slots = TreeMap<Int, Any?>()
     override var size: Int = 0
         private set
@@ -18,6 +21,26 @@ internal class SparseList : AbstractMutableList<Any?>() {
 
     fun forEachSlot(action: (Int, Any?) -> Unit) {
         for ((index, value) in slots) action(index, value)
+    }
+
+    fun allSlots(predicate: (Any?) -> Boolean): Boolean = slots.values.all(predicate)
+
+    fun definedIndices(): IntArray {
+        val out = IntArray(slots.size)
+        var i = 0
+        for (index in slots.keys) out[i++] = index
+        return out
+    }
+
+    fun cloneDetached(): SparseList {
+        val copy = SparseList(origin = null, isConflict = isConflict)
+        copy.slots.putAll(slots)
+        copy.size = size
+        return copy
+    }
+
+    fun extendLength(minSize: Int) {
+        if (minSize > size) size = minSize
     }
 
     override fun get(index: Int): Any? {
@@ -44,8 +67,27 @@ internal class SparseList : AbstractMutableList<Any?>() {
     override fun removeAt(index: Int): Nothing = throw UnsupportedOperationException()
 
     fun materialize(allowSparseLists: Boolean): MutableList<Any?> {
-        if (!allowSparseLists) return ArrayList(slots.values)
-        val result = MutableList<Any?>(size) { null }
+        val target = origin
+        if (target != null) {
+            if (!allowSparseLists) {
+                val values = ArrayList(slots.values)
+                target.clear()
+                target.addAll(values)
+            } else {
+                val dense = ArrayList<Any?>(size)
+                repeat(size) { dense.add(null) }
+                forEachSlot { index, value -> dense[index] = value }
+                target.clear()
+                target.addAll(dense)
+            }
+            return target
+        }
+        if (!allowSparseLists) {
+            return if (isConflict) Utils.ConflictList().apply { addAll(slots.values) }
+            else ArrayList(slots.values)
+        }
+        val result: MutableList<Any?> = if (isConflict) Utils.ConflictList() else ArrayList(size)
+        repeat(size) { result.add(null) }
         forEachSlot { index, value -> result[index] = value }
         return result
     }

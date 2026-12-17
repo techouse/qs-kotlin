@@ -339,11 +339,19 @@ internal object Decoder {
         valuesParsed: Boolean,
         copyState: Utils.CopyState?,
     ): Any? {
+        val resolvedValue = Utils.resolveReplacement(value, copyState)
         val currentListLength =
             if (chain.isNotEmpty() && chain.last() == "[]") {
                 val parentKey = Utils.parseCanonicalIndex(chain.dropLast(1).joinToString(""))
-                if (parentKey != null && value is List<*> && parentKey < value.size.toLong()) {
-                    when (val entry = value[parentKey.toInt()]) {
+                if (
+                    parentKey != null &&
+                        resolvedValue is List<*> &&
+                        parentKey < resolvedValue.size.toLong()
+                ) {
+                    when (
+                        val entry =
+                            Utils.resolveReplacement(resolvedValue[parentKey.toInt()], copyState)
+                    ) {
                         is List<*> -> entry.size
                         is String -> entry.length
                         else -> 0
@@ -351,10 +359,12 @@ internal object Decoder {
                 } else 0
             } else 0
 
-        var leaf = if (valuesParsed) value else parseListValue(value, options, currentListLength)
+        var leaf =
+            if (valuesParsed) resolvedValue
+            else parseListValue(resolvedValue, options, currentListLength)
         // Object input splits a comma value here, so an oversized group becomes an overflow map
         // exactly as string input does.
-        if (leaf !== value && leaf is List<*> && leaf.size > options.listLimit) {
+        if (leaf !== resolvedValue && leaf is List<*> && leaf.size > options.listLimit) {
             leaf =
                 Utils.combine(
                     emptyList<Any?>(),
@@ -376,11 +386,31 @@ internal object Decoder {
                             mutableListOf<Any?>()
 
                         Utils.isOverflow(leaf) || leaf is SingleSlotList -> leaf
+                        leaf is SparseList -> {
+                            if (leaf.size > options.listLimit) {
+                                if (options.throwOnLimitExceeded) {
+                                    throw Utils.listLimitExceeded(options.listLimit)
+                                }
+                                Utils.listToOverflowMap(leaf)
+                            } else if (leaf.origin != null) {
+                                // Detach a promoted alias so `b[]` keeps point-in-time snapshot
+                                // semantics without allocating holes.
+                                leaf.cloneDetached()
+                            } else {
+                                leaf
+                            }
+                        }
+
                         else -> {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    iterable.map { Utils.copyInputValue(it, copyState) }
+                                    iterable.map {
+                                        Utils.resolveReplacement(
+                                            Utils.copyInputValue(it, copyState),
+                                            copyState,
+                                        )
+                                    }
                                 } else {
                                     leaf
                                 }
