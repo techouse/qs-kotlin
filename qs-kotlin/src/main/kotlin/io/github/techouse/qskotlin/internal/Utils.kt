@@ -2244,20 +2244,42 @@ internal object Utils {
                                         }
                                         frame.targetIsSet = currentTarget is Set<*>
                                         frame.sawUndefined =
-                                            targetList.any { it is Undefined } ||
-                                                sourceList.any { it is Undefined }
+                                            !frame.options.parseLists &&
+                                                (hasUndefinedHoles(targetList) ||
+                                                    hasUndefinedHoles(sourceList))
                                         frame.phase = MergePhase.LIST_ITER
                                         continue
                                     }
 
                                     val fromNonList = currentSource !is List<*>
                                     val filteredSource =
-                                        if (sourceItems is SingleSlotList)
-                                            listOf(sourceItems.element)
-                                        else
-                                            sourceItems
-                                                .filterNot { it is Undefined }
-                                                .map { unpackIfNeeded(it, fromNonList) }
+                                        when (sourceItems) {
+                                            is SingleSlotList ->
+                                                if (sourceItems.element is Undefined) emptyList()
+                                                else
+                                                    listOf(
+                                                        resolveReplacement(
+                                                            sourceItems.element,
+                                                            copyState,
+                                                        ),
+                                                    )
+                                            is SparseList -> {
+                                                val out = ArrayList<Any?>(sourceItems.occupied)
+                                                sourceItems.forEachSlot { _, v ->
+                                                    out.add(resolveReplacement(v, copyState))
+                                                }
+                                                out
+                                            }
+                                            else ->
+                                                sourceItems
+                                                    .filterNot { it is Undefined }
+                                                    .map {
+                                                        resolveReplacement(
+                                                            unpackIfNeeded(it, fromNonList),
+                                                            copyState,
+                                                        )
+                                                    }
+                                        }
                                     val merged =
                                         when (currentTarget) {
                                             is Set<*> -> {
@@ -3547,7 +3569,7 @@ internal object Utils {
         copyState: CopyState? = null,
     ): MutableMap<String, Any?> {
         val hasReplacements = copyState != null && copyState.widenedReplacements.isNotEmpty()
-        val materializedSparse = IdentityHashMap<SparseList, MutableList<Any?>>()
+        val materializedSparse = IdentityHashMap<Any, MutableList<Any?>>()
         val stack = ArrayDeque<Any>()
         stack.add(root)
 
@@ -3662,10 +3684,15 @@ internal object Utils {
     private fun materializeSlots(
         value: Any?,
         allowSparseLists: Boolean,
-        materializedSparse: IdentityHashMap<SparseList, MutableList<Any?>>? = null,
+        materializedSparse: IdentityHashMap<Any, MutableList<Any?>>? = null,
     ): Any? =
         when (value) {
-            is SingleSlotList -> value.materialize(allowSparseLists)
+            is SingleSlotList ->
+                if (materializedSparse != null) {
+                    materializedSparse.getOrPut(value) { value.materialize(allowSparseLists) }
+                } else {
+                    value.materialize(allowSparseLists)
+                }
             is SparseList ->
                 if (materializedSparse != null) {
                     materializedSparse.getOrPut(value) { value.materialize(allowSparseLists) }
@@ -3688,7 +3715,7 @@ internal object Utils {
     private class SetMemberGraph(
         private val copyState: CopyState? = null,
         private val allowSparseLists: Boolean = false,
-        private val materializedSparse: IdentityHashMap<SparseList, MutableList<Any?>>? = null,
+        private val materializedSparse: IdentityHashMap<Any, MutableList<Any?>>? = null,
     ) {
         // Materialize only parser-created slots, before hashing the final members. Borrowed
         // sets and their members need no rebuilding, even for very deep or cyclic graphs.
@@ -3723,6 +3750,15 @@ internal object Utils {
                         }
                     }
                         .iterator()
+                is SingleSlotList ->
+                    if (node.element is Undefined) emptySequence<Any?>().iterator()
+                    else sequenceOf(resolveMember(node.element)).iterator()
+                is SparseList -> sequence {
+                        for (index in node.definedIndices()) {
+                            yield(resolveMember(node[index]))
+                        }
+                    }
+                        .iterator()
                 is List<*> -> sequence {
                         val iterator = node.listIterator()
                         while (iterator.hasNext()) {
@@ -3750,7 +3786,7 @@ internal object Utils {
             val stack = ArrayDeque<SetMemberFrame>()
 
             fun enter(value: Any?) {
-                val node = resolveReplacement(value, copyState) ?: return
+                val node = resolveMember(value) ?: return
                 if (visits[node] == null) {
                     val children = children(node) ?: return
                     visits[node] = SetMemberVisit.ACTIVE

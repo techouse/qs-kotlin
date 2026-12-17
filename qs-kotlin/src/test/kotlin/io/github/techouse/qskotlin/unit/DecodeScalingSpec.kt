@@ -344,5 +344,92 @@ class DecodeScalingSpec :
             )
             setRes["b"] shouldBe setOf("base", listOf("old", listOf("x")))
             setList shouldBe listOf("old")
+
+            // Stage C3-R2 K4: promoted cyclic list in a MergedSet retains membership, removal,
+            // and deduplication across both compact and sparse outputs.
+            for (sparse in listOf(false, true)) {
+                for (idx in listOf(1, 16, 17, 18, 19, 1500)) {
+                    val cycSetList = mutableListOf<Any?>()
+                    cycSetList.add(cycSetList)
+                    val callerSet = linkedSetOf<Any?>("base")
+                    val res =
+                        decode(
+                            linkedMapOf<String, Any?>(
+                                "b" to callerSet,
+                                "b[1]" to cycSetList,
+                                "a" to cycSetList,
+                                "a[$idx]" to "x",
+                            ),
+                            DecodeOptions(listLimit = 2000, allowSparseLists = sparse),
+                        )
+                    @Suppress("UNCHECKED_CAST") val b = res["b"] as MutableSet<Any?>
+                    val m = b.filterIsInstance<List<*>>().single()
+                    (m === res["a"]) shouldBe true
+                    (m[0] === m) shouldBe true
+                    m.last() shouldBe "x"
+                    if (sparse) m.size shouldBe idx + 1 else m.size shouldBe 2
+                    b.contains(m) shouldBe true
+                    b.remove(m) shouldBe true
+                    b.contains(m) shouldBe false
+                    b.add(m) shouldBe true
+                    b.add(m) shouldBe false
+                    b.count { it === m } shouldBe 1
+                    b.size shouldBe 2
+                    cycSetList.size shouldBe 1
+                    callerSet shouldBe setOf("base")
+                }
+            }
+
+            // Stage C3-R2 K5 & K6: unrelated MergedSet traversal and merging promoted SparseList
+            // rows into Sets must stay O(occupied) instead of scanning logical holes.
+            run {
+                val n = 200
+                val farIdx = 1_000_000
+                val farOpts = DecodeOptions(listLimit = farIdx + 10, parameterLimit = 4 * n + 10)
+
+                val k5Data = linkedMapOf<String, Any?>()
+                repeat(n) {
+                    k5Data["r$it"] = mutableListOf<Any?>("old")
+                    k5Data["r$it[$farIdx]"] = "new"
+                }
+                k5Data["b"] = linkedSetOf<Any?>("base")
+                k5Data["b[1]"] = "end"
+                val k5Start = System.nanoTime()
+                val k5Res = decode(k5Data, farOpts)
+                val k5ElapsedMs = (System.nanoTime() - k5Start) / 1_000_000L
+                k5Res["r0"] shouldBe listOf("old", "new")
+                k5Res["b"] shouldBe setOf("base", "end")
+                (k5ElapsedMs < 2_000L) shouldBe true
+
+                val k6Data = linkedMapOf<String, Any?>()
+                repeat(n) {
+                    val row = mutableListOf<Any?>("old", null)
+                    k6Data["r$it"] = row
+                    k6Data["r$it[$farIdx]"] = "new"
+                    k6Data["b$it"] = linkedSetOf<Any?>("base")
+                    k6Data["b$it[]"] = row
+                }
+                val k6Start = System.nanoTime()
+                val k6Res = decode(k6Data, farOpts)
+                val k6ElapsedMs = (System.nanoTime() - k6Start) / 1_000_000L
+                k6Res["r0"] shouldBe listOf("old", null, "new")
+                (k6Res["b0"] as Set<*>).toList() shouldBe listOf("base", "old", null, "new")
+                (k6ElapsedMs < 2_000L) shouldBe true
+
+                // Positional Map-in-Set merge also avoids scanning SparseList holes.
+                val mapRow = mutableListOf<Any?>(linkedMapOf("x" to "1"))
+                val posRes =
+                    decode(
+                        linkedMapOf<String, Any?>(
+                            "a" to mapRow,
+                            "a[$farIdx]" to linkedMapOf("y" to "2"),
+                            "b" to linkedSetOf<Any?>(linkedMapOf("k" to "0")),
+                            "b[]" to mapRow,
+                        ),
+                        farOpts,
+                    )
+                posRes["b"] shouldBe
+                    setOf(linkedMapOf("k" to "0", "x" to "1"), linkedMapOf("y" to "2"))
+            }
         }
     })
