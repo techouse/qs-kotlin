@@ -66,6 +66,16 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         if (tempObj == null || tempObj.values.any { it is Map<*, *> || it is Iterable<*> })
             Utils.CopyState()
         else null
+    if (decodeFromString && tempObj != null && options.hasCustomDecoder && copyState != null) {
+        // Detach custom-decoder Maps and Lists together through one CopyState before either
+        // compaction or merging, preserving aliases, cycles, metadata, and untouched Sets.
+        for (entry in tempObj.entries) {
+            val value = entry.value
+            if (value is Map<*, *> || value is List<*>) {
+                entry.setValue(Utils.copyInputValue(value, copyState))
+            }
+        }
+    }
     val structuredEntries: List<Pair<String, Any?>>? =
         if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
 
@@ -73,7 +83,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         val allowDots = options.getAllowDots
         val hasAnyStructuredSyntax = tempObj.keys.any { key -> hasStructuredSyntax(key, allowDots) }
         if (!hasAnyStructuredSyntax) {
-            return Utils.compact(tempObj, options.allowSparseLists)
+            return Utils.compact(tempObj, options.allowSparseLists, copyState)
         }
     }
 

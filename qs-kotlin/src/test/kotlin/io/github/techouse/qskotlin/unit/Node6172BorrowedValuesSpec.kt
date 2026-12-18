@@ -1,7 +1,9 @@
 package io.github.techouse.qskotlin.unit
 
 import io.github.techouse.qskotlin.decode
+import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
@@ -9,6 +11,7 @@ import io.kotest.matchers.types.shouldBeSameInstanceAs
 import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.TreeMap
 
 /** Regression tests for the findings of the independent reviews of the 6.17.2 work. */
 class Node6172BorrowedValuesSpec :
@@ -188,6 +191,151 @@ class Node6172BorrowedValuesSpec :
                 internalTypes(sparse) shouldBe emptyList<String>()
                 (sparse["a"] as Set<*>).toList() shouldBe listOf("s", listOf(null, null, "x"))
                 (input["a"] as Set<*>).toList() shouldBe listOf("s")
+            }
+        }
+
+        describe("borrowed containers compacted from a custom decoder (post-6.17.2)") {
+            val queries = listOf("a=S", "a[b]=S", "a[b]=S&a[c]=2", "a=S&b[c]=2")
+
+            it("compacts mutable, fixed-size, and unmodifiable lists without mutating them") {
+                for (allowSparse in listOf(false, true)) {
+                    val expected = if (allowSparse) listOf(null, "d", null) else listOf("d", null)
+                    val base = DecodeOptions(allowSparseLists = allowSparse)
+
+                    for (query in queries) {
+                        val mutable = mutableListOf<Any?>(Undefined(), "d", null)
+                        val fixed = listOf<Any?>(Undefined(), "d", null)
+                        val unmodifiable =
+                            Collections.unmodifiableList(listOf<Any?>(Undefined(), "d", null))
+
+                        for (candidate in listOf(mutable, fixed, unmodifiable)) {
+                            val res = decode(query, returning(candidate, base))
+                            val actual =
+                                if (query.startsWith("a[b]")) (res["a"] as Map<*, *>)["b"]
+                                else res["a"]
+                            actual shouldBe expected
+                            actual shouldNotBeSameInstanceAs candidate
+                            candidate.size shouldBe 3
+                            candidate[0] shouldBeSameInstanceAs Undefined()
+                            candidate[1] shouldBe "d"
+                            candidate[2] shouldBe null
+                        }
+                    }
+                }
+            }
+
+            it("compacts mutable and unmodifiable maps without mutating them") {
+                for (query in queries) {
+                    val mutable =
+                        linkedMapOf<String, Any?>(
+                            "drop" to Undefined(),
+                            "keep" to "k",
+                            "nil" to null,
+                        )
+                    val unmodifiable =
+                        Collections.unmodifiableMap(
+                            linkedMapOf<String, Any?>(
+                                "drop" to Undefined(),
+                                "keep" to "k",
+                                "nil" to null,
+                            ),
+                        )
+
+                    for (candidate in listOf(mutable, unmodifiable)) {
+                        val res = decode(query, returning(candidate))
+                        val actual =
+                            if (query.startsWith("a[b]")) (res["a"] as Map<*, *>)["b"] else res["a"]
+                        actual shouldBe mapOf("keep" to "k", "nil" to null)
+                        actual shouldNotBeSameInstanceAs candidate
+                        candidate.size shouldBe 3
+                        candidate["drop"] shouldBeSameInstanceAs Undefined()
+                    }
+                }
+            }
+
+            it("preserves sibling maps when one decoder result is unmodifiable") {
+                val kept = mutableListOf<Any?>(Undefined(), "keep")
+                val holder = linkedMapOf<String, Any?>("list" to kept)
+                val frozen =
+                    Collections.unmodifiableMap(
+                        mapOf(
+                            "list" to Collections.unmodifiableList(listOf<Any?>(Undefined(), "y")),
+                            "drop" to Undefined(),
+                        ),
+                    )
+                val opts =
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            when {
+                                kind != DecodeKind.VALUE -> token
+                                token == "1" -> holder
+                                else -> frozen
+                            }
+                        },
+                    )
+
+                val res = decode("a=1&b=2", opts)
+                res shouldBe
+                    mapOf(
+                        "a" to mapOf("list" to listOf("keep")),
+                        "b" to mapOf("list" to listOf("y")),
+                    )
+                kept.size shouldBe 2
+                kept[0] shouldBeSameInstanceAs Undefined()
+                holder["list"] shouldBeSameInstanceAs kept
+            }
+
+            it("preserves aliases, cycles, identity-map keys, and TreeMap comparators") {
+                val cyclic = mutableListOf<Any?>(Undefined())
+                cyclic.add(cyclic)
+                val aliasRes = decode("a=S&b=S", returning(cyclic))
+                val outA = aliasRes["a"] as List<*>
+                outA shouldBeSameInstanceAs aliasRes["b"]
+                outA shouldNotBeSameInstanceAs cyclic
+                outA.size shouldBe 1
+                outA[0] shouldBeSameInstanceAs outA
+                cyclic.size shouldBe 2
+                cyclic[0] shouldBeSameInstanceAs Undefined()
+
+                val k1 = String("dup".toCharArray())
+                val k2 = String("dup".toCharArray())
+                val idMap = IdentityHashMap<Any?, Any?>()
+                idMap[k1] = Undefined()
+                idMap[k2] = "kept"
+                val idRes = decode("a=S", returning(idMap))["a"] as Map<*, *>
+                idRes shouldNotBeSameInstanceAs idMap
+                idRes.size shouldBe 1
+                idRes.values.single() shouldBe "kept"
+                idMap.size shouldBe 2
+
+                val cmp = Comparator<Any?> { x, y -> y.toString().compareTo(x.toString()) }
+                val sorted = TreeMap<Any?, Any?>(cmp)
+                sorted["a"] = "1"
+                sorted["b"] = Undefined()
+                sorted["c"] = "3"
+                val sortedRes = decode("a=S", returning(sorted))["a"] as TreeMap<*, *>
+                sortedRes.comparator() shouldBeSameInstanceAs cmp
+                sortedRes.keys.toList() shouldBe listOf("c", "a")
+                sorted.containsKey("b") shouldBe true
+            }
+
+            it("keeps non-plain holder objects untouched in both Map input and custom decoders") {
+                class Holder(val list: MutableList<Any?>)
+
+                val sparse = mutableListOf<Any?>("x", Undefined(), "y")
+                val holder = Holder(sparse)
+
+                val fromMap = decode(mapOf("a" to holder))
+                fromMap["a"] shouldBeSameInstanceAs holder
+                holder.list shouldBeSameInstanceAs sparse
+                sparse.size shouldBe 3
+                sparse[1] shouldBeSameInstanceAs Undefined()
+
+                val fromDecoder = decode("a=S", returning(holder))
+                fromDecoder["a"] shouldBeSameInstanceAs holder
+                holder.list shouldBeSameInstanceAs sparse
+                sparse.size shouldBe 3
+                sparse[1] shouldBeSameInstanceAs Undefined()
             }
         }
     })

@@ -373,6 +373,11 @@ data class DecodeOptions(
     val getDecodeDotInKeys: Boolean
         get() = decodeDotInKeys ?: false
 
+    /** Whether a custom value/key decoder callback is configured. */
+    @Suppress("DEPRECATION")
+    internal val hasCustomDecoder: Boolean
+        get() = decoder != null || legacyDecoder != null
+
     // Java-friendly aliases (non-breaking):
     @JvmName("isAllowDotsEffective") fun isAllowDotsEffective(): Boolean = getAllowDots
 
