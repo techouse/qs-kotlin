@@ -48,6 +48,14 @@ class Node6172SparseGapSpec :
                     mapOf("a" to mapOf("50" to "b", "70" to "c", "k" to "v"))
             }
 
+            it("writes past a gap into a list built from an object and a plain value") {
+                val options = DecodeOptions(listLimit = 100)
+                decode("x[k]=q&x=v&x[40]=w", options) shouldBe
+                    mapOf("x" to listOf(mapOf("k" to "q"), "v", "w"))
+                decode("x[k]=q&x=v&x[40]=w", options.copy(allowSparseLists = true)) shouldBe
+                    mapOf("x" to listOf(mapOf("k" to "q"), "v") + List(38) { null } + "w")
+            }
+
             it("counts occupied positions and preserves indices on overflow") {
                 val options = wide.copy(listLimit = 100)
                 decode("a[1]=b&a[0]=c&a=d", wide.copy(listLimit = 2)) shouldBe
