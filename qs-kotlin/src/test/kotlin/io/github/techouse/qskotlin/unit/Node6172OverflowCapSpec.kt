@@ -11,6 +11,27 @@ class Node6172OverflowCapSpec :
         val cap = "9007199254740991"
         val past = "9007199254740992"
 
+        describe("a list merged into an overflow map at the index cap") {
+            it("appends a value at a taken index past the highest index") {
+                decode("a[$cap]=x&a[0]=p&a[]=q") shouldBe
+                    mapOf("a" to mapOf("0" to "p", cap to "x", past to "q"))
+                decode("a[9007199254740990]=x&a[0]=p&a[]=q&a[]=r") shouldBe
+                    mapOf(
+                        "a" to mapOf("0" to "p", "1" to "r", "9007199254740990" to "x", cap to "q"),
+                    )
+            }
+
+            it("keeps an appended key past the cap as an index for a later append") {
+                // Node loses "q" here: 2^53 + 1 rounds to 2^53 in a JavaScript number, so "t"
+                // overwrites it (the README's declared index-cap divergence).
+                decode("a[$cap]=x&a[0]=p&a[]=q&a=t") shouldBe
+                    mapOf(
+                        "a" to
+                            mapOf("0" to "p", cap to "x", past to "q", "9007199254740993" to "t"),
+                    )
+            }
+        }
+
         describe("appending an overflow map with keys past the index cap") {
             it("keeps a generated key that moves onto another one") {
                 val rhs = decode("a[$cap]=x&a=y")["a"]
@@ -57,6 +78,16 @@ class Node6172OverflowCapSpec :
                         "9007199254740994" to "y",
                         "9007199254740995" to "t",
                     )
+            }
+
+            it("keeps generated keys as indices when merged into another overflow object") {
+                val rhs = decode("a[$cap]=x&a=y")["a"]
+                val options = returning(rhs, DecodeOptions(listLimit = 2))
+
+                decode("a[5]=q&a=S", options) shouldBe
+                    mapOf("a" to mapOf("5" to "q", cap to "x", past to "y"))
+                decode("a[0][]=q&a[1]=r&a=S", options) shouldBe
+                    mapOf("a" to mapOf("0" to listOf("q"), "1" to "r", cap to "x", past to "y"))
             }
 
             it("merges generated keys as indices, so the result stays list-like") {
