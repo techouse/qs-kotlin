@@ -463,5 +463,86 @@ class Node6172BorrowedValuesSpec :
                 convertedToMap["b"] shouldNotBeSameInstanceAs sharedList
                 sharedList shouldBe listOf("first")
             }
+
+            it("keeps a shared List alias when a wide gap moves it to sparse storage") {
+                // Node writes into the caller's list itself; the detached copy keeps the alias.
+                val holes = List(39) { null }
+                for (query in listOf("a=S&b=S&a[40]=x", "a=S&a[40]=x&b=S")) {
+                    for (allowSparse in listOf(false, true)) {
+                        val sharedList = mutableListOf<Any?>("first")
+                        val options = DecodeOptions(listLimit = 100, allowSparseLists = allowSparse)
+                        val res = decode(query, returning(sharedList, options))
+
+                        val expected =
+                            if (allowSparse) listOf("first") + holes + "x" else listOf("first", "x")
+                        res shouldBe mapOf("a" to expected, "b" to expected)
+                        res["a"] shouldBeSameInstanceAs res["b"]
+                        sharedList shouldBe listOf("first")
+                    }
+                }
+
+                val sharedList = mutableListOf<Any?>("first")
+                val res =
+                    decode(
+                        "a=S&b=S&a[40]=x&b[]=y",
+                        returning(sharedList, DecodeOptions(listLimit = 100)),
+                    )
+                res shouldBe
+                    mapOf("a" to listOf("first", "x", "y"), "b" to listOf("first", "x", "y"))
+                res["a"] shouldBeSameInstanceAs res["b"]
+                sharedList shouldBe listOf("first")
+            }
+        }
+
+        describe("one list under several keys of Map input") {
+            it("merges the copy into itself after a wide gap moves it to sparse storage") {
+                val holes = List(39) { null }
+                for (allowSparse in listOf(false, true)) {
+                    val list = mutableListOf<Any?>("p")
+                    val options = DecodeOptions(listLimit = 100, allowSparseLists = allowSparse)
+
+                    decode(
+                        linkedMapOf("a" to list, "a[40]" to "x", "[a]" to list),
+                        options,
+                    ) shouldBe
+                        mapOf(
+                            "a" to
+                                if (allowSparse) listOf("p") + holes + listOf("x", "p", "x")
+                                else listOf("p", "x", "p", "x"),
+                        )
+                    list shouldBe listOf("p")
+                }
+            }
+
+            it("gives a later [] key the widened copy") {
+                val list = mutableListOf<Any?>("p")
+                decode(
+                    linkedMapOf("b" to list, "b[40]" to "x", "a[]" to list),
+                    DecodeOptions(listLimit = 100),
+                ) shouldBe mapOf("b" to listOf("p", "x"), "a" to listOf("p", "x"))
+                list shouldBe listOf("p")
+            }
+
+            it("applies listLimit to the length of the widened copy under a [] key") {
+                fun input(list: MutableList<Any?>) =
+                    linkedMapOf("b" to list, "b[29]" to "x", "[b]" to list, "a[]" to list)
+
+                val list = mutableListOf<Any?>("p")
+                decode(input(list), DecodeOptions(listLimit = 30)) shouldBe
+                    mapOf(
+                        "b" to listOf("p", "x", "p", "x"),
+                        "a" to mapOf("0" to "p", "29" to "x", "30" to "p", "31" to "x"),
+                    )
+                list shouldBe listOf("p")
+
+                val error =
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            input(mutableListOf("p")),
+                            DecodeOptions(listLimit = 30, throwOnLimitExceeded = true),
+                        )
+                    }
+                error.message shouldBe "List limit exceeded. Only 30 elements allowed in a list."
+            }
         }
     })
