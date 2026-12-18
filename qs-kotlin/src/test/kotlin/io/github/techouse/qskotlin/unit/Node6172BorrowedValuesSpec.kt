@@ -465,7 +465,12 @@ class Node6172BorrowedValuesSpec :
             }
 
             it("keeps a shared List alias when a wide gap moves it to sparse storage") {
-                // Node writes into the caller's list itself; the detached copy keeps the alias.
+                // Intentional divergence (README "Custom decoder container ownership"): Node writes
+                // into the caller's list and compacts each key separately, so with
+                // `decoder: v => v === 'S' ? s : v` and `arrayLimit: 100`, `a=S&b=S&a[40]=x` gives
+                // `a` = ["first", "x"] (compacted) and `b` = the caller's list itself, now sparse
+                // with length 41. Kotlin never mutates the caller's list; the detached copy keeps
+                // the alias, so both keys hold the same compacted list.
                 val holes = List(39) { null }
                 for (query in listOf("a=S&b=S&a[40]=x", "a=S&a[40]=x&b=S")) {
                     for (allowSparse in listOf(false, true)) {
