@@ -338,4 +338,130 @@ class Node6172BorrowedValuesSpec :
                 sparse[1] shouldBeSameInstanceAs Undefined()
             }
         }
+
+        describe("shared Map and List aliases from custom decoders (Stage H2 contract)") {
+            it("detaches clean flat Map and List results while preserving untouched Set identity") {
+                val cleanMap = linkedMapOf<String, Any?>("k" to "v")
+                val cleanList = mutableListOf<Any?>("one", "two")
+                val cleanSet = linkedSetOf<Any?>("alpha", "beta")
+
+                val mapRes = decode("a=S", returning(cleanMap))
+                mapRes["a"] shouldBe mapOf("k" to "v")
+                mapRes["a"] shouldNotBeSameInstanceAs cleanMap
+
+                val listRes = decode("a=S", returning(cleanList))
+                listRes["a"] shouldBe listOf("one", "two")
+                listRes["a"] shouldNotBeSameInstanceAs cleanList
+
+                val setRes = decode("a=S", returning(cleanSet))
+                setRes["a"] shouldBeSameInstanceAs cleanSet
+            }
+
+            it(
+                "preserves shared Map alias identity across tokens without mutating the caller map",
+            ) {
+                val sharedMap = linkedMapOf<String, Any?>("x" to "first")
+                val res =
+                    decode(
+                        "a=S&b=S&a[x]=T",
+                        DecodeOptions(
+                            decoder = { token, _, kind ->
+                                when {
+                                    kind != DecodeKind.VALUE -> token
+                                    token == "S" -> sharedMap
+                                    else -> token
+                                }
+                            },
+                        ),
+                    )
+
+                res["a"] shouldBe mapOf("x" to listOf("first", "T"))
+                res["b"] shouldBe mapOf("x" to listOf("first", "T"))
+                res["a"] shouldBeSameInstanceAs res["b"]
+                res["a"] shouldNotBeSameInstanceAs sharedMap
+                sharedMap shouldBe mapOf("x" to "first")
+
+                val reversed =
+                    decode(
+                        "a[x]=T&a=S&b=S",
+                        DecodeOptions(
+                            decoder = { token, _, kind ->
+                                when {
+                                    kind != DecodeKind.VALUE -> token
+                                    token == "S" -> sharedMap
+                                    else -> token
+                                }
+                            },
+                        ),
+                    )
+                reversed["a"] shouldBe mapOf("x" to listOf("T", "first"))
+                reversed["b"] shouldBe mapOf("x" to "first")
+                reversed["a"] shouldNotBeSameInstanceAs reversed["b"]
+                reversed["b"] shouldNotBeSameInstanceAs sharedMap
+                sharedMap shouldBe mapOf("x" to "first")
+            }
+
+            it(
+                "preserves shared List alias identity across tokens without mutating the caller list",
+            ) {
+                val sharedList = mutableListOf<Any?>("first")
+                val indexedRes =
+                    decode(
+                        "a=S&b=S&a[0]=T",
+                        DecodeOptions(
+                            decoder = { token, _, kind ->
+                                when {
+                                    kind != DecodeKind.VALUE -> token
+                                    token == "S" -> sharedList
+                                    else -> token
+                                }
+                            },
+                        ),
+                    )
+
+                indexedRes["a"] shouldBe listOf("first", "T")
+                indexedRes["b"] shouldBe listOf("first", "T")
+                indexedRes["a"] shouldBeSameInstanceAs indexedRes["b"]
+                indexedRes["a"] shouldNotBeSameInstanceAs sharedList
+                sharedList shouldBe listOf("first")
+
+                val appendRes =
+                    decode(
+                        "a=S&b=S&a[]=T",
+                        DecodeOptions(
+                            decoder = { token, _, kind ->
+                                when {
+                                    kind != DecodeKind.VALUE -> token
+                                    token == "S" -> sharedList
+                                    else -> token
+                                }
+                            },
+                        ),
+                    )
+
+                appendRes["a"] shouldBe listOf("first", "T")
+                appendRes["b"] shouldBe listOf("first", "T")
+                appendRes["a"] shouldBeSameInstanceAs appendRes["b"]
+                appendRes["a"] shouldNotBeSameInstanceAs sharedList
+                sharedList shouldBe listOf("first")
+
+                val convertedToMap =
+                    decode(
+                        "a=S&b=S&a[x]=T",
+                        DecodeOptions(
+                            decoder = { token, _, kind ->
+                                when {
+                                    kind != DecodeKind.VALUE -> token
+                                    token == "S" -> sharedList
+                                    else -> token
+                                }
+                            },
+                        ),
+                    )
+                convertedToMap["a"] shouldBe mapOf("0" to "first", "x" to "T")
+                convertedToMap["b"] shouldBe listOf("first")
+                convertedToMap["b"] shouldNotBeSameInstanceAs sharedList
+                sharedList shouldBe listOf("first")
+            }
+        }
     })
