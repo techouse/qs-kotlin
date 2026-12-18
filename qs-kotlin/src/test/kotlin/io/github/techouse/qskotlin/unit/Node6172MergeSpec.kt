@@ -7,7 +7,8 @@ import io.kotest.matchers.shouldBe
 
 /**
  * Regression tests for the Node `qs` `6.17.2` merge fixes. Expected values were produced by running
- * `qs@6.17.2` itself.
+ * `qs@6.17.2` itself (an overflow object from an earlier decode is passed back the same way, by
+ * returning it from a custom decoder).
  */
 class Node6172MergeSpec :
     DescribeSpec({
@@ -59,6 +60,47 @@ class Node6172MergeSpec :
                 ) shouldBe mapOf("a" to listOf("s", "x"))
                 decode("a[1]=x&a=y&a[]=z", DecodeOptions(listLimit = 3)) shouldBe
                     mapOf("a" to listOf("z", "x", "y"))
+            }
+        }
+
+        describe("a list or overflow object merged into an overflow object") {
+            it("merges two objects at a taken index and appends any other value") {
+                val limit1 = DecodeOptions(listLimit = 1)
+                decode("a[0][x]=1&a[1]=b&a[0][y]=2", limit1) shouldBe
+                    mapOf("a" to mapOf("0" to mapOf("x" to "1", "y" to "2"), "1" to "b"))
+                decode("a[0][x]=1&a[1]=b&a[2]=c&a[0][y]=2", limit1) shouldBe
+                    mapOf(
+                        "a" to mapOf("0" to mapOf("x" to "1", "y" to "2"), "1" to "b", "2" to "c"),
+                    )
+                decode("a[0][x]=1&a[1]=b&a[2]=c&a[0]=z", limit1) shouldBe
+                    mapOf(
+                        "a" to mapOf("0" to mapOf("x" to "1"), "1" to "b", "2" to "c", "3" to "z"),
+                    )
+            }
+
+            it("merges an overflow object from an earlier decode index by index") {
+                val limit2 = DecodeOptions(listLimit = 2)
+                fun earlier(query: String) = decode(query, limit2)["a"]
+
+                fun merged(query: String, rhs: Any?) = decode(query, returning(rhs, limit2))
+
+                val rhs = earlier("a[]=1&a[]=2&a[]=3")
+                val before = snapshot(rhs)
+                merged("a[5]=x&a=S", rhs) shouldBe
+                    mapOf("a" to mapOf("0" to "1", "1" to "2", "2" to "3", "5" to "x"))
+                merged("a[0]=p&a=S", rhs) shouldBe
+                    mapOf("a" to mapOf("0" to "p", "1" to "1", "2" to "2", "3" to "3"))
+                merged("a[1]=p&a=S", rhs) shouldBe
+                    mapOf("a" to mapOf("0" to "1", "1" to "p", "2" to "2", "3" to "3"))
+                merged("a[0][m]=p&a=S", rhs) shouldBe
+                    mapOf(
+                        "a" to mapOf("0" to mapOf("m" to "p"), "1" to "1", "2" to "2", "3" to "3"),
+                    )
+                snapshot(rhs) shouldBe before
+
+                // a named key of the source is copied over next to the indices
+                merged("a[5]=x&a=S", earlier("a[]=1&a[]=2&a[]=3&a[k]=v")) shouldBe
+                    mapOf("a" to mapOf("0" to "1", "1" to "2", "2" to "3", "5" to "x", "k" to "v"))
             }
         }
 
