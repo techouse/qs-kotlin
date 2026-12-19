@@ -64,9 +64,9 @@ class Node6172ListSizeCapSpec :
             }
 
             it("walks only the defined slots of a widened list alias") {
-                // Node 6.17.2 writes into the caller's list ([..."q", ..."y"], length 41) and gives
-                // `a` = ["p", "y", "x", "q"]. Kotlin leaves the caller's list alone, and "y" keeps
-                // its free position 40.
+                // Node 6.17.2 widens its own copy of the input (copyInput), not the caller's list
+                // (length stays 1): `b` = ["q", "y"] and `a` = ["p", "y", "x", "q"]. Kotlin also
+                // leaves the caller's list alone, and "y" keeps its free position 40.
                 val list = mutableListOf<Any?>("q")
                 val input =
                     linkedMapOf(
