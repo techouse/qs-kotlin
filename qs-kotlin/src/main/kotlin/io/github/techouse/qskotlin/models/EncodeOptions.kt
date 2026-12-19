@@ -3,6 +3,7 @@ package io.github.techouse.qskotlin.models
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.enums.Formatter
 import io.github.techouse.qskotlin.enums.ListFormat
+import io.github.techouse.qskotlin.internal.Encoder
 import io.github.techouse.qskotlin.internal.Utils
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
@@ -198,7 +199,7 @@ data class EncodeOptions(
     // The default encoder uses Kotlin's collection text for a nested comma element.
     internal fun encodeCommaElement(value: Any?, charset: Charset?, format: Format?): String =
         if (encoder == null && (value is Iterable<*> || value is Map<*, *>)) {
-            getEncoder(value.toString(), charset, format)
+            getEncoder(Encoder.commaText(value), charset, format)
         } else {
             getEncoder(value, charset, format)
         }

@@ -368,17 +368,17 @@ class DecodeSpec :
                 decode("a=b&a[0]=c") shouldBe mapOf("a" to listOf("b", "c"))
                 decode("[a]=1&a=2") shouldBe mapOf("a" to listOf("1", "2"))
                 decode("a=2&[a]=1") shouldBe mapOf("a" to listOf("2", "1"))
-                decode("[0]=x&0=y") shouldBe mapOf("0" to listOf("x", "y"))
-                decode("[]=x&0=y") shouldBe mapOf("0" to listOf("x", "y"))
+                decode("[0]=x&0=y") shouldBe mapOf("0" to listOf("y", "x"))
+                decode("[]=x&0=y") shouldBe mapOf("0" to listOf("y", "x"))
                 decode(".a=x&a=y", DecodeOptions(allowDots = true)) shouldBe
                     mapOf("a" to listOf("x", "y"))
                 decode(".a[b]=x&a=y", DecodeOptions(allowDots = true)) shouldBe
                     mapOf("a" to listOf(mapOf("b" to "x"), "y"))
 
-                decode("a[]=b&a=") shouldBe mapOf("a" to listOf("b"))
-                decode("a[0]=b&a=") shouldBe mapOf("a" to listOf("b"))
-                decode("a[20]=b&a=") shouldBe mapOf("a" to mapOf("20" to "b"))
-                decode("a[b]=c&a=") shouldBe mapOf("a" to mapOf("b" to "c"))
+                decode("a[]=b&a=") shouldBe mapOf("a" to listOf("b", ""))
+                decode("a[0]=b&a=") shouldBe mapOf("a" to listOf("b", ""))
+                decode("a[20]=b&a=") shouldBe mapOf("a" to mapOf("20" to "b", "21" to ""))
+                decode("a[b]=c&a=") shouldBe mapOf("a" to listOf(mapOf("b" to "c"), ""))
 
                 decode("a[1]=b&a=c", DecodeOptions(listLimit = 20)) shouldBe
                     mapOf("a" to listOf("b", "c"))
@@ -1342,7 +1342,7 @@ class DecodeSpec :
                 decode("a[0]=x&a[1]=y&a=z", options) shouldBe
                     mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z"))
                 decode("a[0]=x&a[1]=y&a[]=z", options) shouldBe
-                    mapOf("a" to mapOf("0" to mapOf("0" to "x", "1" to "z"), "1" to "y"))
+                    mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z"))
 
                 decode("a=1,2,3&a=4,5,6", DecodeOptions(comma = true, listLimit = 5)) shouldBe
                     mapOf(
@@ -1370,19 +1370,21 @@ class DecodeSpec :
                     mapOf("a" to (0..9).associate { it.toString() to (it + 1).toString() })
             }
 
-            it("keeps an oversized later flat comma group as its own map, matching qs 6.17.1") {
+            it(
+                "flattens an oversized later flat comma group into the overflow map, matching qs 6.17.2",
+            ) {
                 val options = DecodeOptions(comma = true, listLimit = 1)
                 val query = "a=x,y&a=z,w"
                 val first = mapOf("0" to "x", "1" to "y")
                 val last = mapOf("0" to "z", "1" to "w")
 
-                decode(query, options) shouldBe mapOf("a" to first + ("2" to last))
+                decode(query, options) shouldBe mapOf("a" to first + mapOf("2" to "z", "3" to "w"))
                 decode(query, options.copy(duplicates = Duplicates.FIRST)) shouldBe
                     mapOf("a" to first)
                 decode(query, options.copy(duplicates = Duplicates.LAST)) shouldBe
                     mapOf("a" to last)
                 decode("a=x&a=y,z", options) shouldBe
-                    mapOf("a" to mapOf("0" to "x", "1" to mapOf("0" to "y", "1" to "z")))
+                    mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z"))
                 decode("a[]=x,y&a[]=z,w", options) shouldBe
                     mapOf("a" to mapOf("0" to listOf("x", "y"), "1" to listOf("z", "w")))
             }
@@ -1743,7 +1745,7 @@ class DecodeSpec :
 
                 it("mixed-case: top-level encoded dot then bracket with allowDots=true") {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
-                    decode("a%2E[b]=x", opt) shouldBe mapOf("a" to mapOf("b" to "x"))
+                    decode("a%2E[b]=x", opt) shouldBe mapOf("a." to mapOf("b" to "x"))
                 }
 
                 it(
@@ -1774,12 +1776,14 @@ class DecodeSpec :
 
                 it("top-level encoded dot before bracket (lowercase) with allowDots=true") {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
-                    decode("a%2e[b]=x", opt) shouldBe mapOf("a" to mapOf("b" to "x"))
+                    // Node qs 6.17.2 keeps a dot that is followed by a bracket in the key
+                    decode("a%2e[b]=x", opt) shouldBe mapOf("a." to mapOf("b" to "x"))
                 }
 
                 it("plain dot before bracket with allowDots=true") {
                     val opt = DecodeOptions(allowDots = true, decodeDotInKeys = true)
-                    decode("a.[b]=x", opt) shouldBe mapOf("a" to mapOf("b" to "x"))
+                    // Node qs 6.17.2: `a.[b]` is `{"a." => {"b" => "x"}}`
+                    decode("a.[b]=x", opt) shouldBe mapOf("a." to mapOf("b" to "x"))
                 }
 
                 it("kind-aware decoder receives KEY for top-level and bracketed keys") {
@@ -1989,13 +1993,14 @@ class DecodeSpec :
                     ) shouldBe mapOf("a" to mapOf("b" to "2[]=3"))
                     decode("a[b]=1,2[]=3", DecodeOptions(comma = true)) shouldBe
                         mapOf("a" to mapOf("b" to listOf("1", "2[]=3")))
-                    // Bare a[] without '=' is NOT treated as an empty-bracket assignment in v6.17.1
+                    // A bare a[] (no '=') is an empty-bracket key too, so it always combines
+                    // regardless of `duplicates` (Node qs 6.17.2)
                     decode("a[]=1&a[]", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
-                        mapOf("a" to listOf("1"))
+                        mapOf("a" to listOf("1", ""))
                     decode("a[]&a[]", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
-                        mapOf("a" to listOf(""))
+                        mapOf("a" to listOf("", ""))
                     decode("a[]=1&a[]", DecodeOptions(duplicates = Duplicates.LAST)) shouldBe
-                        mapOf("a" to listOf(""))
+                        mapOf("a" to listOf("1", ""))
                     decode("a[]&a[]=1", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
                         mapOf("a" to listOf("", "1"))
                     // Mixed percent-encoded brackets work even when parseLists=false
@@ -2023,10 +2028,18 @@ class DecodeSpec :
 
                 it("pins ']=' split behavior for parser-differential security guidance (U12)") {
                     decode("a=b[c]=d") shouldBe mapOf("a=b" to mapOf("c" to "d"))
-                    decode("q=%5B1%5D=2") shouldBe mapOf("q=" to listOf("2"))
-                    decode("role=guest%5Bx%5Dy%5D=z") shouldBe
-                        mapOf("role=guest" to mapOf("x" to "z"))
-                    decode("role=guest%5D=admin") shouldBe mapOf("role=guest]" to "admin")
+                    // Node qs 6.17.2: an encoded bracket after the first `=` never moves the split
+                    decode("q=%5B1%5D=2") shouldBe mapOf("q" to "[1]=2")
+                    decode("role=guest%5Bx%5Dy%5D=z") shouldBe mapOf("role" to "guest[x]y]=z")
+                    decode("role=guest%5D=admin") shouldBe mapOf("role" to "guest]=admin")
+                    decode("q=x%5B%5D=1") shouldBe mapOf("q" to "x[]=1")
+                    decode("next=/search?filter%5Bname%5D=x") shouldBe
+                        mapOf("next" to "/search?filter[name]=x")
+                    decode("a=%5Bx%5D=1&b=%5By%5D=2") shouldBe mapOf("a" to "[x]=1", "b" to "[y]=2")
+                    // a group that opens before the first `=` still ends the key at its `]=`
+                    decode("a[>=]=23") shouldBe mapOf("a" to mapOf(">=" to "23"))
+                    decode("a%5B>=%5D=23") shouldBe mapOf("a" to mapOf(">=" to "23"))
+                    decode("a%5Bk=v]=w") shouldBe mapOf("a" to mapOf("k=v" to "w"))
                 }
 
                 it(
@@ -2175,7 +2188,7 @@ class DecodeSpec :
                     ) shouldBe mapOf("a" to mapOf("0" to mapOf("0" to "1", "1" to "2", "2" to "3")))
                 }
 
-                it("decodes astral numeric entities while keeping >0x10FFFF literal (U24 / D4)") {
+                it("decodes astral numeric entities and maps >0x10FFFF to U+FFFD (Decision A)") {
                     val opt =
                         DecodeOptions(
                             charset = StandardCharsets.ISO_8859_1,
@@ -2184,8 +2197,12 @@ class DecodeSpec :
                     decode("a=%26%23128512%3B", opt) shouldBe mapOf("a" to "😀")
                     decode("a=%26%231114111%3B", opt) shouldBe
                         mapOf("a" to String(Character.toChars(0x10FFFF)))
-                    decode("a=%26%231114112%3B", opt) shouldBe mapOf("a" to "&#1114112;")
-                    decode("a=%26%234294967361%3B", opt) shouldBe mapOf("a" to "&#4294967361;")
+                    decode("a=%26%231114112%3B", opt) shouldBe mapOf("a" to "\uFFFD")
+                    decode("a=%26%234294967361%3B", opt) shouldBe mapOf("a" to "\uFFFD")
+                    decode("a=%26%2355357%3B", opt) shouldBe mapOf("a" to "\uFFFD")
+                    decode("a=%26%2355357%3B%26%2356832%3B", opt) shouldBe mapOf("a" to "😀")
+                    decode("a=x%26%2356832%3B%26%2355357%3B%26%2356832%3By", opt) shouldBe
+                        mapOf("a" to "x\uFFFD😀y")
                 }
             }
 
@@ -2254,13 +2271,15 @@ class DecodeSpec :
                         mapOf("a" to mapOf("5" to "v", "21" to "x", "22" to "y"))
                     decode("a[100]=v&a[21]=x&a=y") shouldBe
                         mapOf("a" to mapOf("100" to "v", "21" to "x", "101" to "y"))
-                    // Primitive-first strictMerge is NOT marked as conflict in v6.17.1
+                    // Primitive-first strictMerge conflicts also append later conflicts (qs 6.17.2)
                     decode("a=p&a[z]=o&a[y]=q&[a]=r") shouldBe
                         mapOf(
                             "a" to
-                                listOf(
-                                    mapOf("0" to "p", "1" to mapOf("z" to "o"), "y" to "q"),
-                                    "r",
+                                mapOf(
+                                    "0" to "p",
+                                    "1" to mapOf("z" to "o"),
+                                    "2" to "r",
+                                    "y" to "q",
                                 ),
                         )
                 }
@@ -2299,34 +2318,28 @@ class DecodeSpec :
                         )
                     }
 
-                    // Scalar-first sparse list merges preserve Undefined holes before listLimit
-                    // enforcement, matching Node qs v6.17.1.
-                    shouldThrow<IndexOutOfBoundsException> {
-                        decode(
-                            "a=s&a[1]=x",
-                            DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
-                        )
-                    }
+                    // qs 6.17.2 counts occupied elements, so these sparse merges stay lists
+                    // and never trip the limit.
+                    decode(
+                        "a=s&a[1]=x",
+                        DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                    ) shouldBe mapOf("a" to listOf("s", "x"))
                     decode("a=s&a[1]=x", DecodeOptions(listLimit = 2)) shouldBe
-                        mapOf("a" to mapOf("0" to "s", "2" to "x"))
+                        mapOf("a" to listOf("s", "x"))
 
-                    shouldThrow<IndexOutOfBoundsException> {
-                        decode(
-                            "a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=",
-                            DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                    decode(
+                        "a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=",
+                        DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                    ) shouldBe
+                        mapOf(
+                            "a" to mapOf("0" to listOf("x", "z"), "1" to "", "q" to listOf("v")),
                         )
-                    }
                     decode(
                         "a[q][1]=v&a[0]=x&a[0][1]=z&a[][1]=",
                         DecodeOptions(listLimit = 2),
                     ) shouldBe
                         mapOf(
-                            "a" to
-                                mapOf(
-                                    "q" to listOf("v"),
-                                    "0" to mapOf("0" to "x", "2" to "z"),
-                                    "1" to "",
-                                ),
+                            "a" to mapOf("0" to listOf("x", "z"), "1" to "", "q" to listOf("v")),
                         )
                     decode("a[][1]=w&a[2]=x&a[1]=z") shouldBe mapOf("a" to listOf("w", "x", "z"))
                     decode(
@@ -2336,13 +2349,11 @@ class DecodeSpec :
                         mapOf(
                             "a" to
                                 mapOf(
-                                    "0" to listOf("", "q"),
+                                    "0" to "",
                                     "1" to "x",
-                                    "2" to
-                                        listOf(
-                                            mapOf("0" to "q", "1" to "x", "2" to "y"),
-                                            "y",
-                                        ),
+                                    "2" to listOf(mapOf("0" to "q", "1" to "x", "2" to "y")),
+                                    "3" to "q",
+                                    "4" to "y",
                                 ),
                         )
                 }
@@ -2384,7 +2395,9 @@ class DecodeSpec :
                             decode("a[${c.n}]=x&a=y") shouldBe
                                 mapOf("a" to mapOf(c.n to "x", c.next1!! to "y"))
                             decode("a=y&a[${c.n}]=x") shouldBe
-                                mapOf("a" to mapOf("0" to "y", c.next1 to "x"))
+                                mapOf("a" to mapOf("0" to "y", c.n to "x"))
+                            decode("a=y&a[${c.n}]=x&[a]=z") shouldBe
+                                mapOf("a" to mapOf("0" to "y", c.n to "x", c.next1 to "z"))
                             decode("a[${c.n}]=x&a=y&[a]=z") shouldBe
                                 mapOf("a" to mapOf(c.n to "x", c.next1 to "y", c.next2!! to "z"))
                         } else {
@@ -2415,12 +2428,15 @@ class DecodeSpec :
                                     "9007199254740992" to listOf("y", "kept"),
                                 ),
                         )
+                    // Scalar-first merges shift only when the source holds key 0 (qs 6.17.2), so
+                    // the explicit keys stay where they are.
                     decode("a=y&a[9007199254740991]=x&a[9007199254740992]=kept") shouldBe
                         mapOf(
                             "a" to
                                 mapOf(
                                     "0" to "y",
-                                    "9007199254740992" to listOf("x", "kept"),
+                                    "9007199254740991" to "x",
+                                    "9007199254740992" to "kept",
                                 ),
                         )
                 }
@@ -3077,10 +3093,10 @@ class DecodeSpec :
                     shifted555.size shouldBe 4
                     val shifted555ByKey =
                         shifted555.entries.associate { it.key.toString() to it.value }
-                    shifted555ByKey.keys shouldBe setOf("0", "22", "556", "557")
+                    shifted555ByKey.keys.size shouldBe 4
                     shifted555ByKey["0"] shouldBe "s"
-                    shifted555ByKey["22"] shouldBe "x"
-                    setOf(shifted555ByKey["556"], shifted555ByKey["557"]) shouldBe
+                    shifted555ByKey["21"] shouldBe "x"
+                    setOf(shifted555ByKey["555"], shifted555ByKey["556"]) shouldBe
                         setOf("first555", "second555")
 
                     // Overflow-right + append
@@ -3370,7 +3386,7 @@ class DecodeSpec :
                     decode(
                         "a&a[2]=x&[a]=y",
                         DecodeOptions(strictNullHandling = true, listLimit = 1),
-                    ) shouldBe mapOf("a" to mapOf("0" to null, "3" to "x", "4" to "y"))
+                    ) shouldBe mapOf("a" to mapOf("0" to null, "2" to "x", "3" to "y"))
 
                     // null as occupied list element vs absent key insertion vs null source no-op
                     decode(
@@ -3379,7 +3395,8 @@ class DecodeSpec :
                     ) shouldBe mapOf("a" to listOf(null, "y"))
                     decode("a=1&b", DecodeOptions(strictNullHandling = true)) shouldBe
                         mapOf("a" to "1", "b" to null)
-                    decode(linkedMapOf("a" to "keep", "[a]" to null)) shouldBe mapOf("a" to "keep")
+                    decode(linkedMapOf("a" to "keep", "[a]" to null)) shouldBe
+                        mapOf("a" to listOf("keep", null))
                 }
 
                 it(

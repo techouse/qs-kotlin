@@ -116,7 +116,7 @@ class JsNumberSpec :
                 encode(data, EncodeOptions(listFormat = ListFormat.COMMA, encode = false)) shouldBe
                     "a=100000000000000000000,1e-7,2.5"
                 encode(data, EncodeOptions(listFormat = ListFormat.COMMA)) shouldBe
-                    "a=100000000000000000000%2C1e-7%2C2.5"
+                    "a=100000000000000000000,1e-7,2.5"
             }
 
             it("formats floating-point map keys like JavaScript property keys") {

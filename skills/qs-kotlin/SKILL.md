@@ -261,7 +261,8 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   `tags%5B0%5D=kotlin&tags%5B1%5D=android`.
 - Empty brackets: `listFormat = ListFormat.BRACKETS`.
 - Repeated keys: `listFormat = ListFormat.REPEAT`.
-- Comma-separated values: `listFormat = ListFormat.COMMA`.
+- Comma-separated values: `listFormat = ListFormat.COMMA`. Each item is encoded
+  separately and joined with a literal `,` (`a=b,c`; a comma inside an item is `%2C`).
 - Single-item comma lists that must round-trip as lists:
   `commaRoundTrip = true`.
 - Drop `null` items before comma-joining lists: `commaCompactNulls = true`.
@@ -444,7 +445,7 @@ Warn or adjust before giving code for these cases:
   A group assigned through `[]=` still counts as one outer list element; in
   non-throwing mode, an oversized inner group remains a nested list.
   A later flat group within the limit spreads one level when appended to an
-  existing overflow map. An oversized later flat group appends as one numeric-keyed map.
+  existing overflow map, and so does an oversized one.
 - `strictDepth = true` throws on well-formed depth overflow; with the default
   `false`, the remainder beyond `depth` is kept as a trailing key segment.
 - Key/value splitting prefers `]=` over an earlier bare `=` (e.g. `a=b[c]=d` →

@@ -7,13 +7,14 @@ import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Delimiter
 import io.github.techouse.qskotlin.models.RegexDelimiter
 import io.github.techouse.qskotlin.models.StringDelimiter
-import io.github.techouse.qskotlin.models.Undefined
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
 
 /** A helper object for decoding query strings into structured data. */
 internal object Decoder {
     private const val MAX_PREALLOCATED_SPLIT_PARTS = 1_024
+    private val SENTINEL_CHARSET_LOWER = Sentinel.CHARSET.toString().lowercase()
+    private val SENTINEL_ISO_LOWER = Sentinel.ISO.toString().lowercase()
 
     /**
      * Parses a list value from a string or any other type, applying the options provided.
@@ -168,16 +169,28 @@ internal object Decoder {
             )
         }
 
+        // Only a literal `]=` still ends the key after the first `=`; splitting the raw string
+        // (before `%5B`/`%5D` were normalized) is deferred to the rare part that needs it.
+        val rawParts: List<String> by lazy {
+            if (cleanStr === baseStr) parts
+            else collectNonEmptyParts(baseStr, options.delimiter, takeCount)
+        }
+
+        fun hasLiteralBracketEquals(index: Int): Boolean =
+            rawParts.size != parts.size || rawParts[index].contains("]=")
+
         var skipIndex = -1 // Keep track of where the utf8 sentinel was found
         var charset: Charset = options.charset
 
         if (options.charsetSentinel) {
             for (i: Int in parts.indices) {
                 if (parts[i].startsWith("utf8=")) {
+                    // Percent escapes are case-insensitive, so the sentinel matches in either hex
+                    // case.
                     charset =
-                        when (parts[i]) {
-                            Sentinel.CHARSET.toString() -> StandardCharsets.UTF_8
-                            Sentinel.ISO.toString() -> StandardCharsets.ISO_8859_1
+                        when (parts[i].lowercase()) {
+                            SENTINEL_CHARSET_LOWER -> StandardCharsets.UTF_8
+                            SENTINEL_ISO_LOWER -> StandardCharsets.ISO_8859_1
                             else -> charset
                         }
                     skipIndex = i
@@ -186,28 +199,48 @@ internal object Decoder {
             }
         }
 
+        // Keys whose list or overflow map was built by `combine` here, so later duplicates can
+        // append to it.
+        val combinedKeys = HashSet<String>()
+
         for (i in parts.indices) {
             if (i == skipIndex) continue
 
             val part = parts[i]
-            val bracketEqualsPos = part.indexOf("]=")
-            val pos = if (bracketEqualsPos == -1) part.indexOf('=') else bracketEqualsPos + 1
-            val keySlice = if (pos == -1) part else part.take(pos)
-            // `[]` belongs to the key only when immediately preceding `=`, not in values or bare
-            // keys.
-            val isEmptyBracketKey = pos > 1 && part[pos - 2] == '[' && part[pos - 1] == ']'
 
-            val key: String
+            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens
+            // before the first `=`, or a literal `]=` in the raw input, moves the split point.
+            val equalsPos = part.indexOf('=')
+            val bracketEqualsPos = part.indexOf("]=")
+            val pos =
+                if (
+                    bracketEqualsPos == -1 ||
+                        bracketEqualsPos + 1 == equalsPos ||
+                        (part.lastIndexOf('[', equalsPos) == -1 && !hasLiteralBracketEquals(i))
+                ) {
+                    equalsPos
+                } else {
+                    bracketEqualsPos + 1
+                }
+            val keySlice = if (pos == -1) part else part.take(pos)
+            // `[]` belongs to the key, so look for it at the split point, not anywhere in the
+            // part. A bare `a[]` (no `=`) is an empty-bracket key too.
+            val keyEnd = if (pos == -1) part.length else pos
+            val isEmptyBracketKey = keyEnd > 1 && part[keyEnd - 2] == '[' && part[keyEnd - 1] == ']'
+
+            // A decoder that returns null for the key drops the parameter.
+            var key: String = options.decodeKey(keySlice, charset) ?: continue
+            // These escapes are decoded case-insensitively later, so give each one a single
+            // spelling for `duplicates`.
+            if (options.getDecodeDotInKeys && key.contains("%2e")) {
+                key = key.replace("%2e", "%2E")
+            }
+
             var value: Any?
-            var parsedCommaList = false
 
             if (pos == -1) {
-                // Decode a bare key (no '=') using key-aware decoding
-                key = options.decodeKey(keySlice, charset).orEmpty()
                 value = if (options.strictNullHandling) null else ""
             } else {
-                // Decode the key slice as a key; values decode as values
-                key = options.decodeKey(keySlice, charset).orEmpty()
                 val rawValue = part.substring(pos + 1)
                 val currentListLength =
                     if (
@@ -219,7 +252,6 @@ internal object Decoder {
                         0
                     }
                 val parsedValue = parseListValue(rawValue, options, currentListLength)
-                parsedCommaList = parsedValue is List<*>
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
                         options.decodeValue(v as String?, charset)
@@ -246,29 +278,44 @@ internal object Decoder {
                 value = if (value is Iterable<*>) listOf(value) else value
             }
 
-            // Strict comma limits are checked before splitting. Applying a decoder or wrapping
-            // the result as an append group cannot grow the list at this point.
-            if (parsedCommaList && !options.throwOnLimitExceeded) {
-                val items = value as List<*>
-                if (items.size > options.listLimit) {
-                    value = Utils.combine(emptyList<Any?>(), items, options.listLimit)
-                }
+            // Strict limits on a raw comma group were checked before splitting. What the decoder
+            // returned, or the group wrapped by `[]=`, is checked here, as Node qs does.
+            if (options.comma && value is List<*> && value.size > options.listLimit) {
+                value =
+                    Utils.combine(
+                        emptyList<Any?>(),
+                        value,
+                        options.listLimit,
+                        options.throwOnLimitExceeded,
+                    )
             }
 
             val existing = obj.containsKey(key)
             when {
                 existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
-                    obj[key] =
-                        Utils.combine(
-                            obj[key],
-                            value,
-                            options.listLimit,
-                            options.throwOnLimitExceeded,
-                        )
+                    val current = obj[key]
+                    if (
+                        key !in combinedKeys ||
+                            !Utils.appendInPlace(current, value, options.listLimit)
+                    ) {
+                        // Only a container built here is appended to in place: an overflow map
+                        // that the decoder returned may belong to the caller.
+                        val base =
+                            if (key in combinedKeys) current else Utils.ownedCopyOfOverflow(current)
+                        obj[key] =
+                            Utils.combine(
+                                base,
+                                value,
+                                options.listLimit,
+                                options.throwOnLimitExceeded,
+                            )
+                        combinedKeys.add(key)
+                    }
                 }
 
                 !existing || options.duplicates == Duplicates.LAST -> {
                     obj[key] = value
+                    combinedKeys.remove(key)
                 }
             }
         }
@@ -292,11 +339,19 @@ internal object Decoder {
         valuesParsed: Boolean,
         copyState: Utils.CopyState?,
     ): Any? {
+        val resolvedValue = Utils.resolveReplacement(value, copyState)
         val currentListLength =
             if (chain.isNotEmpty() && chain.last() == "[]") {
                 val parentKey = Utils.parseCanonicalIndex(chain.dropLast(1).joinToString(""))
-                if (parentKey != null && value is List<*> && parentKey < value.size.toLong()) {
-                    when (val entry = value[parentKey.toInt()]) {
+                if (
+                    parentKey != null &&
+                        resolvedValue is List<*> &&
+                        parentKey < resolvedValue.size.toLong()
+                ) {
+                    when (
+                        val entry =
+                            Utils.resolveReplacement(resolvedValue[parentKey.toInt()], copyState)
+                    ) {
                         is List<*> -> entry.size
                         is String -> entry.length
                         else -> 0
@@ -304,7 +359,20 @@ internal object Decoder {
                 } else 0
             } else 0
 
-        var leaf = if (valuesParsed) value else parseListValue(value, options, currentListLength)
+        var leaf =
+            if (valuesParsed) resolvedValue
+            else parseListValue(resolvedValue, options, currentListLength)
+        // Object input splits a comma value here, so an oversized group becomes an overflow map
+        // exactly as string input does.
+        if (leaf !== resolvedValue && leaf is List<*> && leaf.size > options.listLimit) {
+            leaf =
+                Utils.combine(
+                    emptyList<Any?>(),
+                    leaf,
+                    options.listLimit,
+                    options.throwOnLimitExceeded,
+                )
+        }
 
         for (i in chain.size - 1 downTo 0) {
             val root: String = chain[i]
@@ -317,12 +385,32 @@ internal object Decoder {
                             (leaf == "" || (options.strictNullHandling && leaf == null)) ->
                             mutableListOf<Any?>()
 
-                        Utils.isOverflow(leaf) -> leaf
+                        Utils.isOverflow(leaf) || leaf is SingleSlotList -> leaf
+                        leaf is SparseList -> {
+                            if (leaf.size > options.listLimit) {
+                                if (options.throwOnLimitExceeded) {
+                                    throw Utils.listLimitExceeded(options.listLimit)
+                                }
+                                Utils.listToOverflowMap(leaf)
+                            } else if (leaf.origin != null || leaf.isConflict) {
+                                // Detach a promoted/conflict list with ordinary list semantics,
+                                // matching dense `Utils.combine` and Node `[].concat(s)`.
+                                leaf.cloneDetached(preserveConflict = false)
+                            } else {
+                                leaf
+                            }
+                        }
+
                         else -> {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    iterable.map { Utils.copyInputValue(it, copyState) }
+                                    iterable.map {
+                                        Utils.resolveReplacement(
+                                            Utils.copyInputValue(it, copyState),
+                                            copyState,
+                                        )
+                                    }
                                 } else {
                                     leaf
                                 }
@@ -358,10 +446,7 @@ internal object Decoder {
 
                     // Proper list index (e.g., "[3]") and allowed by listLimit -> build a list.
                     isBracketedNumeric && idx < options.listLimit.toLong() -> {
-                        val intIdx = idx.toInt()
-                        val list = MutableList<Any?>(intIdx + 1) { Undefined.Companion() }
-                        list[intIdx] = leaf
-                        obj = list
+                        obj = SingleSlotList(idx.toInt(), leaf)
                     }
 
                     isBracketedNumeric && options.throwOnLimitExceeded -> {
@@ -435,6 +520,7 @@ internal object Decoder {
      * - Dot edge cases:
      *     * leading `.` before a regular segment → bracket notation (e.g., `".a"` becomes `"[a]"`),
      *     * double dots `"a..b"` → the first dot is preserved (`"a.\[b]"`),
+     *     * a dot before a bracket `"a.\[b]"` → the dot is preserved (the key is `"a."`),
      *     * trailing dot `"a."` → trailing '.' is preserved and ignored by the splitter.
      *
      * Examples:
@@ -480,11 +566,9 @@ internal object Decoder {
             }
 
             // Top-level dot: look ahead to decide what to do with it.
-            // Degenerate ".[" → skip the dot so "a.[b]" behaves like "a[b]"
-            i + 1 < s.length && s[i + 1] == '[' -> rewriteTopLevelDots(s, i + 1, depth, sb)
-
-            // Preserve literal dot for "a." (trailing) and for "a..b" (the first dot)
-            i + 1 >= s.length || s[i + 1] == '.' -> {
+            // Preserve the literal dot for "a." (trailing), for "a..b" (the first dot) and for
+            // "a.[b]", which stays `{"a." => {"b" => ...}}` (Node qs 6.17.2).
+            i + 1 >= s.length || s[i + 1] == '.' || s[i + 1] == '[' -> {
                 sb.append('.')
                 rewriteTopLevelDots(s, i + 1, depth, sb)
             }

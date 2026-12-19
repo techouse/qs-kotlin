@@ -15,6 +15,8 @@ import io.github.techouse.qskotlin.models.FunctionFilter
 import io.github.techouse.qskotlin.models.IterableFilter
 import io.github.techouse.qskotlin.models.ValueEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.IdentityHashMap
 
 private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
     when {
@@ -55,10 +57,25 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     }
 
     val decodeFromString = input is String
-    val copyState: Utils.CopyState? = if (!decodeFromString) Utils.CopyState() else null
 
     val tempObj: MutableMap<String, Any?>? =
         if (input is String) Decoder.parseQueryStringValues(input, options) else null
+    // Callback values can be borrowed containers, including cyclic graphs and results of
+    // previous decodes. Give their merges the same ownership and cycle tracking as Map input.
+    val copyState =
+        if (tempObj == null || tempObj.values.any { it is Map<*, *> || it is Iterable<*> })
+            Utils.CopyState()
+        else null
+    if (decodeFromString && tempObj != null && options.hasCustomDecoder && copyState != null) {
+        // Detach custom-decoder Maps and Lists together through one CopyState before either
+        // compaction or merging, preserving aliases, cycles, metadata, and untouched Sets.
+        for (entry in tempObj.entries) {
+            val value = entry.value
+            if (value is Map<*, *> || value is List<*>) {
+                entry.setValue(Utils.copyInputValue(value, copyState))
+            }
+        }
+    }
     val structuredEntries: List<Pair<String, Any?>>? =
         if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
 
@@ -66,11 +83,13 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         val allowDots = options.getAllowDots
         val hasAnyStructuredSyntax = tempObj.keys.any { key -> hasStructuredSyntax(key, allowDots) }
         if (!hasAnyStructuredSyntax) {
-            return Utils.compact(tempObj, options.allowSparseLists)
+            return Utils.compact(tempObj, options.allowSparseLists, copyState)
         }
     }
 
     var obj = mutableMapOf<String, Any?>()
+    // Containers this decode created, which merging may update in place instead of copying again.
+    val owned: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
     val hasEntries =
         if (decodeFromString) tempObj?.isNotEmpty() == true
@@ -139,26 +158,45 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 }
             }
 
-            val parsed = Decoder.parseKeys(key, value, options, decodeFromString, copyState)
+            // An empty key adds nothing. (Its `null` must not be merged as a value.)
+            val parsed =
+                Decoder.parseKeys(key, value, options, decodeFromString, copyState) ?: return
 
-            if (obj.isEmpty() && parsed is MutableMap<*, *>) {
+            // A leading [index] beyond the limit is an overflow list fragment. Merge it
+            // into the root object so later root collisions combine by key instead of
+            // appending to that fragment as though the entire query were a list.
+            if (obj.isEmpty() && parsed is MutableMap<*, *> && !Utils.isOverflow(parsed)) {
                 @Suppress("UNCHECKED_CAST")
                 obj = parsed as MutableMap<String, Any?>
+                owned.add(obj)
                 return
             }
 
-            // Structured-input active-pair cycle guard (post-v6.17.1 safety exception from
-            // 6b64e77, Decision D6); disabled (null) on query-string decodes.
-            val activePairs = if (!decodeFromString) HashSet<Utils.MergePairKey>() else null
+            val activePairs = if (copyState != null) HashSet<Utils.MergePairKey>() else null
             @Suppress("UNCHECKED_CAST")
             obj =
-                Utils.merge(obj, parsed, options, copyState, activePairs)
+                Utils.merge(obj, parsed, options, copyState, activePairs, owned)
                     as MutableMap<String, Any?>
         }
 
         if (decodeFromString) {
-            for ((key, value) in tempObj!!) {
-                processEntry(key, value)
+            // JavaScript visits array-index property names before bracket and dot keys.
+            // Move only the plain names that can collide. A repeated top-level [] can
+            // contribute several positions. Preserve Kotlin order for unrelated keys.
+            val entries = tempObj!!
+            val appendGroup = entries["[]"]
+            val first =
+                entries.keys.filterTo(LinkedHashSet()) { key ->
+                    val index = Utils.parseCanonicalIndex(key)
+                    index != null &&
+                        index < 4_294_967_295L &&
+                        (key in structuredRoots ||
+                            (appendGroup is List<*> && index < appendGroup.size) ||
+                            (appendGroup is Map<*, *> && appendGroup.containsKey(key)))
+                }
+            for (key in first) processEntry(key, entries[key])
+            for ((key, value) in entries) {
+                if (key !in first) processEntry(key, value)
             }
         } else {
             for ((key, value) in structuredEntries!!) {
@@ -248,8 +286,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     val valueEncoder: ValueEncoder? =
         when {
             !options.encode -> null
-            options.getListFormat == ListFormat.COMMA && options.encodeValuesOnly ->
-                options::encodeCommaElement
+            options.getListFormat == ListFormat.COMMA -> options::encodeCommaElement
             else -> options::getEncoder
         }
 
@@ -301,6 +338,9 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     }
 
     val payloadHasText = payload.isNotEmpty()
+    // Nothing was serialized, so there is no prefix and no sentinel either (as in Node qs).
+    if (!payloadHasText) return ""
+
     val out: StringBuilder = StringBuilder()
 
     if (options.addQueryPrefix) {
@@ -314,12 +354,10 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
             // encodeURIComponent('✓')
             StandardCharsets.UTF_8 -> out.append(Sentinel.CHARSET)
         }
-        if (payloadHasText) out.append(options.delimiter.value)
+        out.append(options.delimiter.value)
     }
 
-    if (payloadHasText) {
-        out.append(payload)
-    }
+    out.append(payload)
 
     return out.toString()
 }
