@@ -2,6 +2,8 @@ package io.github.techouse.qskotlin.unit
 
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.encode
+import io.github.techouse.qskotlin.internal.Utils
+import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.enums.ListFormat
@@ -15,6 +17,64 @@ import java.nio.charset.StandardCharsets
 /** Behavior that Node qs 6.17.2 pins with tests only; Kotlin already matches it. */
 class Node6172UpstreamPinsSpec :
     DescribeSpec({
+        // Upstream 33059e1 (after 6.17.2); expected values are Node qs 6.17.2's. Cases that need
+        // options added after 6.17.2, Symbol keys or JavaScript prototype keys are not ported.
+        describe("a key sent both plain and with [] (upstream 33059e1)") {
+            it("combines the spellings in order") {
+                decode("a[]=x&a[]=z&a=y") shouldBe mapOf("a" to listOf("x", "z", "y"))
+                decode("a[]=x&a=y", DecodeOptions(depth = 0)) shouldBe
+                    mapOf("a[]" to "x", "a" to "y")
+                decode("a[]&a=x", DecodeOptions(allowEmptyLists = true)) shouldBe
+                    mapOf("a" to listOf("x"))
+                decode("a[0]=x&a[0][]=y") shouldBe mapOf("a" to listOf("x", listOf("y")))
+                decode("a[]=x&a[][]=y") shouldBe mapOf("a" to listOf("x", "y"))
+                decode("a[][b]=x&a[][b][]=y") shouldBe
+                    mapOf("a" to listOf(mapOf("b" to listOf("x", "y"))))
+                decode("a[]x=v0&a[1]=v1&a[]x[]=v2") shouldBe
+                    mapOf("a" to listOf("v0", "v1", "v2"))
+            }
+
+            it("turns the list into a map for a named sibling") {
+                val expected = mapOf("a" to mapOf("0" to "x", "1" to "y", "b" to "z"))
+                decode("a[]=x&a=y&a[b]=z") shouldBe expected
+                decode("a[]=x&a=y&a.b=z", DecodeOptions(allowDots = true)) shouldBe expected
+            }
+
+            it("writes each value once after a comma group past the limit") {
+                decode("a=x,y&a=z&a[]=w", DecodeOptions(comma = true, listLimit = 1)) shouldBe
+                    mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z", "3" to "w"))
+            }
+
+            it("joins a key the decoder renames with the other spellings") {
+                val renaming =
+                    DecodeOptions(
+                        decoder = { token, charset, kind ->
+                            val decoded = Utils.decode(token, charset)
+                            if (kind == DecodeKind.KEY && decoded == "a[]") "b" else decoded
+                        }
+                    )
+                decode("a[]=1&b=2&b[]=3", renaming) shouldBe mapOf("b" to listOf("1", "2", "3"))
+            }
+
+            it("still throws for another key under strictDepth") {
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode("a[]=x&a=y&b[c][d]=1", DecodeOptions(depth = 1, strictDepth = true))
+                }
+            }
+
+            it("does not mutate a list the decoder returns twice") {
+                val shared = mutableListOf("s")
+                val options =
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") shared else token
+                        }
+                    )
+                decode("a=S&a[]=x&a=S", options) shouldBe mapOf("a" to listOf("s", "s", "x"))
+                shared shouldBe listOf("s")
+            }
+        }
+
         describe("a %20 in text that is not encoded") {
             it("is written as + by RFC1738 and WHATWG") {
                 for (format in listOf(Format.RFC1738, Format.WHATWG)) {
