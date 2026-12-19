@@ -2,11 +2,11 @@ package io.github.techouse.qskotlin.unit
 
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.encode
-import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.enums.ListFormat
+import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
 import io.kotest.assertions.throwables.shouldThrow
@@ -30,8 +30,7 @@ class Node6172UpstreamPinsSpec :
                 decode("a[]=x&a[][]=y") shouldBe mapOf("a" to listOf("x", "y"))
                 decode("a[][b]=x&a[][b][]=y") shouldBe
                     mapOf("a" to listOf(mapOf("b" to listOf("x", "y"))))
-                decode("a[]x=v0&a[1]=v1&a[]x[]=v2") shouldBe
-                    mapOf("a" to listOf("v0", "v1", "v2"))
+                decode("a[]x=v0&a[1]=v1&a[]x[]=v2") shouldBe mapOf("a" to listOf("v0", "v1", "v2"))
             }
 
             it("turns the list into a map for a named sibling") {
@@ -51,7 +50,7 @@ class Node6172UpstreamPinsSpec :
                         decoder = { token, charset, kind ->
                             val decoded = Utils.decode(token, charset)
                             if (kind == DecodeKind.KEY && decoded == "a[]") "b" else decoded
-                        }
+                        },
                     )
                 decode("a[]=1&b=2&b[]=3", renaming) shouldBe mapOf("b" to listOf("1", "2", "3"))
             }
@@ -68,7 +67,7 @@ class Node6172UpstreamPinsSpec :
                     DecodeOptions(
                         decoder = { token, _, kind ->
                             if (kind == DecodeKind.VALUE && token == "S") shared else token
-                        }
+                        },
                     )
                 decode("a=S&a[]=x&a=S", options) shouldBe mapOf("a" to listOf("s", "s", "x"))
                 shared shouldBe listOf("s")
