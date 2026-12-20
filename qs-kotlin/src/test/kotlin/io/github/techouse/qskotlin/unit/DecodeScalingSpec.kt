@@ -61,6 +61,18 @@ class DecodeScalingSpec :
                             }
                         }
                     },
+                "many folded plain and bracket pairs" to
+                    { n ->
+                        val parts = ArrayList<String>(n * 3)
+                        repeat(n) { parts.add("k$it=0") }
+                        repeat(n) { parts.add("k$it[]=1") }
+                        repeat(n) { parts.add("k$it=2") }
+                        parts.joinToString("&")
+                    },
+                "one hot folded plain and bracket pair" to
+                    { n ->
+                        query(n) { if (it % 2 == 0) "a=$it" else "a[]=$it" }
+                    },
             )
 
         for ((name, input) in workloads) {

@@ -69,8 +69,187 @@ class Node6172UpstreamPinsSpec :
                             if (kind == DecodeKind.VALUE && token == "S") shared else token
                         },
                     )
-                decode("a=S&a[]=x&a=S", options) shouldBe mapOf("a" to listOf("s", "s", "x"))
+                // Updated from Node qs 6.17.2 (["s", "s", "x"]) to upstream 0ca5fa89 (["s", "x",
+                // "s"]).
+                decode("a=S&a[]=x&a=S", options) shouldBe mapOf("a" to listOf("s", "x", "s"))
                 shared shouldBe listOf("s")
+            }
+        }
+
+        // Upstream 0ca5fa89 (post-6.17.2): keep input order when plain and [] values share a key.
+        describe("plain and [] values for the same key keep input order (upstream 0ca5fa89)") {
+            it("keeps arrival order for interleaved plain and [] spellings") {
+                decode("a[]=x&a=y&a[]=z") shouldBe mapOf("a" to listOf("x", "y", "z"))
+                decode("a=x&a[]=y&a=z") shouldBe mapOf("a" to listOf("x", "y", "z"))
+                decode("a[]=x&a=y&a[]=z&a[]=w") shouldBe mapOf("a" to listOf("x", "y", "z", "w"))
+                decode("a[]=x&a=y&a[]=z", DecodeOptions(listLimit = 1)) shouldBe
+                    mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z"))
+                decode("a=x&a[]=y&a=z&a=w", DecodeOptions(listLimit = 1)) shouldBe
+                    mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z", "3" to "w"))
+                decode("a[b]=x&a[b][]=y&a[b]=z") shouldBe
+                    mapOf("a" to mapOf("b" to listOf("x", "y", "z")))
+                decode("a[x]&a[x][]&a[x]=", DecodeOptions(strictNullHandling = true)) shouldBe
+                    mapOf("a" to mapOf("x" to listOf(null, null, "")))
+                decode("a=v0&a[]=v1,v2&a=v3", DecodeOptions(comma = true)) shouldBe
+                    mapOf("a" to listOf("v0", listOf("v1", "v2"), "v3"))
+                decode("a=1,2&a[]=x&a=3", DecodeOptions(comma = true)) shouldBe
+                    mapOf("a" to listOf("1", "2", "x", "3"))
+                decode("a[]=1,2&a=x&a[]=3,4", DecodeOptions(comma = true)) shouldBe
+                    mapOf("a" to listOf(listOf("1", "2"), "x", listOf("3", "4")))
+                decode("a=1,2,3&a[]=x&a=y", DecodeOptions(comma = true, listLimit = 2)) shouldBe
+                    mapOf(
+                        "a" to mapOf("0" to "1", "1" to "2", "2" to "3", "3" to "x", "4" to "y"),
+                    )
+                decode("b=x&b[]=y&b=z&=w") shouldBe mapOf("b" to listOf("x", "y", "z"))
+                decode("a.b=x&a.b[]=y&a.b=z", DecodeOptions(allowDots = true)) shouldBe
+                    mapOf("a" to mapOf("b" to listOf("x", "y", "z")))
+                decode(
+                    "a[b%252ec]=x&a[b%252Ec][]=y&a[b%252ec]=z",
+                    DecodeOptions(decodeDotInKeys = true),
+                ) shouldBe mapOf("a" to mapOf("b.c" to listOf("x", "y", "z")))
+                decode("a[]&a=x&a[]=y", DecodeOptions(allowEmptyLists = true)) shouldBe
+                    mapOf("a" to listOf("", "x", "y"))
+                decode(
+                    "a[]&a=x&a[]",
+                    DecodeOptions(allowEmptyLists = true, strictNullHandling = true),
+                ) shouldBe mapOf("a" to listOf(null, "x", null))
+                decode("a=x&a[]=y&a=z", DecodeOptions(listLimit = 0)) shouldBe
+                    mapOf("a" to mapOf("0" to "x", "1" to "y", "2" to "z"))
+                decode("5[]=x&b=1&5=y") shouldBe mapOf("5" to listOf("x", "y"), "b" to "1")
+                decode("a[\u0661]=x&a[\u0661][]=y&a[\u0661]=z") shouldBe
+                    mapOf("a" to mapOf("\u0661" to listOf("x", "y", "z")))
+                // Kotlin treats prototype-named keys and substrings uniformly as ordinary keys.
+                decode("__proto__[]=x&__proto__=y&__proto__[]=z") shouldBe
+                    mapOf("__proto__" to listOf("x", "y", "z"))
+                decode("x__proto__y=1&x__proto__y[]=2&x__proto__y=3") shouldBe
+                    mapOf("x__proto__y" to listOf("1", "2", "3"))
+            }
+
+            it("preserves non-folding controls and survivor key insertion order") {
+                decode("a[]=x&a=y&a[]=z", DecodeOptions(duplicates = Duplicates.FIRST)) shouldBe
+                    mapOf("a" to listOf("x", "z", "y"))
+                decode("a=x&a[]=y&a=z", DecodeOptions(duplicates = Duplicates.LAST)) shouldBe
+                    mapOf("a" to listOf("z", "y"))
+                decode("a=x&a[]=y&a=z", DecodeOptions(parseLists = false)) shouldBe
+                    mapOf("a" to mapOf("0" to listOf("x", "y"), "1" to "z"))
+                decode(
+                    "a[]&a=x",
+                    DecodeOptions(allowEmptyLists = true, strictNullHandling = true),
+                ) shouldBe mapOf("a" to listOf("x"))
+                decode("a[0]=x&a[0][]=y&a[0]=z") shouldBe
+                    mapOf("a" to listOf(listOf("x", "z", "y")))
+                decode("a[01]=x&a[01][]=y&a[01]=z") shouldBe
+                    mapOf("a" to mapOf("01" to listOf("x", "z", "y")))
+                decode("a=w&a[b]=x&a[b][]=y&a[b]=z") shouldBe
+                    mapOf(
+                        "a" to
+                            mapOf(
+                                "0" to "w",
+                                "1" to mapOf("b" to listOf("x", "z")),
+                                "b" to listOf("y"),
+                            ),
+                    )
+                decode("a[b]=x&a[b][]=y&a[b]=z", DecodeOptions(depth = 1)) shouldBe
+                    mapOf("a" to mapOf("b" to mapOf("0" to "x", "1" to "z", "[]" to "y")))
+                decode("a[]=x&a=y&a[]=z&a[b]=w") shouldBe
+                    mapOf("a" to mapOf("0" to "x", "1" to "z", "2" to "y", "b" to "w"))
+                decode("a[][b]=x&a[][b][]=y&a[][b]=z") shouldBe
+                    mapOf("a" to listOf(mapOf("b" to listOf("x", "z", "y"))))
+
+                val r1 = decode("a[]=x&b=1&a=y&a[]=z&c=2")
+                r1.keys.toList() shouldBe listOf("a", "b", "c")
+                r1 shouldBe mapOf("a" to listOf("x", "y", "z"), "b" to "1", "c" to "2")
+
+                val r2 = decode("b=1&a=x&c=2&a[]=y&a=z")
+                r2.keys.toList() shouldBe listOf("b", "a", "c")
+                r2 shouldBe mapOf("b" to "1", "a" to listOf("x", "y", "z"), "c" to "2")
+
+                val multi = decode("p[]=1&q=a&p=2&r=ok&q[]=b&p[]=3&q=c")
+                multi.keys.toList() shouldBe listOf("p", "q", "r")
+                multi shouldBe
+                    mapOf(
+                        "p" to listOf("1", "2", "3"),
+                        "q" to listOf("a", "b", "c"),
+                        "r" to "ok",
+                    )
+            }
+
+            it("handles renaming and numeric decoders, strict errors, and borrowed containers") {
+                val renaming =
+                    DecodeOptions(
+                        decoder = { token, charset, kind ->
+                            val decoded = Utils.decode(token, charset)
+                            if (kind == DecodeKind.KEY && decoded == "x") "a[]" else decoded
+                        },
+                    )
+                decode("a[]=1&a=2&x=3", renaming) shouldBe mapOf("a" to listOf("1", "2", "3"))
+
+                val numeric =
+                    DecodeOptions(
+                        decoder = { token, charset, kind ->
+                            val decoded = Utils.decode(token, charset)
+                            if (kind == DecodeKind.KEY && decoded == "n") 5 else decoded
+                        },
+                    )
+                decode("5[]=x&n=y&5[]=z", numeric) shouldBe mapOf("5" to listOf("x", "y", "z"))
+
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(
+                        "a=x&a[]=y&a=z",
+                        DecodeOptions(listLimit = 2, throwOnLimitExceeded = true),
+                    )
+                }
+                val limitErr =
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "a[]=x&a=y&b[c][d]=1",
+                            DecodeOptions(
+                                depth = 1,
+                                strictDepth = true,
+                                listLimit = 1,
+                                throwOnLimitExceeded = true,
+                            ),
+                        )
+                    }
+                limitErr.message!!.contains("List limit exceeded") shouldBe true
+
+                val depthErr =
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "b[c][d]=1&a[]=x&a=y",
+                            DecodeOptions(
+                                depth = 1,
+                                strictDepth = true,
+                                listLimit = 1,
+                                throwOnLimitExceeded = true,
+                            ),
+                        )
+                    }
+                depthErr.message!!.contains("Input depth exceeded") shouldBe true
+
+                val unmodifiable = java.util.Collections.unmodifiableList(listOf("E"))
+                decode(
+                    "a=S&a[]=x&a=S",
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") unmodifiable else token
+                        },
+                    ),
+                ) shouldBe mapOf("a" to listOf("E", "x", "E"))
+
+                val borrowedOverflow =
+                    decode("a=1,2", DecodeOptions(comma = true, listLimit = 1))["a"]
+                decode(
+                    "a=B&a[]=x&a=y",
+                    DecodeOptions(
+                        listLimit = 1,
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "B") borrowedOverflow
+                            else token
+                        },
+                    ),
+                ) shouldBe mapOf("a" to mapOf("0" to "1", "1" to "2", "2" to "x", "3" to "y"))
+                borrowedOverflow shouldBe mapOf("0" to "1", "1" to "2")
             }
         }
 

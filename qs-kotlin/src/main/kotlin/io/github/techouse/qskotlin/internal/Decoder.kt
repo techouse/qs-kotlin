@@ -137,6 +137,148 @@ internal object Decoder {
      * @throws IndexOutOfBoundsException if the parameter limit is exceeded and
      *   `throwOnLimitExceeded` is true.
      */
+    private class KeyTreeNode {
+        var ends: Int = 0
+        var passes: Int = 0
+        val next: HashMap<String, KeyTreeNode> = HashMap()
+    }
+
+    private fun isBracketedAsciiDigits(segment: String): Boolean {
+        if (segment.length < 3 || segment[0] != '[' || segment[segment.length - 1] != ']') {
+            return false
+        }
+        for (i in 1 until segment.length - 1) {
+            val ch = segment[i]
+            if (ch < '0' || ch > '9') return false
+        }
+        return true
+    }
+
+    private fun combineDuplicateValue(
+        current: Any?,
+        value: Any?,
+        own: Boolean,
+        options: DecodeOptions,
+    ): Any? {
+        if (own && Utils.appendInPlace(current, value, options.listLimit)) {
+            return current
+        }
+        // Only a container built here is appended to in place: an overflow map
+        // that the decoder returned may belong to the caller.
+        val base = if (own) current else Utils.ownedCopyOfOverflow(current)
+        return Utils.combine(base, value, options.listLimit, options.throwOnLimitExceeded)
+    }
+
+    /**
+     * Rebuilds paired plain and `[]` spellings in arrival order under whichever spelling came first
+     * (upstream Node `qs` commit `0ca5fa89`, without JS-only `__proto__` substring exclusion
+     * because Kotlin treats all string keys as data).
+     */
+    private fun foldBracketSpellings(
+        obj: MutableMap<String, Any?>,
+        logKeys: ArrayList<String>,
+        logValues: ArrayList<Any?>,
+        options: DecodeOptions,
+    ) {
+        val keys = ArrayList(obj.keys)
+        val bases = ArrayList<String>()
+        for (key in keys) {
+            if (key.length > 2 && key.endsWith("[]")) {
+                val base = key.substring(0, key.length - 2)
+                if (!base.endsWith("[]") && obj.containsKey(base)) {
+                    bases.add(base)
+                }
+            }
+        }
+        if (bases.isEmpty()) return
+
+        val segmentsOf = HashMap<String, List<String>>(keys.size * 2)
+        val root = KeyTreeNode()
+        try {
+            for (key in keys) {
+                val segments =
+                    splitKeyIntoSegments(
+                        originalKey = key,
+                        allowDots = options.getAllowDots,
+                        maxDepth = options.depth,
+                        strictDepth = options.strictDepth,
+                    )
+                segmentsOf[key] = segments
+                var node = root
+                for (seg in segments) {
+                    var child = node.next[seg]
+                    if (child == null) {
+                        child = KeyTreeNode()
+                        node.next[seg] = child
+                    }
+                    node = child
+                    node.passes++
+                }
+                node.ends++
+            }
+        } catch (_: IndexOutOfBoundsException) {
+            // `strictDepth` throws here; leave keys intact so `parseKeys` throws in original order.
+            return
+        }
+
+        val valsByGroup = LinkedHashMap<String, ArrayList<Any?>>()
+        for (base in bases) {
+            val baseSegments = segmentsOf[base]!!
+            val bracketKey = "$base[]"
+            val bracketSegments = segmentsOf[bracketKey]!!
+            var foldable =
+                bracketSegments.size == baseSegments.size + 1 &&
+                    bracketSegments[baseSegments.size] == "[]" &&
+                    !isBracketedAsciiDigits(baseSegments[baseSegments.size - 1])
+            var node = root
+            if (foldable) {
+                for (s in baseSegments.indices) {
+                    val seg = baseSegments[s]
+                    if (seg == "[]" || (s > 0 && node.ends != 0)) {
+                        foldable = false
+                        break
+                    }
+                    node = node.next[seg]!!
+                }
+            }
+            val bracketVal = obj[bracketKey]
+            if (
+                foldable &&
+                    node.passes == 2 &&
+                    !(options.allowEmptyLists &&
+                        (bracketVal == "" || (options.strictNullHandling && bracketVal == null)))
+            ) {
+                valsByGroup[base] = ArrayList()
+            }
+        }
+        if (valsByGroup.isEmpty()) return
+
+        val firstByGroup = LinkedHashMap<String, String>(valsByGroup.size * 2)
+        for (idx in logKeys.indices) {
+            val entryKey = logKeys[idx]
+            val group =
+                if (entryKey.endsWith("[]")) entryKey.substring(0, entryKey.length - 2)
+                else entryKey
+            val groupVals = valsByGroup[group] ?: continue
+            if (!firstByGroup.containsKey(group)) {
+                firstByGroup[group] = entryKey
+            }
+            groupVals.add(logValues[idx])
+        }
+
+        for ((group, survivor) in firstByGroup) {
+            val vals = valsByGroup[group]!!
+            var folded = vals[0]
+            for (v in 1 until vals.size) {
+                // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
+                folded = combineDuplicateValue(folded, vals[v], own = v > 1, options = options)
+            }
+            val otherKey = if (survivor == group) "$group[]" else group
+            obj.remove(otherKey)
+            obj[survivor] = folded
+        }
+    }
+
     internal fun parseQueryStringValues(
         str: String,
         options: DecodeOptions = DecodeOptions(),
@@ -202,6 +344,11 @@ internal object Decoder {
         // Keys whose list or overflow map was built by `combine` here, so later duplicates can
         // append to it.
         val combinedKeys = HashSet<String>()
+        val trackLog = options.duplicates == Duplicates.COMBINE && options.parseLists
+        val logKeys = if (trackLog) ArrayList<String>() else null
+        val logValues = if (trackLog) ArrayList<Any?>() else null
+        var hasBracketKey = false
+        var hasPair = false
 
         for (i in parts.indices) {
             if (i == skipIndex) continue
@@ -278,6 +425,13 @@ internal object Decoder {
                 value = if (value is Iterable<*>) listOf(value) else value
             }
 
+            // Logged before soft comma-overflow promotion below, since later duplicates grow that
+            // overflow map in place.
+            if (logKeys != null && logValues != null) {
+                logKeys.add(key)
+                logValues.add(value)
+            }
+
             // Strict limits on a raw comma group were checked before splitting. What the decoder
             // returned, or the group wrapped by `[]=`, is checked here, as Node qs does.
             if (options.comma && value is List<*> && value.size > options.listLimit) {
@@ -291,26 +445,25 @@ internal object Decoder {
             }
 
             val existing = obj.containsKey(key)
+            if (logKeys != null && !existing && !hasPair) {
+                if (key.endsWith("[]")) {
+                    hasBracketKey = true
+                    hasPair = obj.containsKey(key.substring(0, key.length - 2))
+                } else if (hasBracketKey) {
+                    hasPair = obj.containsKey("$key[]")
+                }
+            }
             when {
                 existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
                     val current = obj[key]
-                    if (
-                        key !in combinedKeys ||
-                            !Utils.appendInPlace(current, value, options.listLimit)
-                    ) {
-                        // Only a container built here is appended to in place: an overflow map
-                        // that the decoder returned may belong to the caller.
-                        val base =
-                            if (key in combinedKeys) current else Utils.ownedCopyOfOverflow(current)
-                        obj[key] =
-                            Utils.combine(
-                                base,
-                                value,
-                                options.listLimit,
-                                options.throwOnLimitExceeded,
-                            )
-                        combinedKeys.add(key)
-                    }
+                    obj[key] =
+                        combineDuplicateValue(
+                            current,
+                            value,
+                            own = key in combinedKeys,
+                            options = options,
+                        )
+                    combinedKeys.add(key)
                 }
 
                 !existing || options.duplicates == Duplicates.LAST -> {
@@ -318,6 +471,10 @@ internal object Decoder {
                     combinedKeys.remove(key)
                 }
             }
+        }
+
+        if (hasPair && logKeys != null && logValues != null) {
+            foldBracketSpellings(obj, logKeys, logValues, options)
         }
 
         return obj

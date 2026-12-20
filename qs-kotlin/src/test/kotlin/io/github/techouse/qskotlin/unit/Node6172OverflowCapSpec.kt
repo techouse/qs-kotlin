@@ -94,12 +94,27 @@ class Node6172OverflowCapSpec :
                 val rhs = decode("a[$cap]=x&a=y")["a"]
                 val options = returning(rhs, DecodeOptions(listLimit = 1))
 
+                // Upstream 0ca5fa89 folds `a=1`, `a=2`, and `a[]=S` in order before merging, so
+                // `S` spreads after two values with exact 64-bit arithmetic (9007199254740993/994).
                 val merged = decode("a=1&a=2&a[]=S", options)["a"] as Map<*, *>
-                merged[cap] shouldBe "x"
-                merged[past] shouldBe "y"
+                merged["0"] shouldBe "1"
+                merged["1"] shouldBe "2"
+                merged["9007199254740993"] shouldBe "x"
+                merged["9007199254740994"] shouldBe "y"
                 // a later `[]` value still goes after the highest index
                 decode("a=1&a=2&a[]=S&a[]=z", options)["a"] shouldBe
-                    merged + ("9007199254740993" to "z")
+                    merged + ("9007199254740995" to "z")
+                rhs shouldBe mapOf(cap to "x", past to "y")
+
+                // Non-folding merge path (distinct named sibling `a[b]=p` prevents folding):
+                // retains the direct merge-phase guarantee that `cap`/`past` stay at their keys
+                // and a later `[]` appends at 9007199254740993.
+                val nonFolded = decode("a=1&a=2&a[b]=p&a[]=S", options)["a"] as Map<*, *>
+                nonFolded[cap] shouldBe "x"
+                nonFolded[past] shouldBe "y"
+                nonFolded["b"] shouldBe "p"
+                decode("a=1&a=2&a[b]=p&a[]=S&a[]=z", options)["a"] shouldBe
+                    nonFolded + ("9007199254740993" to "z")
             }
         }
     })

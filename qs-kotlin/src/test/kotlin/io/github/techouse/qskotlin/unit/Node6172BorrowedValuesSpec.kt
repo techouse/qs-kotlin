@@ -425,6 +425,11 @@ class Node6172BorrowedValuesSpec :
                 indexedRes["a"] shouldNotBeSameInstanceAs sharedList
                 sharedList shouldBe listOf("first")
 
+                // Upstream 0ca5fa89 folds plain `a` and `a[]` into a new outer list before
+                // CopyState runs, so `a` and `b` hold distinct outer lists while inner shared
+                // references remain aliased and detached from the caller.
+                val innerMap = mutableMapOf<String, Any?>("k" to "v")
+                val sharedWithInner = mutableListOf<Any?>(innerMap)
                 val appendRes =
                     decode(
                         "a=S&b=S&a[]=T",
@@ -432,18 +437,24 @@ class Node6172BorrowedValuesSpec :
                             decoder = { token, _, kind ->
                                 when {
                                     kind != DecodeKind.VALUE -> token
-                                    token == "S" -> sharedList
+                                    token == "S" -> sharedWithInner
                                     else -> token
                                 }
                             },
                         ),
                     )
 
-                appendRes["a"] shouldBe listOf("first", "T")
-                appendRes["b"] shouldBe listOf("first", "T")
-                appendRes["a"] shouldBeSameInstanceAs appendRes["b"]
-                appendRes["a"] shouldNotBeSameInstanceAs sharedList
-                sharedList shouldBe listOf("first")
+                appendRes["a"] shouldBe listOf(mapOf("k" to "v"), "T")
+                appendRes["b"] shouldBe listOf(mapOf("k" to "v"))
+                appendRes["a"] shouldNotBeSameInstanceAs appendRes["b"]
+                appendRes["a"] shouldNotBeSameInstanceAs sharedWithInner
+                appendRes["b"] shouldNotBeSameInstanceAs sharedWithInner
+                val aInner = (appendRes["a"] as List<*>)[0]
+                val bInner = (appendRes["b"] as List<*>)[0]
+                aInner shouldBeSameInstanceAs bInner
+                aInner shouldNotBeSameInstanceAs innerMap
+                sharedWithInner shouldBe listOf(mapOf("k" to "v"))
+                innerMap shouldBe mapOf("k" to "v")
 
                 val convertedToMap =
                     decode(
@@ -486,15 +497,18 @@ class Node6172BorrowedValuesSpec :
                     }
                 }
 
+                // Upstream 0ca5fa89 folds `b` and `b[]` into a fresh outer list before CopyState
+                // runs, so `a` (indexed sparse promotion) and `b` (folded) stay distinct and clean.
                 val sharedList = mutableListOf<Any?>("first")
                 val res =
                     decode(
                         "a=S&b=S&a[40]=x&b[]=y",
                         returning(sharedList, DecodeOptions(listLimit = 100)),
                     )
-                res shouldBe
-                    mapOf("a" to listOf("first", "x", "y"), "b" to listOf("first", "x", "y"))
-                res["a"] shouldBeSameInstanceAs res["b"]
+                res shouldBe mapOf("a" to listOf("first", "x"), "b" to listOf("first", "y"))
+                res["a"] shouldNotBeSameInstanceAs res["b"]
+                res["a"] shouldNotBeSameInstanceAs sharedList
+                res["b"] shouldNotBeSameInstanceAs sharedList
                 sharedList shouldBe listOf("first")
             }
         }
