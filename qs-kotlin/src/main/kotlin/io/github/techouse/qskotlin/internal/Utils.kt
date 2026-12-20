@@ -3991,9 +3991,46 @@ internal object Utils {
         (value is OverflowMap && value.maxIndex >= -1L) ||
             (value is Map<*, *> && overflowMetaTable[value] != null)
 
+    private class DisplacedSlot(val index: Long, val key: String, val value: Any?)
+
+    /**
+     * Finds the live generated slots of [target] that an explicit key in [explicitStringKeys] would
+     * overwrite, in ascending index order. Explicit keys are never canonical indices, so a match is
+     * always a generated key above the safe-integer cap.
+     */
+    private fun findDisplacedSlots(
+        target: Map<*, *>,
+        explicitStringKeys: Set<String>,
+    ): List<DisplacedSlot> {
+        if (explicitStringKeys.isEmpty() || getOverflowGeneratedIndices(target).isNullOrEmpty()) {
+            return emptyList()
+        }
+        val displaced = ArrayList<DisplacedSlot>()
+        fun consider(key: String, value: Any?) {
+            val index = overflowIndex(target, key) ?: return
+            displaced.add(DisplacedSlot(index, key, value))
+        }
+        if (target is IdentityHashMap<*, *> || target is SortedMap<*, *>) {
+            // Keep the exact key reference: identity and comparator lookups need it.
+            for ((key, value) in target) {
+                if (key is String && key in explicitStringKeys) consider(key, value)
+            }
+        } else {
+            for (key in explicitStringKeys) {
+                if (target.containsKey(key)) consider(key, target[key])
+            }
+        }
+        displaced.sortBy { it.index }
+        return displaced
+    }
+
     /**
      * Appends the entries of the overflow map [source] to [target] after [offset], keeping each
      * entry's position relative to the others, and records the new highest index.
+     *
+     * An explicit key of [source] keeps its spelling. When it lands on a live generated slot of
+     * [target], that slot's value moves to the next free index from [offset] instead of being
+     * overwritten. Every destination is planned with checked arithmetic before [target] changes.
      */
     private fun appendOverflow(
         target: MutableMap<Any?, Any?>,
@@ -4002,17 +4039,49 @@ internal object Utils {
     ): MutableMap<Any?, Any?> {
         var result = target
         val entries = source.entries.toList()
-        val occupied =
+        val reserved = HashSet<String>()
+        for (entry in entries) {
+            val key = entry.key
+            if (key is String && overflowIndex(source, key) == null) reserved.add(key)
+        }
+        val displaced = findDisplacedSlots(target, reserved)
+        val targetKeys =
             if (target is IdentityHashMap<*, *> || target is SortedMap<*, *>)
                 buildExactStringKeys(target)
             else target.keys
-        val plan = planShift(source, entries, offset) { it in occupied }
+        val occupied: (String) -> Boolean = { it in reserved || it in targetKeys }
+
+        val relocatedKeys = arrayOfNulls<String>(displaced.size)
+        val relocatedIndices = LongArray(displaced.size)
+        var maxRelocated = -1L
+        var dest = offset
+        for (i in displaced.indices) {
+            var destStr = dest.toString()
+            while (occupied(destStr)) {
+                dest = Math.addExact(dest, 1L)
+                destStr = dest.toString()
+            }
+            reserved.add(destStr)
+            relocatedKeys[i] = destStr
+            relocatedIndices[i] = dest
+            maxRelocated = dest
+        }
+        val plan = planShift(source, entries, offset, occupied)
+
+        for ((i, slot) in displaced.withIndex()) {
+            result.remove(slot.key)
+            invalidateCompactedGeneratedKey(result, slot.key)
+            val destStr = relocatedKeys[i]!!
+            result = putAppendEntry(result, destStr, slot.value, isOverflow = true)
+            recordGeneratedOverflowKey(result, relocatedIndices[i], destStr)
+        }
         for ((i, entry) in entries.withIndex()) {
             val key = plan.keys[i]
             if (key == null) {
                 val previous = result
                 result = putMapEntryGuarded(result, entry.key, entry.value)
                 if (previous !== result) copyMapMetadata(previous, result)
+                invalidateCompactedGeneratedKey(result, entry.key)
                 markNamedOverflow(result)
             } else {
                 result = putAppendEntry(result, key, entry.value, isOverflow = true)
@@ -4021,7 +4090,7 @@ internal object Utils {
                 }
             }
         }
-        updateOverflowMaxIndex(result, plan.maxIndex)
+        updateOverflowMaxIndex(result, maxOf(plan.maxIndex, maxRelocated))
         return result
     }
 
