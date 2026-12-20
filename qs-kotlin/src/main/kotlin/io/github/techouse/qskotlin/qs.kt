@@ -8,6 +8,7 @@ import io.github.techouse.qskotlin.enums.Sentinel
 import io.github.techouse.qskotlin.internal.Decoder
 import io.github.techouse.qskotlin.internal.Encoder
 import io.github.techouse.qskotlin.internal.JsNumber
+import io.github.techouse.qskotlin.internal.SparseList
 import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
@@ -98,24 +99,82 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     if (hasEntries) {
         val structuredRoots =
             if (decodeFromString) {
-                fun leadingStructuredRoot(key: String): String {
+                val entries = tempObj!!
+                val scannedContainers: MutableSet<Any> =
+                    Collections.newSetFromMap(IdentityHashMap())
+                // Highest list length an all-empty `[]` chain may spread over slots 0 until n.
+                var maxDenseEmptyListLen = 0
+
+                fun decodeDots(segment: String): String =
+                    if (options.getDecodeDotInKeys && segment.contains("%2E", ignoreCase = true))
+                        segment.replace("%2E", ".", ignoreCase = true)
+                    else segment
+
+                fun MutableSet<String>.addLeadingStructuredRoots(key: String) {
+                    // Depth errors must surface from parseKeys in input order, not from here.
                     val segments =
                         Decoder.splitKeyIntoSegments(
                             originalKey = key,
                             allowDots = options.getAllowDots,
                             maxDepth = options.depth,
-                            strictDepth = options.strictDepth,
+                            strictDepth = false,
                         )
-                    val first = segments.firstOrNull() ?: return key
-                    if (!first.startsWith('[')) return first
+                    val first =
+                        segments.firstOrNull()
+                            ?: run {
+                                add(key)
+                                return
+                            }
+                    if (!first.startsWith('[')) {
+                        add(first)
+                        return
+                    }
+                    if (first != "[]") {
+                        add(decodeDots(Decoder.stripWrappingBrackets(first)).ifEmpty { "0" })
+                        return
+                    }
+                    // Without list parsing, `[]` is the object key "0".
+                    if (!options.parseLists) {
+                        add("0")
+                        return
+                    }
 
-                    val cleanRoot = Decoder.stripWrappingBrackets(first)
-                    // `[]` parses as a top-level list, which merges through index "0".
-                    return cleanRoot.ifEmpty { "0" }
+                    var m = 0
+                    while (m < segments.size && segments[m] == "[]") m++
+                    if (m < segments.size) {
+                        // `[][n]...` merges into root slot n; anything else into slot "0".
+                        val next = segments[m]
+                        val decodedNext = decodeDots(Decoder.stripWrappingBrackets(next))
+                        val isBracketedNumeric =
+                            Utils.parseCanonicalIndex(decodedNext) != null && next != decodedNext
+                        add(if (isBracketedNumeric) decodedNext else "0")
+                        return
+                    }
+
+                    // An all-empty chain spreads its (combined) value over root slots.
+                    val value = entries[key]
+                    when {
+                        options.allowEmptyLists &&
+                            (value == "" || (options.strictNullHandling && value == null)) -> Unit
+                        value is Map<*, *> && Utils.isOverflow(value) ->
+                            if (scannedContainers.add(value)) {
+                                for (k in value.keys) {
+                                    if (k is String && Utils.parseCanonicalIndex(k) != null) add(k)
+                                }
+                            }
+                        value is SparseList ->
+                            if (scannedContainers.add(value)) {
+                                for (index in value.definedIndices()) add(index.toString())
+                            }
+                        value is List<*> ->
+                            maxDenseEmptyListLen = maxOf(maxDenseEmptyListLen, value.size)
+                        // Scalars, plain Maps and other Iterables (never iterated) fill slot "0".
+                        else -> maxDenseEmptyListLen = maxOf(maxDenseEmptyListLen, 1)
+                    }
                 }
 
                 buildSet {
-                    for (key in tempObj!!.keys) {
+                    for (key in entries.keys) {
                         val bracketIndex = key.indexOf('[').takeIf { it >= 0 } ?: Int.MAX_VALUE
                         val hasPercent = key.indexOf('%') >= 0
                         val dotIndex =
@@ -137,10 +196,16 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                         val splitAt = minOf(bracketIndex, dotIndex, encodedDotIndex)
                         if (splitAt != Int.MAX_VALUE) {
                             if (splitAt == 0) {
-                                add(leadingStructuredRoot(key))
+                                addLeadingStructuredRoots(key)
                             } else {
                                 add(key.substring(0, splitAt))
                             }
+                        }
+                    }
+                    if (maxDenseEmptyListLen > 0) {
+                        for (key in entries.keys) {
+                            val index = Utils.parseCanonicalIndex(key) ?: continue
+                            if (index < maxDenseEmptyListLen) add(key)
                         }
                     }
                 }
@@ -180,20 +245,22 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         }
 
         if (decodeFromString) {
-            // JavaScript visits array-index property names before bracket and dot keys.
-            // Move only the plain names that can collide. A repeated top-level [] can
-            // contribute several positions. Preserve Kotlin order for unrelated keys.
+            // JavaScript visits array-index property names in ascending order before bracket
+            // and dot keys. Move only the plain names that collide with a structured root
+            // (canonical indices are always plain). Preserve Kotlin order for unrelated keys.
             val entries = tempObj!!
-            val appendGroup = entries["[]"]
             val first =
-                entries.keys.filterTo(LinkedHashSet()) { key ->
-                    val index = Utils.parseCanonicalIndex(key)
-                    index != null &&
-                        index < 4_294_967_295L &&
-                        (key in structuredRoots ||
-                            (appendGroup is List<*> && index < appendGroup.size) ||
-                            (appendGroup is Map<*, *> && appendGroup.containsKey(key)))
-                }
+                entries.keys
+                    .mapNotNull { key ->
+                        val index = Utils.parseCanonicalIndex(key)
+                        if (index != null && index < 4_294_967_295L && key in structuredRoots) {
+                            index to key
+                        } else {
+                            null
+                        }
+                    }
+                    .sortedBy { it.first }
+                    .mapTo(LinkedHashSet()) { it.second }
             for (key in first) processEntry(key, entries[key])
             for ((key, value) in entries) {
                 if (key !in first) processEntry(key, value)
