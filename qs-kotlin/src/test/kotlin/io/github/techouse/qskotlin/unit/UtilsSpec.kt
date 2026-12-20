@@ -84,8 +84,9 @@ class UtilsSpec :
                 Utils.encode("foo bar", StandardCharsets.ISO_8859_1) shouldBe "foo%20bar"
                 // parentheses
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1) shouldBe "foo%28bar%29"
+                // Node qs encodes parentheses in iso-8859-1 mode in every format (`escape` does)
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1, Format.RFC1738) shouldBe
-                    "foo(bar)"
+                    "foo%28bar%29"
                 Utils.encode("foo(bar)", StandardCharsets.ISO_8859_1, Format.WHATWG) shouldBe
                     "foo%28bar%29"
             }
@@ -98,7 +99,7 @@ class UtilsSpec :
 
             test("encodes unicode with ISO-8859-1 charset") {
                 Utils.encode("abc 123 💩", StandardCharsets.ISO_8859_1) shouldBe
-                    "abc%20123%20%26%2355357%3B%26%2356489%3B"
+                    "abc%20123%20%26%23128169%3B"
             }
 
             test("encodes unicode with UTF-8 charset") {
@@ -125,9 +126,22 @@ class UtilsSpec :
                 Utils.encode("💩") shouldBe "%F0%9F%92%A9"
             }
 
-            test("encodes emoji with ISO-8859-1 charset") {
-                Utils.encode("💩", StandardCharsets.ISO_8859_1) shouldBe
-                    "%26%2355357%3B%26%2356489%3B"
+            test("encodes emoji with ISO-8859-1 charset as one numeric entity per code point") {
+                Utils.encode("💩", StandardCharsets.ISO_8859_1) shouldBe "%26%23128169%3B"
+                Utils.encode("😀", StandardCharsets.ISO_8859_1) shouldBe "%26%23128512%3B"
+                Utils.encode("a😀b", StandardCharsets.ISO_8859_1) shouldBe "a%26%23128512%3Bb"
+            }
+
+            test("encodes BMP characters outside Latin-1 as one entity in ISO-8859-1") {
+                Utils.encode("☺✓", StandardCharsets.ISO_8859_1) shouldBe
+                    "%26%239786%3B%26%2310003%3B"
+            }
+
+            test("encodes parentheses in ISO-8859-1 mode in every format") {
+                for (format in Format.entries) {
+                    Utils.encode("(x) y", StandardCharsets.ISO_8859_1, format) shouldBe
+                        "%28x%29%20y"
+                }
             }
 
             test("encodes null values") { Utils.encode(null) shouldBe "" }
@@ -169,9 +183,11 @@ class UtilsSpec :
                 Utils.encode("\uD83DX") shouldBe "%EF%BF%BDX"
                 Utils.encode("\uDC00X") shouldBe "%EF%BF%BDX"
                 Utils.encode("\uD83D\uD83D\uDE00") shouldBe "%EF%BF%BD%F0%9F%98%80"
-                // Latin-1 numeric-entity surrogate path remains unchanged
-                Utils.encode("\uD83D", StandardCharsets.ISO_8859_1) shouldBe "%26%2355357%3B"
-                Utils.encode("\uDC00", StandardCharsets.ISO_8859_1) shouldBe "%26%2356320%3B"
+                // A lone surrogate is not a character; ISO-8859-1 mode writes U+FFFD as an entity
+                Utils.encode("\uD83D", StandardCharsets.ISO_8859_1) shouldBe "%26%2365533%3B"
+                Utils.encode("\uDC00", StandardCharsets.ISO_8859_1) shouldBe "%26%2365533%3B"
+                Utils.encode("\uD83D\uD83D\uDE00", StandardCharsets.ISO_8859_1) shouldBe
+                    "%26%2365533%3B%26%23128512%3B"
             }
 
             test("does not split surrogate pairs across segment boundaries") {
@@ -211,7 +227,7 @@ class UtilsSpec :
                 ) shouldBe "*%7E%28%29%40%2F_+%2B%C3%A9%F0%9F%98%80"
                 Format.WHATWG.format(
                     Utils.encode(sample, StandardCharsets.ISO_8859_1, Format.WHATWG),
-                ) shouldBe "*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B"
+                ) shouldBe "*%7E%28%29@/_+%2B%E9%26%23128512%3B"
 
                 // Verify every ASCII byte 0x00..0x7F matches WHATWG
                 // application/x-www-form-urlencoded
@@ -699,8 +715,9 @@ class UtilsSpec :
 
                 val result = Utils.merge(overflow, listOf("d", Undefined(), "e"))
                 val map = result.shouldBeInstanceOf<Utils.OverflowMap>()
-                map shouldBe mapOf("0" to listOf("a", "d"), "1" to "b", "2" to listOf("c", "e"))
-                map.maxIndex shouldBe 2L
+                // occupied slots hold scalars, so qs 6.17.2 appends at the next free indices
+                map shouldBe mapOf("0" to "a", "1" to "b", "2" to "c", "3" to "d", "4" to "e")
+                map.maxIndex shouldBe 4L
             }
 
             test("merge preserves overflow metadata across iterable and map targets") {
@@ -716,8 +733,8 @@ class UtilsSpec :
                 merged.maxIndex shouldBe 1L
 
                 val next = Utils.merge(merged, listOf("z")).shouldBeInstanceOf<Utils.OverflowMap>()
-                next shouldBe mapOf("0" to listOf("x", "z"), "1" to "y")
-                next.maxIndex shouldBe 1L
+                next shouldBe mapOf("0" to "x", "1" to "y", "2" to "z")
+                next.maxIndex shouldBe 2L
             }
 
             test("merge appending only Undefined iterable to overflow map keeps maxIndex") {
@@ -839,9 +856,10 @@ class UtilsSpec :
                 Utils.merge(null, mapOf("b" to "x"), limitTwo) shouldBe
                     listOf(null, mapOf("b" to "x"))
 
-                // null as merge source remains a no-op
+                // null as merge source is a value: no-op without strictMerge, a pair with it
                 val target = mapOf("k" to "v")
-                Utils.merge(target, null) shouldBe target
+                Utils.merge(target, null, DecodeOptions(strictMerge = false)) shouldBe target
+                Utils.merge(target, null) shouldBe listOf(target, null)
                 // null as occupied list element vs absent map key insertion
                 Utils.merge(listOf(null), "y", limitTwo) shouldBe listOf(null, "y")
                 Utils.merge(mapOf("a" to "1"), mapOf("b" to null)) shouldBe
@@ -922,9 +940,13 @@ class UtilsSpec :
 
             test("merges true into null") { Utils.merge(null, true) shouldBe listOf(null, true) }
 
-            test("returns target unchanged when source is null") {
+            test("returns target unchanged when source is null and strictMerge is off") {
                 val target = mapOf("a" to 1)
-                Utils.merge(target, null) shouldBe target
+                Utils.merge(target, null, DecodeOptions(strictMerge = false)) shouldBe target
+            }
+
+            test("pairs a null source with a map target under strictMerge") {
+                Utils.merge(mapOf("a" to 1), null) shouldBe listOf(mapOf("a" to 1), null)
             }
 
             test("merges null into a list") {
@@ -950,7 +972,12 @@ class UtilsSpec :
             }
 
             test("does not add empty-string key when merging scalar into map") {
-                Utils.merge(mapOf("a" to "b"), "") shouldBe mapOf("a" to "b")
+                Utils.merge(mapOf("a" to "b"), "", DecodeOptions(strictMerge = false)) shouldBe
+                    mapOf("a" to "b")
+            }
+
+            test("keeps an empty-string source as a pair with a map target under strictMerge") {
+                Utils.merge(mapOf("a" to "b"), "") shouldBe listOf(mapOf("a" to "b"), "")
             }
 
             test("strictMerge wraps map and scalar in a list by default") {
@@ -1545,24 +1572,48 @@ class UtilsSpec :
                 Utils.interpretNumericEntities("&#+;") shouldBe "&#+;"
             }
 
-            test("out-of-range code points remain unchanged") {
-                // Max valid is 0x10FFFF (1114111). One above should be left as literal.
-                Utils.interpretNumericEntities("&#1114112;") shouldBe "&#1114112;"
+            test("code points above U+10FFFF decode to U+FFFD (Decision A, Node qs 6.17.2)") {
+                // Max valid is 0x10FFFF (1114111). One above is not a code point.
+                Utils.interpretNumericEntities("&#1114112;") shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("&#1114172;") shouldBe "\uFFFD" // not '<'
                 // Max valid boundary 0x10FFFF decodes to surrogate pair
                 Utils.interpretNumericEntities("&#1114111;") shouldBe
                     String(Character.toChars(0x10FFFF))
                 // Leading zeros still decode properly
                 Utils.interpretNumericEntities("&#0;") shouldBe "\u0000"
                 Utils.interpretNumericEntities("&#0000000000000065;") shouldBe "A"
-                // Values that would wrap 32-bit Int must stay literal (D4 / F07)
-                Utils.interpretNumericEntities("&#4294967361;") shouldBe "&#4294967361;"
-                Utils.interpretNumericEntities("&#99999999999999999999;") shouldBe
-                    "&#99999999999999999999;"
+                // Values that would wrap 32-bit Int must not wrap
+                Utils.interpretNumericEntities("&#4294967361;") shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("&#99999999999999999999;") shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("a&#1114112;b&#65;") shouldBe "a\uFFFDbA"
                 val hugeEntity = "&#${"9".repeat(5000)};"
-                Utils.interpretNumericEntities(hugeEntity) shouldBe hugeEntity
+                Utils.interpretNumericEntities(hugeEntity) shouldBe "\uFFFD"
+                Utils.interpretNumericEntities("&#${"0".repeat(5000)}65;") shouldBe "A"
                 // Non-ASCII Unicode digits (Arabic-Indic / fullwidth) must stay literal
                 Utils.interpretNumericEntities("&#\u0666\u0665;") shouldBe "&#\u0666\u0665;"
                 Utils.interpretNumericEntities("&#\uFF16\uFF15;") shouldBe "&#\uFF16\uFF15;"
+            }
+
+            test("a lone surrogate-half entity decodes to U+FFFD") {
+                for (code in listOf(0xD800, 0xDBFF, 0xDC00, 0xDFFF)) {
+                    Utils.interpretNumericEntities("&#$code;") shouldBe "\uFFFD"
+                    Utils.interpretNumericEntities("a&#$code;z") shouldBe "a\uFFFDz"
+                }
+                // a low half first, or a high half not followed by a low half, never pairs
+                Utils.interpretNumericEntities("&#56832;&#55357;") shouldBe "\uFFFD\uFFFD"
+                Utils.interpretNumericEntities("&#56320;&#56320;") shouldBe "\uFFFD\uFFFD"
+                Utils.interpretNumericEntities("&#55357;&#65;") shouldBe "\uFFFDA"
+                Utils.interpretNumericEntities("&#55357;&#1114112;") shouldBe "\uFFFD\uFFFD"
+            }
+
+            test("surrogate-pair entities decode wherever they appear") {
+                val pair = "&#55357;&#56832;" // U+1F600
+                Utils.interpretNumericEntities(pair) shouldBe "\uD83D\uDE00"
+                Utils.interpretNumericEntities("a${pair}b") shouldBe "a\uD83D\uDE00b"
+                Utils.interpretNumericEntities(pair + pair) shouldBe "\uD83D\uDE00\uD83D\uDE00"
+                // an unpaired high half before a pair is U+FFFD, then the pair decodes
+                Utils.interpretNumericEntities("&#55357;$pair") shouldBe "\uFFFD\uD83D\uDE00"
+                Utils.interpretNumericEntities("$pair&#56832;") shouldBe "\uD83D\uDE00\uFFFD"
             }
         }
 
@@ -1655,9 +1706,8 @@ class UtilsSpec :
                 result["b"] shouldBe "2"
             }
 
-            test("merge with source null returns target") {
-                val target = "hello"
-                Utils.merge(target, null) shouldBe "hello"
+            test("merge with source null keeps it as a value (qs 6.17.2)") {
+                Utils.merge("hello", null) shouldBe listOf("hello", null)
             }
         }
 
@@ -1774,11 +1824,13 @@ class UtilsSpec :
                         this["9007199254740992"] = "kept"
                         maxIndex = 9_007_199_254_740_991L
                     }
+                beforeShift["0"] = "zero"
                 val shiftedExplicit =
                     Utils.merge("s", beforeShift).shouldBeInstanceOf<Utils.OverflowMap>()
                 shiftedExplicit shouldBe
                     mapOf(
                         "0" to "s",
+                        "1" to "zero",
                         "9007199254740992" to "kept",
                         "9007199254740993" to "x",
                     )
@@ -1794,10 +1846,16 @@ class UtilsSpec :
                 appended shouldBe mapOf("9007199254740991" to "x", "9007199254740992" to "y")
                 appended.generatedIndices shouldBe setOf(9_007_199_254_740_992L)
 
+                appended["0"] = "zero"
                 val shiftedAppend =
                     Utils.merge("s", appended).shouldBeInstanceOf<Utils.OverflowMap>()
                 shiftedAppend shouldBe
-                    mapOf("0" to "s", "9007199254740992" to "x", "9007199254740993" to "y")
+                    mapOf(
+                        "0" to "s",
+                        "1" to "zero",
+                        "9007199254740992" to "x",
+                        "9007199254740993" to "y",
+                    )
                 shiftedAppend.maxIndex shouldBe 9_007_199_254_740_993L
                 shiftedAppend.generatedIndices shouldBe
                     setOf(9_007_199_254_740_992L, 9_007_199_254_740_993L)
@@ -1813,11 +1871,13 @@ class UtilsSpec :
                             "y",
                         )
                         .shouldBeInstanceOf<Utils.OverflowMap>()
+                explicitAndAppended["0"] = "zero"
                 val shiftedCombo =
                     Utils.merge("s", explicitAndAppended).shouldBeInstanceOf<Utils.OverflowMap>()
                 shiftedCombo shouldBe
                     mapOf(
                         "0" to "s",
+                        "1" to "zero",
                         "9007199254740992" to "kept",
                         "9007199254740993" to "x",
                         "9007199254740994" to "y",
@@ -1832,11 +1892,13 @@ class UtilsSpec :
                         maxIndex = 9_007_199_254_740_991L
                     }
                 val hugeAppended = Utils.merge(hugeOv, "y").shouldBeInstanceOf<Utils.OverflowMap>()
+                hugeAppended["0"] = "zero"
                 val hugeShifted =
                     Utils.merge("s", hugeAppended).shouldBeInstanceOf<Utils.OverflowMap>()
                 hugeShifted shouldBe
                     mapOf(
                         "0" to "s",
+                        "1" to "zero",
                         "9007199254740992" to "x",
                         "9007199254740993" to "y",
                         hugeKey to "big",
@@ -1850,9 +1912,11 @@ class UtilsSpec :
                         maxIndex = penult
                         addGeneratedIndex(penult)
                     }
+                nearLongMax["0"] = "zero"
                 val shiftedMax =
                     Utils.merge("s", nearLongMax).shouldBeInstanceOf<Utils.OverflowMap>()
-                shiftedMax shouldBe mapOf("0" to "s", Long.MAX_VALUE.toString() to "edge")
+                shiftedMax shouldBe
+                    mapOf("0" to "s", "1" to "zero", Long.MAX_VALUE.toString() to "edge")
                 shiftedMax.maxIndex shouldBe Long.MAX_VALUE
             }
 
@@ -1877,10 +1941,12 @@ class UtilsSpec :
                 val reinserted =
                     Utils.merge(ov, mapOf("9007199254740992" to "explicit"))
                         .shouldBeInstanceOf<Utils.OverflowMap>()
+                reinserted["0"] = "zero"
                 val shifted = Utils.merge("s", reinserted).shouldBeInstanceOf<Utils.OverflowMap>()
                 shifted shouldBe
                     mapOf(
                         "0" to "s",
+                        "1" to "zero",
                         "9007199254740992" to "explicit",
                         "9007199254740993" to "x",
                     )
@@ -1895,7 +1961,7 @@ class UtilsSpec :
                         { it.values.remove("y") },
                     )) {
                     val overflow =
-                        decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<
+                        decode("a[0]=zero&a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<
                             MutableMap<String, Any?>,
                         >()
                     remove(overflow) shouldBe true
@@ -1903,7 +1969,12 @@ class UtilsSpec :
 
                     val decoded = decode(linkedMapOf("a" to "s", "[a]" to overflow))
                     decoded["a"] shouldBe
-                        mapOf("0" to "s", key to "explicit", "9007199254740993" to "x")
+                        mapOf(
+                            "0" to "s",
+                            "1" to "zero",
+                            key to "explicit",
+                            "9007199254740993" to "x",
+                        )
                 }
             }
 
@@ -1970,6 +2041,7 @@ class UtilsSpec :
             ) {
                 val baseOv =
                     Utils.OverflowMap().apply {
+                        this["0"] = "zero"
                         this["9007199254740991"] = "x"
                         maxIndex = 9_007_199_254_740_991L
                     }
@@ -1980,12 +2052,12 @@ class UtilsSpec :
 
                 val mergedId =
                     Utils.merge(appended, idExplicit).shouldBeInstanceOf<IdentityHashMap<*, *>>()
-                mergedId.size shouldBe 3
+                mergedId.size shouldBe 4
                 mergedId[explicitKeyRef] shouldBe "kept"
 
                 // Shift 1 with "s1"
                 val shift1 = Utils.merge("s1", mergedId).shouldBeInstanceOf<IdentityHashMap<*, *>>()
-                shift1.size shouldBe 4
+                shift1.size shouldBe 5
                 shift1[explicitKeyRef] shouldBe "kept"
                 shift1.entries.first { it.key == "0" }.value shouldBe "s1"
                 shift1.entries.first { it.key == "9007199254740993" }.value shouldBe "x"
@@ -1994,10 +2066,11 @@ class UtilsSpec :
                 // Shift 2 with "s2" (proves destKeyByEntryPos ref was reused in
                 // resultGeneratedKeyRefs)
                 val shift2 = Utils.merge("s2", shift1).shouldBeInstanceOf<IdentityHashMap<*, *>>()
-                shift2.size shouldBe 5
+                shift2.size shouldBe 6
                 shift2[explicitKeyRef] shouldBe "kept"
                 shift2.entries.first { it.key == "0" }.value shouldBe "s2"
                 shift2.entries.first { it.key == "1" }.value shouldBe "s1"
+                shift2.entries.first { it.key == "2" }.value shouldBe "zero"
                 shift2.entries.first { it.key == "9007199254740994" }.value shouldBe "x"
                 shift2.entries.first { it.key == "9007199254740995" }.value shouldBe "y"
             }
@@ -2039,13 +2112,14 @@ class UtilsSpec :
                 // "022"
                 val numShiftSrc =
                     TreeMap<Any?, Any?>(numCmp).apply {
+                        put("0", "zero")
                         put("21", "x")
                         put("022", "kept")
                     }
                 Utils.setOverflowMeta(numShiftSrc, 21L)
                 val shiftedNum =
                     Utils.merge("s", numShiftSrc).shouldBeInstanceOf<Utils.OverflowMap>()
-                shiftedNum shouldBe mapOf("0" to "s", "22" to "x", "022" to "kept")
+                shiftedNum shouldBe mapOf("0" to "s", "1" to "zero", "22" to "x", "022" to "kept")
                 shiftedNum.maxIndex shouldBe 22L
 
                 // Empty TreeMap with strict Box-only comparator throws CCE on first put("0") and
@@ -2059,7 +2133,8 @@ class UtilsSpec :
                 val shiftedEmptyBox =
                     Utils.merge("s", emptyBoxTree).shouldBeInstanceOf<Utils.OverflowMap>()
                 shiftedEmptyBox shouldBe mapOf("0" to "s")
-                shiftedEmptyBox.maxIndex shouldBe 21L
+                // no key 0 in the source, so the saved index is not shifted (qs 6.17.2)
+                shiftedEmptyBox.maxIndex shouldBe 20L
 
                 // Mixed numeric-comparator + two comparator-distinct equals-equal Box keys shift
                 // widening
@@ -2081,6 +2156,7 @@ class UtilsSpec :
                     }
                 val mixedTree =
                     TreeMap<Any?, Any?>(mixedCmp).apply {
+                        put("0", "zero")
                         put("21", "x")
                         put("022", "kept")
                         put(b1, "first")
@@ -2090,8 +2166,9 @@ class UtilsSpec :
                 val shiftedMixed =
                     Utils.merge("s", mixedTree).shouldBeInstanceOf<Utils.HybridIdentityMap>()
                 Utils.isOverflow(shiftedMixed) shouldBe true
-                shiftedMixed.size shouldBe 5
+                shiftedMixed.size shouldBe 6
                 shiftedMixed["0"] shouldBe "s"
+                shiftedMixed["1"] shouldBe "zero"
                 shiftedMixed["22"] shouldBe "x"
                 shiftedMixed["022"] shouldBe "kept"
                 shiftedMixed[b1] shouldBe "first"
@@ -2475,11 +2552,13 @@ class UtilsSpec :
                         put("first", capOv)
                         put("9007199254740992", "old")
                         maxIndex = 21L
+                        named = true
                     }
                 val liveProvTarget =
                     Utils.OverflowMap().apply {
                         put("first", liveProvSrc)
                         maxIndex = 21L
+                        named = true
                     }
                 val outLiveProv =
                     decode(
@@ -2490,6 +2569,7 @@ class UtilsSpec :
                     )
                 val liveProvA = outLiveProv["a"] as Map<*, *>
                 liveProvA["9007199254740992"] shouldBe listOf("old", "generated")
+                @Suppress("UNCHECKED_CAST") (liveProvA as MutableMap<Any?, Any?>)["0"] = "zero"
                 val shiftedLiveProv = Utils.merge("s", liveProvA) as Map<*, *>
                 shiftedLiveProv["0"] shouldBe "s"
                 shiftedLiveProv["9007199254740993"] shouldBe listOf("old", "generated")
@@ -3016,6 +3096,7 @@ class UtilsSpec :
                 // and a neutral Undefined target preserves both references and maxIndex unchanged.
                 val explicitKey = String("9007199254740992".toCharArray())
                 val idSeed = IdentityHashMap<Any?, Any?>()
+                idSeed["0"] = "zero"
                 idSeed["9007199254740991"] = "base"
                 val idSeedOv =
                     Utils.merge(
@@ -3094,7 +3175,10 @@ class UtilsSpec :
                         val nb = sb.toBigIntegerOrNull()
                         if (na != null && nb != null) na.compareTo(nb) else sa.compareTo(sb)
                     }
-                val ov = decode("a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<Map<*, *>>()
+                val ov =
+                    decode("a[0]=zero&a[9007199254740991]=x&a=y")["a"].shouldBeInstanceOf<
+                        Map<*, *>,
+                    >()
                 val numTreeLeft =
                     TreeMap<Any?, Any?>(bigNumCmp).apply { put("09007199254740992", "explicit") }
 
@@ -3102,6 +3186,7 @@ class UtilsSpec :
                     Utils.merge(numTreeLeft, ov).shouldBeInstanceOf<Utils.OverflowMap>()
                 mergedForward shouldBe
                     mapOf(
+                        "0" to "zero",
                         "09007199254740992" to "explicit",
                         "9007199254740991" to "x",
                         "9007199254740992" to "y",
@@ -3111,6 +3196,7 @@ class UtilsSpec :
                 shiftedForward shouldBe
                     mapOf(
                         "0" to "s",
+                        "1" to "zero",
                         "09007199254740992" to "explicit",
                         "9007199254740992" to "x",
                         "9007199254740993" to "y",
@@ -3123,6 +3209,7 @@ class UtilsSpec :
                     Utils.merge(ov, numTreeRight).shouldBeInstanceOf<Utils.OverflowMap>()
                 mergedReverse shouldBe
                     mapOf(
+                        "0" to "zero",
                         "9007199254740991" to "x",
                         "9007199254740992" to "y",
                         "09007199254740992" to "explicit",
@@ -3132,6 +3219,7 @@ class UtilsSpec :
                 shiftedReverse shouldBe
                     mapOf(
                         "0" to "s",
+                        "1" to "zero",
                         "9007199254740992" to "x",
                         "9007199254740993" to "y",
                         "09007199254740992" to "explicit",
