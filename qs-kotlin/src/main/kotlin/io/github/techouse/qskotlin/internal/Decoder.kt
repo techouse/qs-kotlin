@@ -154,19 +154,30 @@ internal object Decoder {
         return true
     }
 
+    private fun snapshotLazyIterable(value: Any?): Any? {
+        if (value !is Iterable<*> || value is Collection<*>) return value
+        val items = ArrayList<Any?>()
+        for (item in value) {
+            items.add(item)
+        }
+        return items
+    }
+
     private fun combineDuplicateValue(
         current: Any?,
         value: Any?,
         own: Boolean,
         options: DecodeOptions,
     ): Any? {
-        if (own && Utils.appendInPlace(current, value, options.listLimit)) {
-            return current
+        val left = if (own) current else snapshotLazyIterable(current)
+        val right = snapshotLazyIterable(value)
+        if (own && Utils.appendInPlace(left, right, options.listLimit)) {
+            return left
         }
         // Only a container built here is appended to in place: an overflow map
         // that the decoder returned may belong to the caller.
-        val base = if (own) current else Utils.ownedCopyOfOverflow(current)
-        return Utils.combine(base, value, options.listLimit, options.throwOnLimitExceeded)
+        val base = if (own) left else Utils.ownedCopyOfOverflow(left)
+        return Utils.combine(base, right, options.listLimit, options.throwOnLimitExceeded)
     }
 
     /**
@@ -347,6 +358,7 @@ internal object Decoder {
         val trackLog = options.duplicates == Duplicates.COMBINE && options.parseLists
         val logKeys = if (trackLog) ArrayList<String>() else null
         val logValues = if (trackLog) ArrayList<Any?>() else null
+        var lazyFirstLogIndex: HashMap<String, Int>? = null
         var hasBracketKey = false
         var hasPair = false
 
@@ -427,6 +439,7 @@ internal object Decoder {
 
             // Logged before soft comma-overflow promotion below, since later duplicates grow that
             // overflow map in place.
+            val logIdx = logValues?.size ?: -1
             if (logKeys != null && logValues != null) {
                 logKeys.add(key)
                 logValues.add(value)
@@ -455,12 +468,27 @@ internal object Decoder {
             }
             when {
                 existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
-                    val current = obj[key]
+                    val own = key in combinedKeys
+                    var current = obj[key]
+                    if (!own && current is Iterable<*> && current !is Collection<*>) {
+                        current = snapshotLazyIterable(current)
+                        val firstIdx = lazyFirstLogIndex?.remove(key)
+                        if (firstIdx != null && logValues != null) {
+                            logValues[firstIdx] = current
+                        }
+                    }
+                    var incoming = value
+                    if (incoming is Iterable<*> && incoming !is Collection<*>) {
+                        incoming = snapshotLazyIterable(incoming)
+                        if (logValues != null) {
+                            logValues[logIdx] = incoming
+                        }
+                    }
                     obj[key] =
                         combineDuplicateValue(
                             current,
-                            value,
-                            own = key in combinedKeys,
+                            incoming,
+                            own = own,
                             options = options,
                         )
                     combinedKeys.add(key)
@@ -469,6 +497,15 @@ internal object Decoder {
                 !existing || options.duplicates == Duplicates.LAST -> {
                     obj[key] = value
                     combinedKeys.remove(key)
+                    if (logValues != null) {
+                        if (value is Iterable<*> && value !is Collection<*>) {
+                            (lazyFirstLogIndex
+                                ?: HashMap<String, Int>().also { lazyFirstLogIndex = it })[key] =
+                                logIdx
+                        } else {
+                            lazyFirstLogIndex?.remove(key)
+                        }
+                    }
                 }
             }
         }

@@ -88,6 +88,27 @@ class DecodeScalingSpec :
             }
         }
 
+        test("decoding folded constant-size lazy iterables allocates linearly") {
+            val lazyOptions =
+                DecodeOptions(
+                    parameterLimit = 20_000,
+                    listLimit = 20_000,
+                    decoder = { token, _, _ ->
+                        if (token == "S") Iterable { listOf("x").iterator() } else token
+                    },
+                )
+            for (prefix in listOf("b[]=b", "a[]=b")) {
+                val small = prefix + "&a=S".repeat(2_000)
+                val large = prefix + "&a=S".repeat(8_000)
+                repeat(3) { decode(small, lazyOptions) }
+
+                val smallBytes = allocatedBy { decode(small, lazyOptions) }
+                val largeBytes = allocatedBy { decode(large, lazyOptions) }
+
+                (largeBytes.toDouble() / smallBytes) shouldBeLessThan 8.0
+            }
+        }
+
         test("indexed keys still decode to their positions") {
             decode("a[2]=c&a[0]=a&a[1]=b", options) shouldBe mapOf("a" to listOf("a", "b", "c"))
             decode("a[2]=c", options) shouldBe mapOf("a" to listOf("c"))

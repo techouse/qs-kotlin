@@ -14,11 +14,16 @@ import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import java.nio.charset.StandardCharsets
 
-/** Behavior that Node qs 6.17.2 pins with tests only; Kotlin already matches it. */
+/**
+ * Behavior pinned against Node qs 6.17.2 plus explicitly approved post-6.17.2 upstream corrections
+ * (such as 0ca5fa89 arrival-order folding) and documented Kotlin-native exceptions (`__proto__`
+ * ordinary-key folding and single-pass lazy `Iterable` handling).
+ */
 class Node6172UpstreamPinsSpec :
     DescribeSpec({
-        // Upstream 33059e1 (after 6.17.2); expected values are Node qs 6.17.2's. Cases that need
-        // options added after 6.17.2, Symbol keys or JavaScript prototype keys are not ported.
+        // Upstream 33059e1 + 0ca5fa89 (after 6.17.2). Expected values follow Node qs 6.17.2 except
+        // where noted for approved post-6.17.2 behavior or documented Kotlin-native exceptions.
+        // Cases requiring post-6.17.2 options, Symbol keys, or JS prototype guards are omitted.
         describe("a key sent both plain and with [] (upstream 33059e1)") {
             it("combines the spellings in order") {
                 decode("a[]=x&a[]=z&a=y") shouldBe mapOf("a" to listOf("x", "z", "y"))
@@ -250,6 +255,167 @@ class Node6172UpstreamPinsSpec :
                     ),
                 ) shouldBe mapOf("a" to mapOf("0" to "1", "1" to "2", "2" to "x", "3" to "y"))
                 borrowedOverflow shouldBe mapOf("0" to "1", "1" to "2")
+            }
+
+            it(
+                "snapshots one-shot and lazy non-Collection iterables once without losing elements",
+            ) {
+                // First-token one-shot iterable (reproduces Astra Batch 1 High finding).
+                decode(
+                    "a=S&a[]=b&a=t",
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") {
+                                sequenceOf("x").constrainOnce().asIterable()
+                            } else {
+                                token
+                            }
+                        },
+                    ),
+                ) shouldBe mapOf("a" to listOf("x", "b", "t"))
+
+                // Later-token one-shot iterable.
+                decode(
+                    "a=t&a[]=b&a=S",
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") {
+                                sequenceOf("x").constrainOnce().asIterable()
+                            } else {
+                                token
+                            }
+                        },
+                    ),
+                ) shouldBe mapOf("a" to listOf("t", "b", "x"))
+
+                // Fold-only (no ordinary duplicate on `a`) one-shot iterable.
+                decode(
+                    "a=S&a[]=b",
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") {
+                                sequenceOf("x").constrainOnce().asIterable()
+                            } else {
+                                token
+                            }
+                        },
+                    ),
+                ) shouldBe mapOf("a" to listOf("x", "b"))
+
+                // Non-folding control with one-shot iterable (including parseLists = false where
+                // folding log is disabled).
+                decode(
+                    "a=S&b[]=b&a=t",
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") {
+                                sequenceOf("x").constrainOnce().asIterable()
+                            } else {
+                                token
+                            }
+                        },
+                    ),
+                ) shouldBe mapOf("a" to listOf("x", "t"), "b" to listOf("b"))
+                decode(
+                    "a=S&a=t",
+                    DecodeOptions(
+                        parseLists = false,
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") {
+                                sequenceOf("x").constrainOnce().asIterable()
+                            } else {
+                                token
+                            }
+                        },
+                    ),
+                ) shouldBe mapOf("a" to listOf("x", "t"))
+                decode(
+                    "a=t&a=S",
+                    DecodeOptions(
+                        parseLists = false,
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") {
+                                sequenceOf("x").constrainOnce().asIterable()
+                            } else {
+                                token
+                            }
+                        },
+                    ),
+                ) shouldBe mapOf("a" to listOf("t", "x"))
+                decode(
+                    "a=S&a=t",
+                    DecodeOptions(
+                        duplicates = Duplicates.LAST,
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") {
+                                sequenceOf("x").constrainOnce().asIterable()
+                            } else {
+                                token
+                            }
+                        },
+                    ),
+                ) shouldBe mapOf("a" to "t")
+
+                // Repeatable lazy iterable is iterated at most once per combined token and 0 times
+                // when kept uncombined/opaque.
+                var iterations = 0
+                val counted = Iterable {
+                    iterations++
+                    listOf("x").iterator()
+                }
+                val countedOpts =
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "S") counted else token
+                        },
+                    )
+                decode("a=S&a[]=b&a=t", countedOpts) shouldBe mapOf("a" to listOf("x", "b", "t"))
+                iterations shouldBe 1
+
+                iterations = 0
+                decode("a=t&a[]=b&a=S", countedOpts) shouldBe mapOf("a" to listOf("t", "b", "x"))
+                iterations shouldBe 1
+
+                iterations = 0
+                decode("a=S&a[]=b&a=S", countedOpts) shouldBe mapOf("a" to listOf("x", "b", "x"))
+                iterations shouldBe 2
+
+                // Uncombined single-occurrence lazy iterable on another key is not consumed.
+                iterations = 0
+                val uncombined = decode("b=S&a=1&a[]=2&a=3", countedOpts)
+                uncombined["a"] shouldBe listOf("1", "2", "3")
+                (uncombined["b"] === counted) shouldBe true
+                iterations shouldBe 0
+
+                // Raw `[]=` wrapper around a lazy iterable preserves the inner iterable without
+                // consuming it.
+                iterations = 0
+                val wrapped = decode("a[]=S&a=t", countedOpts)
+                val wrappedList = wrapped["a"] as List<*>
+                wrappedList.size shouldBe 2
+                (wrappedList[0] === counted) shouldBe true
+                wrappedList[1] shouldBe "t"
+                iterations shouldBe 0
+
+                // Inner references yielded by a lazy iterable stay intact.
+                val inner = mutableMapOf<String, Any?>("k" to "v")
+                val withInner =
+                    decode(
+                        "a=S&a[]=b&a=t",
+                        DecodeOptions(
+                            decoder = { token, _, kind ->
+                                if (kind == DecodeKind.VALUE && token == "S") {
+                                    sequenceOf<Any?>(inner).constrainOnce().asIterable()
+                                } else {
+                                    token
+                                }
+                            },
+                        ),
+                    )
+                val withInnerList = withInner["a"] as List<*>
+                withInnerList shouldBe listOf(mapOf("k" to "v"), "b", "t")
+                (withInnerList[0] !== inner) shouldBe true
+                inner shouldBe mapOf("k" to "v")
             }
         }
 
