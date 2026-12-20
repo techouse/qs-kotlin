@@ -4025,6 +4025,59 @@ internal object Utils {
     }
 
     /**
+     * Preflights every surviving target key and planned append key against a [SortedMap]'s
+     * comparator before mutating [target], returning `false` when distinct spellings coalesce or
+     * when the comparator rejects a key with a type or null error.
+     */
+    private fun sortedMapAcceptsAppend(
+        target: SortedMap<*, *>,
+        displaced: List<DisplacedSlot>,
+        relocatedKeys: Array<String?>,
+        entries: List<Map.Entry<*, *>>,
+        plan: ShiftPlan,
+    ): Boolean {
+        @Suppress("UNCHECKED_CAST") val cmp = target.comparator() as Comparator<Any?>?
+        val probe = TreeMap<Any?, Any?>(cmp)
+        val displacedRefs =
+            if (displaced.isEmpty()) null
+            else
+                Collections.newSetFromMap(IdentityHashMap<Any?, Boolean>()).apply {
+                    for (slot in displaced) add(slot.key)
+                }
+
+        return try {
+            for (key in target.keys) {
+                if (displacedRefs != null && key in displacedRefs) continue
+                probe[key] = key
+            }
+            for (i in displaced.indices) {
+                val destKey = relocatedKeys[i]!!
+                if (probe.containsKey(destKey)) return false
+                probe[destKey] = destKey
+            }
+            for ((i, entry) in entries.withIndex()) {
+                val plannedKey = plan.keys[i]
+                if (plannedKey == null) {
+                    val key = entry.key
+                    if (probe.containsKey(key)) {
+                        if (probe[key] != key) return false
+                    } else {
+                        probe[key] = key
+                    }
+                } else {
+                    if (probe.containsKey(plannedKey)) return false
+                    probe[plannedKey] = plannedKey
+                }
+            }
+            true
+        } catch (_: ClassCastException) {
+            false
+        } catch (_: NullPointerException) {
+            false
+        }
+    }
+
+    /**
      * Appends the entries of the overflow map [source] to [target] after [offset], keeping each
      * entry's position relative to the others, and records the new highest index.
      *
@@ -4067,6 +4120,16 @@ internal object Utils {
             maxRelocated = dest
         }
         val plan = planShift(source, entries, offset, occupied)
+
+        if (
+            result is SortedMap<*, *> &&
+                !sortedMapAcceptsAppend(result, displaced, relocatedKeys, entries, plan)
+        ) {
+            val widened = LinkedHashMap<Any?, Any?>(target.size + entries.size)
+            for ((key, value) in target) widened[key] = value
+            copyMapMetadata(target, widened)
+            result = widened
+        }
 
         for ((i, slot) in displaced.withIndex()) {
             result.remove(slot.key)

@@ -255,6 +255,7 @@ class StageBM15OverflowCollisionSpec :
                 )
                 val source = overflow(0L, k(1) to "e", "0" to "r0")
                 val result = Utils.combine(target, source, 1) as Map<*, *>
+                result shouldBeSameInstanceAs target
                 result shouldBe mapOf(k(0) to "x", k(1) to "e", k(2) to "y", k(3) to "r0")
                 generated(result) shouldBe setOf(base + 2, base + 3)
                 Utils.getOverflowMaxIndex(result) shouldBe base + 3
@@ -277,6 +278,125 @@ class StageBM15OverflowCollisionSpec :
                     mapOf(k(0) to "x", k(1) to "e", k(2) to "y", k(3) to "r0", null to "n")
                 generated(result) shouldBe setOf(base + 2, base + 3)
                 Utils.getOverflowMaxIndex(result) shouldBe base + 3
+                // Widening happens before mutation, so the original TreeMap stays untouched.
+                target shouldBe mapOf(k(0) to "x", k(1) to "y")
+                generated(target) shouldBe setOf(base + 1)
+            }
+
+            it(
+                "widens before mutating when a TreeMap comparator coalesces explicit and relocated keys",
+            ) {
+                listOf(
+                        "forward" to listOf(k(1) to "e", "0" to "z"),
+                        "reversed" to listOf("0" to "z", k(1) to "e"),
+                    )
+                    .forEach { (_, pairs) ->
+                        val target =
+                            TreeMap<Any?, Any?>(
+                                compareBy { if (it == k(2)) k(1) else it.toString() },
+                            )
+                        target[k(0)] = "x"
+                        target[k(1)] = "y"
+                        @Suppress("UNCHECKED_CAST")
+                        Utils.setOverflowMeta(
+                            target as MutableMap<Any?, Any?>,
+                            base + 1,
+                            linkedSetOf(base + 1),
+                        )
+
+                        val result =
+                            Utils.combine(target, overflow(0L, *pairs.toTypedArray()), 1)
+                                as Map<*, *>
+                        (result is TreeMap<*, *>) shouldBe false
+                        result shouldBe mapOf(k(0) to "x", k(1) to "e", k(2) to "y", k(3) to "z")
+                        generated(result) shouldBe setOf(base + 2, base + 3)
+                        Utils.getOverflowMaxIndex(result) shouldBe base + 3
+                        target shouldBe mapOf(k(0) to "x", k(1) to "y")
+                        generated(target) shouldBe setOf(base + 1)
+
+                        val follow =
+                            Utils.combine(
+                                result,
+                                overflow(-1L, k(1) to "over", k(2) to "e2"),
+                                1,
+                            ) as Map<*, *>
+                        follow shouldBe
+                            mapOf(
+                                k(0) to "x",
+                                k(1) to "over",
+                                k(2) to "e2",
+                                k(3) to "z",
+                                k(4) to "y",
+                            )
+                        generated(follow) shouldBe setOf(base + 3, base + 4)
+                    }
+            }
+
+            it("widens when a TreeMap comparator coalesces surviving, relocated, or shifted keys") {
+                // Incoming explicit key coalesces with a non-displaced surviving generated key.
+                val survivingTarget =
+                    TreeMap<Any?, Any?>(compareBy { if (it == k(2)) k(1) else it.toString() })
+                survivingTarget[k(0)] = "x"
+                survivingTarget[k(2)] = "y"
+                @Suppress("UNCHECKED_CAST")
+                Utils.setOverflowMeta(
+                    survivingTarget as MutableMap<Any?, Any?>,
+                    base + 2,
+                    linkedSetOf(base + 2),
+                )
+                val survivingRes =
+                    Utils.combine(survivingTarget, overflow(-1L, k(1) to "e"), 1) as Map<*, *>
+                (survivingRes is TreeMap<*, *>) shouldBe false
+                survivingRes shouldBe mapOf(k(0) to "x", k(1) to "e", k(2) to "y")
+                generated(survivingRes) shouldBe setOf(base + 2)
+
+                // Relocated slot coalesces with a surviving key (k(2) compares equal to k(0)).
+                val relocTarget =
+                    TreeMap<Any?, Any?>(compareBy { if (it == k(2)) k(0) else it.toString() })
+                relocTarget[k(0)] = "x"
+                relocTarget[k(1)] = "y"
+                @Suppress("UNCHECKED_CAST")
+                Utils.setOverflowMeta(
+                    relocTarget as MutableMap<Any?, Any?>,
+                    base + 1,
+                    linkedSetOf(base + 1),
+                )
+                val relocRes =
+                    Utils.combine(relocTarget, overflow(-1L, k(1) to "e"), 1) as Map<*, *>
+                (relocRes is TreeMap<*, *>) shouldBe false
+                relocRes shouldBe mapOf(k(0) to "x", k(1) to "e", k(2) to "y")
+                generated(relocRes) shouldBe setOf(base + 2)
+
+                // Shifted destination coalesces with a surviving key (k(2) compares equal to k(0)).
+                val shiftTarget =
+                    TreeMap<Any?, Any?>(compareBy { if (it == k(2)) k(0) else it.toString() })
+                shiftTarget[k(0)] = "x"
+                @Suppress("UNCHECKED_CAST")
+                Utils.setOverflowMeta(shiftTarget as MutableMap<Any?, Any?>, base + 1)
+                val shiftRes = Utils.combine(shiftTarget, overflow(0L, "0" to "z"), 1) as Map<*, *>
+                (shiftRes is TreeMap<*, *>) shouldBe false
+                shiftRes shouldBe mapOf(k(0) to "x", k(2) to "z")
+                generated(shiftRes) shouldBe setOf(base + 2)
+
+                // Incompatible key type triggers ClassCastException preflight widening.
+                val castTarget = TreeMap<Any?, Any?>()
+                castTarget[k(0)] = "x"
+                @Suppress("UNCHECKED_CAST")
+                Utils.setOverflowMeta(castTarget as MutableMap<Any?, Any?>, base)
+                val castRes = Utils.combine(castTarget, overflow(-1L, 42 to "num"), 1) as Map<*, *>
+                (castRes is TreeMap<*, *>) shouldBe false
+                castRes shouldBe mapOf(k(0) to "x", 42 to "num")
+
+                // Same explicit key overwrite in a compatible TreeMap stays in place.
+                val sameTarget = TreeMap<Any?, Any?>()
+                sameTarget[k(0)] = "x"
+                sameTarget[k(1)] = "old"
+                @Suppress("UNCHECKED_CAST")
+                Utils.setOverflowMeta(sameTarget as MutableMap<Any?, Any?>, base + 1)
+                val sameRes =
+                    Utils.combine(sameTarget, overflow(-1L, k(1) to "new"), 1) as Map<*, *>
+                sameRes shouldBeSameInstanceAs sameTarget
+                sameRes shouldBe mapOf(k(0) to "x", k(1) to "new")
             }
         }
 
