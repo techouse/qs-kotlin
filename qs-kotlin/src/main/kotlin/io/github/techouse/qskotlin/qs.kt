@@ -152,7 +152,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             if (decodeFromString) {
                 val hasStructuredKeySyntax = hasStructuredSyntax(key, options.getAllowDots)
 
-                if (!hasStructuredKeySyntax && key !in structuredRoots) {
+                if (!hasStructuredKeySyntax && key !in structuredRoots && key !in obj) {
                     obj[key] = value
                     return
                 }
