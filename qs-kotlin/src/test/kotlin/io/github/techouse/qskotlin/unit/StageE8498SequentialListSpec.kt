@@ -8,7 +8,6 @@ import io.github.techouse.qskotlin.models.IterableFilter
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.booleans.shouldBeTrue
-import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
 import java.nio.charset.Charset
 import java.nio.charset.CharsetDecoder
@@ -84,8 +83,8 @@ class StageE8498SequentialListSpec :
                 encoder = { _, _, _ -> "." },
             )
 
-        describe("KT-8498: COMMA preparation traverses non-RandomAccess lists via iterator") {
-            it("makes zero indexed get() calls and one iterator pass on a clean sequential list") {
+        describe("KT-8498: COMMA preparation preserves live reads and identity") {
+            it("uses live indexed reads and preserves the identity of a custom sequential list") {
                 for (n in listOf(1, 200, 1_000)) {
                     val backing = LinkedList<Any?>().apply { repeat(n) { add("x") } }
                     val seq = CountingSequentialList(backing)
@@ -103,9 +102,9 @@ class StageE8498SequentialListSpec :
 
                     out shouldBe "a=."
                     (received === seq).shouldBeTrue()
-                    seq.getCalls shouldBe 0
-                    seq.listIteratorCalls shouldBe 1
-                    seq.nextCalls shouldBe n
+                    seq.getCalls shouldBe 2 * n
+                    seq.listIteratorCalls shouldBe 2 * n
+                    seq.nextCalls shouldBe 2 * n
                 }
             }
 
@@ -117,20 +116,19 @@ class StageE8498SequentialListSpec :
                 seq.nextCalls shouldBe 0
             }
 
-            it("keeps traversal linear without get() when dates change at start, middle, or end") {
+            it("serializes dates at the start, middle, or end of a LinkedList") {
                 val dt = LocalDateTime.of(2026, 1, 2, 3, 4, 5)
                 val inst = Instant.parse("2026-01-02T03:04:05Z")
 
                 for (pos in listOf(0, 100, 199)) {
                     val backing = LinkedList<Any?>().apply { repeat(200) { add("x") } }
                     backing[pos] = if (pos == 100) inst else dt
-                    val seq = CountingSequentialList(backing)
                     val callbacks = mutableListOf<Int>()
 
                     var received: Any? = null
                     val out =
                         encode(
-                            mapOf("a" to listOf(seq)),
+                            mapOf("a" to listOf(backing)),
                             EncodeOptions(
                                 listFormat = ListFormat.COMMA,
                                 encodeValuesOnly = true,
@@ -151,16 +149,11 @@ class StageE8498SequentialListSpec :
                     if (pos == 100) {
                         callbacks shouldBe emptyList()
                         resultList[pos] shouldBe "2026-01-02T03:04:05Z"
-                        seq.listIteratorCalls shouldBe 2
-                        seq.nextCalls shouldBeLessThanOrEqual (200 + pos)
                     } else {
                         callbacks shouldBe listOf(2026)
                         resultList[pos] shouldBe "D2026"
-                        seq.listIteratorCalls shouldBeLessThanOrEqual (if (pos == 0) 2 else 3)
-                        seq.nextCalls shouldBeLessThanOrEqual (200 + pos + 1)
                     }
                     resultList[if (pos == 0) 1 else 0] shouldBe "x"
-                    seq.getCalls shouldBe 0
                 }
             }
 
@@ -405,7 +398,7 @@ class StageE8498SequentialListSpec :
         }
 
         describe("KT-8498: non-COMMA encoding avoids quadratic LinkedList indexing") {
-            it("traverses LinkedList sequentially in INDICES, BRACKETS, and REPEAT without get()") {
+            it("keeps indexed reads for custom lists in INDICES, BRACKETS, and REPEAT") {
                 for (fmt in listOf(ListFormat.INDICES, ListFormat.BRACKETS, ListFormat.REPEAT)) {
                     val backing =
                         LinkedList<Any?>().apply {
@@ -428,8 +421,8 @@ class StageE8498SequentialListSpec :
                             ListFormat.COMMA -> error("unexpected")
                         }
                     out shouldBe expected
-                    seq.getCalls shouldBe 0
-                    seq.listIteratorCalls shouldBe 1
+                    seq.getCalls shouldBe 3
+                    seq.listIteratorCalls shouldBe 3
                     seq.nextCalls shouldBe 3
                 }
             }
@@ -520,8 +513,8 @@ class StageE8498SequentialListSpec :
                         ),
                     )
                 outSorted shouldBe "k[2]=two&k[1]=one&k[0]=zero"
-                seqSorted.getCalls shouldBe 0
-                seqSorted.listIteratorCalls shouldBe 1
+                seqSorted.getCalls shouldBe 3
+                seqSorted.listIteratorCalls shouldBe 3
                 seqSorted.nextCalls shouldBe 3
 
                 // M2: FunctionFilter mutating sorted LinkedList sees live updates and clear()

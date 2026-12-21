@@ -19,6 +19,7 @@ import java.time.LocalDateTime
 import java.util.Collections
 import java.util.ConcurrentModificationException
 import java.util.IdentityHashMap
+import java.util.LinkedList
 
 /** A helper object for encoding data into a query string format. */
 internal object Encoder {
@@ -70,7 +71,7 @@ internal object Encoder {
         var index = 0
         var copy: MutableList<Any?>? = null
 
-        open fun hasNext(callbackEpoch: Int): Boolean = index < source.size
+        fun hasNext(): Boolean = index < source.size
 
         open fun next(callbackEpoch: Int): Any? = source[index]
 
@@ -83,36 +84,23 @@ internal object Encoder {
         }
     }
 
-    private class SequentialJoinFrame(source: List<*>, initialEpoch: Int) : JoinFrame(source) {
-        private var iterator: Iterator<*>? = if (source.isEmpty()) null else source.iterator()
+    private class LinkedListJoinFrame(source: LinkedList<*>, initialEpoch: Int) :
+        JoinFrame(source) {
+        private var iterator: ListIterator<*> = source.listIterator()
         private var current: Any? = null
-        private var epoch: Int = initialEpoch
+        private var epoch = initialEpoch
 
-        override fun hasNext(callbackEpoch: Int): Boolean {
-            if (epoch != callbackEpoch) {
-                if (index >= source.size) {
-                    iterator = null
-                    return false
-                }
-                if (copy == null || source.javaClass != java.util.LinkedList::class.java) {
-                    iterator = source.listIterator(index)
-                    epoch = callbackEpoch
-                }
-                return true
-            }
-            val iter = iterator
-            return iter != null && iter.hasNext()
+        private fun seekAndRead(): Any? {
+            iterator = source.listIterator(index)
+            return iterator.next()
         }
 
         override fun next(callbackEpoch: Int): Any? {
             val item =
                 try {
-                    iterator!!.next()
+                    iterator.next()
                 } catch (_: ConcurrentModificationException) {
-                    val fresh = source.listIterator(index)
-                    iterator = fresh
-                    epoch = callbackEpoch
-                    fresh.next()
+                    seekAndRead()
                 }
             current = item
             epoch = callbackEpoch
@@ -121,29 +109,23 @@ internal object Encoder {
 
         override fun accept(serialized: Any?, callbackEpoch: Int) {
             if (copy == null) {
-                val expected: Any?
-                if (epoch != callbackEpoch) {
-                    if (index >= source.size) {
-                        throw IndexOutOfBoundsException("Index: $index, Size: ${source.size}")
-                    }
-                    val postIter = source.listIterator(index)
-                    expected = postIter.next()
-                    iterator = postIter
-                    epoch = callbackEpoch
-                } else {
-                    expected = current
-                }
-                if (serialized !== expected) {
-                    val prefix = ArrayList<Any?>(source.size)
-                    if (index > 0) {
-                        val prefixIter = source.iterator()
-                        var copied = 0
-                        while (copied < index) {
-                            prefix.add(prefixIter.next())
-                            copied++
+                val expected =
+                    if (epoch == callbackEpoch) current
+                    else {
+                        if (index >= source.size) {
+                            throw IndexOutOfBoundsException("Index: $index, Size: ${source.size}")
+                        }
+                        // A callback or custom child read may have replaced the current slot.
+                        // Revisit its node locally and re-seek only after a structural edit.
+                        try {
+                            val _ = iterator.previous()
+                            iterator.next()
+                        } catch (_: ConcurrentModificationException) {
+                            seekAndRead()
                         }
                     }
-                    copy = prefix
+                if (serialized !== expected) {
+                    copy = ArrayList<Any?>(source.size).apply { addAll(source.subList(0, index)) }
                 }
             }
             copy?.add(serialized)
@@ -155,7 +137,7 @@ internal object Encoder {
     private val trustedJvmListClasses: Set<Class<*>> =
         LinkedHashSet<Class<*>>().apply {
             add(ArrayList::class.java)
-            add(java.util.LinkedList::class.java)
+            add(LinkedList::class.java)
             add(java.util.Arrays.asList<Any?>(null).javaClass)
             add(Collections.singletonList<Any?>(null).javaClass)
             add(Collections.emptyList<Any?>().javaClass)
@@ -172,7 +154,7 @@ internal object Encoder {
 
     private fun isTrustedJvmList(list: List<*>): Boolean =
         list.javaClass == ArrayList::class.java ||
-            list.javaClass == java.util.LinkedList::class.java ||
+            list.javaClass == LinkedList::class.java ||
             list.javaClass in trustedJvmListClasses
 
     /**
@@ -198,7 +180,13 @@ internal object Encoder {
             }
 
         fun createFrame(list: List<*>): JoinFrame =
-            if (list is RandomAccess) JoinFrame(list) else SequentialJoinFrame(list, callbackEpoch)
+            // Unknown lists can mutate during a read or throw from their own iterator.
+            // Keep their live indexed reads and the post-child identity check.
+            if (list is LinkedList<*> && list.javaClass == LinkedList::class.java) {
+                LinkedListJoinFrame(list, callbackEpoch)
+            } else {
+                JoinFrame(list)
+            }
 
         if (value !is List<*>) return leaf(value)
 
@@ -208,7 +196,7 @@ internal object Encoder {
         joining.add(value)
         while (true) {
             val frame = stack.last()
-            if (frame.hasNext(callbackEpoch)) {
+            if (frame.hasNext()) {
                 val item = frame.next(callbackEpoch)
                 if (item is List<*> && joining.add(item)) {
                     if (!isTrustedJvmList(item)) {
@@ -633,8 +621,8 @@ internal object Encoder {
                     frame.objKeys = objKeys
                     frame.adjustedPath = adjustedPath
                     if (
-                        obj is List<*> &&
-                            obj !is RandomAccess &&
+                        obj is LinkedList<*> &&
+                            obj.javaClass == LinkedList::class.java &&
                             obj.isNotEmpty() &&
                             !context.isCommaGenerator &&
                             context.filter !is IterableFilter
@@ -647,7 +635,7 @@ internal object Encoder {
                                 !context.hasCustomEncoder &&
                                 isStandardCharset(context.charset)
                         ) {
-                            // Snapshot sorted non-RandomAccess lists only after sorting completes
+                            // Snapshot the exact LinkedList only after sorting completes
                             // and only when no explicit user callbacks are configured; dropped
                             // before descending into any non-inert child that could run user code.
                             frame.iterableList = obj.toList()
@@ -688,13 +676,12 @@ internal object Encoder {
                                                     Pair(null, true)
                                                 }
                                             } catch (_: ConcurrentModificationException) {
-                                                frame.sequentialListIterator = null
-                                                val index = key as? Int
-                                                val list = obj as List<*>
-                                                if (
-                                                    index != null && index >= 0 && index < list.size
-                                                ) {
-                                                    Pair(list[index], false)
+                                                val index = key as Int
+                                                val list = obj as LinkedList<*>
+                                                if (index < list.size) {
+                                                    val fresh = list.listIterator(index)
+                                                    frame.sequentialListIterator = fresh
+                                                    Pair(fresh.next(), false)
                                                 } else {
                                                     Pair(null, true)
                                                 }
@@ -747,13 +734,7 @@ internal object Encoder {
                         else context.encoder
                     val childContext = context.withEncoder(childEncoder)
 
-                    if (
-                        obj is List<*> &&
-                            obj !is RandomAccess &&
-                            (frame.iterableList != null ||
-                                (frame.sequentialListIterator != null &&
-                                    obj.javaClass != java.util.LinkedList::class.java))
-                    ) {
+                    if (frame.iterableList != null && obj is LinkedList<*>) {
                         val mayRunUserCode =
                             context.filter != null ||
                                 context.serializeDate != null ||
@@ -762,7 +743,6 @@ internal object Encoder {
                                 !isInertEncodeValue(value)
                         if (mayRunUserCode) {
                             frame.iterableList = null
-                            frame.sequentialListIterator = null
                         }
                     }
 
