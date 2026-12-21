@@ -72,7 +72,7 @@ internal object Encoder {
 
         open fun hasNext(callbackEpoch: Int): Boolean = index < source.size
 
-        open fun next(): Any? = source[index]
+        open fun next(callbackEpoch: Int): Any? = source[index]
 
         open fun accept(serialized: Any?, callbackEpoch: Int) {
             if (copy == null && serialized !== source[index]) {
@@ -94,17 +94,28 @@ internal object Encoder {
                     iterator = null
                     return false
                 }
-                iterator = source.listIterator(index)
-                epoch = callbackEpoch
+                if (copy == null || source.javaClass != java.util.LinkedList::class.java) {
+                    iterator = source.listIterator(index)
+                    epoch = callbackEpoch
+                }
                 return true
             }
             val iter = iterator
             return iter != null && iter.hasNext()
         }
 
-        override fun next(): Any? {
-            val item = iterator!!.next()
+        override fun next(callbackEpoch: Int): Any? {
+            val item =
+                try {
+                    iterator!!.next()
+                } catch (_: ConcurrentModificationException) {
+                    val fresh = source.listIterator(index)
+                    iterator = fresh
+                    epoch = callbackEpoch
+                    fresh.next()
+                }
             current = item
+            epoch = callbackEpoch
             return item
         }
 
@@ -175,7 +186,7 @@ internal object Encoder {
         while (true) {
             val frame = stack.last()
             if (frame.hasNext(callbackEpoch)) {
-                val item = frame.next()
+                val item = frame.next(callbackEpoch)
                 if (item is List<*> && joining.add(item)) {
                     stack.add(createFrame(item))
                 } else {
@@ -607,10 +618,12 @@ internal object Encoder {
                         } else if (
                             context.filter == null &&
                                 context.serializeDate == null &&
-                                !context.hasCustomEncoder
+                                !context.hasCustomEncoder &&
+                                isStandardCharset(context.charset)
                         ) {
                             // Snapshot sorted non-RandomAccess lists only after sorting completes
-                            // and only when no user callbacks can mutate the list during iteration.
+                            // and only when no explicit user callbacks are configured; dropped
+                            // before descending into any non-inert child that could run user code.
                             frame.iterableList = obj.toList()
                         }
                     }
@@ -708,6 +721,25 @@ internal object Encoder {
                         else context.encoder
                     val childContext = context.withEncoder(childEncoder)
 
+                    if (
+                        obj is List<*> &&
+                            obj !is RandomAccess &&
+                            (frame.iterableList != null ||
+                                (frame.sequentialListIterator != null &&
+                                    obj.javaClass != java.util.LinkedList::class.java))
+                    ) {
+                        val mayRunUserCode =
+                            context.filter != null ||
+                                context.serializeDate != null ||
+                                context.hasCustomEncoder ||
+                                !isStandardCharset(context.charset) ||
+                                !isInertEncodeValue(value)
+                        if (mayRunUserCode) {
+                            frame.iterableList = null
+                            frame.sequentialListIterator = null
+                        }
+                    }
+
                     frame.phase = Phase.WAIT_CHILD
                     stack.add(
                         Frame(
@@ -737,6 +769,25 @@ internal object Encoder {
             throw IndexOutOfBoundsException("Input depth exceeded depth option of $depth")
         }
     }
+
+    private fun isStandardCharset(charset: Charset): Boolean =
+        charset == StandardCharsets.UTF_8 || charset == StandardCharsets.ISO_8859_1
+
+    private fun isInertEncodeValue(value: Any?): Boolean =
+        value == null ||
+            value is String ||
+            value is Boolean ||
+            value is Byte ||
+            value is Short ||
+            value is Int ||
+            value is Long ||
+            value is Float ||
+            value is Double ||
+            value is Char ||
+            value is ByteArray ||
+            value is Instant ||
+            value is LocalDateTime ||
+            value is Undefined
 
     private fun buildSequenceChildPath(
         adjustedPath: KeyPathNode,

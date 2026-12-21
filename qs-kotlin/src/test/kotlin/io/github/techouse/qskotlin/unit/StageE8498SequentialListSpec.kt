@@ -16,6 +16,7 @@ import java.util.AbstractList
 import java.util.AbstractSequentialList
 import java.util.LinkedList
 import java.util.RandomAccess
+import java.util.concurrent.CopyOnWriteArrayList
 
 private class CountingSequentialList<E>(private val backing: LinkedList<E>) :
     AbstractSequentialList<E>() {
@@ -622,6 +623,312 @@ class StageE8498SequentialListSpec :
                     )
                 outFiltered shouldBe "k[2]=two&k[0]=zero"
                 seqFiltered.listIteratorCalls shouldBe 2
+            }
+
+            it(
+                "reads sorted LinkedList live after child comparator or toString mutates it (M2-R)",
+            ) {
+                for (fmt in listOf(ListFormat.INDICES, ListFormat.BRACKETS, ListFormat.REPEAT)) {
+                    for (enc in listOf(false, true)) {
+                        // 1. Child map comparator sets slot 1
+                        val xsSet =
+                            LinkedList<Any?>(
+                                listOf("a", "b", linkedMapOf("x" to "1", "y" to "2")),
+                            )
+                        val outSet =
+                            encode(
+                                mapOf("k" to xsSet),
+                                EncodeOptions(
+                                    listFormat = fmt,
+                                    encode = enc,
+                                    encodeValuesOnly = true,
+                                    sort = { a, b ->
+                                        if (a is String) {
+                                            xsSet[1] = "UPDATED"
+                                            a.compareTo(b as String)
+                                        } else {
+                                            (b as Int).compareTo(a as Int)
+                                        }
+                                    },
+                                ),
+                            )
+                        val expectedSet =
+                            when (fmt) {
+                                ListFormat.INDICES -> "k[2][x]=1&k[2][y]=2&k[1]=UPDATED&k[0]=a"
+                                ListFormat.BRACKETS -> "k[][x]=1&k[][y]=2&k[]=UPDATED&k[]=a"
+                                ListFormat.REPEAT -> "k[x]=1&k[y]=2&k=UPDATED&k=a"
+                                ListFormat.COMMA -> error("unexpected")
+                            }
+                        outSet shouldBe expectedSet
+
+                        // 2. Child map comparator clears xs
+                        val xsClear =
+                            LinkedList<Any?>(
+                                listOf("a", "b", linkedMapOf("x" to "1", "y" to "2")),
+                            )
+                        val outClear =
+                            encode(
+                                mapOf("k" to xsClear),
+                                EncodeOptions(
+                                    listFormat = fmt,
+                                    encode = enc,
+                                    encodeValuesOnly = true,
+                                    sort = { a, b ->
+                                        if (a is String) {
+                                            xsClear.clear()
+                                            a.compareTo(b as String)
+                                        } else {
+                                            (b as Int).compareTo(a as Int)
+                                        }
+                                    },
+                                ),
+                            )
+                        val expectedClear =
+                            when (fmt) {
+                                ListFormat.INDICES -> "k[2][x]=1&k[2][y]=2"
+                                ListFormat.BRACKETS -> "k[][x]=1&k[][y]=2"
+                                ListFormat.REPEAT -> "k[x]=1&k[y]=2"
+                                ListFormat.COMMA -> error("unexpected")
+                            }
+                        outClear shouldBe expectedClear
+
+                        // 3. Child object toString sets slot 1
+                        val xsToStrSet = LinkedList<Any?>(listOf("a", "b", "c"))
+                        xsToStrSet[2] =
+                            object {
+                                override fun toString(): String {
+                                    xsToStrSet[1] = "UPDATED"
+                                    return "c"
+                                }
+                            }
+                        val outToStrSet =
+                            encode(
+                                mapOf("k" to xsToStrSet),
+                                EncodeOptions(
+                                    listFormat = fmt,
+                                    encode = enc,
+                                    encodeValuesOnly = true,
+                                    sort = { a, b -> (b as Int).compareTo(a as Int) },
+                                ),
+                            )
+                        val expectedToStrSet =
+                            when (fmt) {
+                                ListFormat.INDICES -> "k[2]=c&k[1]=UPDATED&k[0]=a"
+                                ListFormat.BRACKETS -> "k[]=c&k[]=UPDATED&k[]=a"
+                                ListFormat.REPEAT -> "k=c&k=UPDATED&k=a"
+                                ListFormat.COMMA -> error("unexpected")
+                            }
+                        outToStrSet shouldBe expectedToStrSet
+
+                        // 4. Child object toString clears xs
+                        val xsToStrClear = LinkedList<Any?>(listOf("a", "b", "c"))
+                        xsToStrClear[2] =
+                            object {
+                                override fun toString(): String {
+                                    xsToStrClear.clear()
+                                    return "c"
+                                }
+                            }
+                        val outToStrClear =
+                            encode(
+                                mapOf("k" to xsToStrClear),
+                                EncodeOptions(
+                                    listFormat = fmt,
+                                    encode = enc,
+                                    encodeValuesOnly = true,
+                                    sort = { a, b -> (b as Int).compareTo(a as Int) },
+                                ),
+                            )
+                        val expectedToStrClear =
+                            when (fmt) {
+                                ListFormat.INDICES -> "k[2]=c"
+                                ListFormat.BRACKETS -> "k[]=c"
+                                ListFormat.REPEAT -> "k=c"
+                                ListFormat.COMMA -> error("unexpected")
+                            }
+                        outToStrClear shouldBe expectedToStrClear
+                    }
+                }
+            }
+
+            it(
+                "resumes live reads on snapshot-iterator AbstractSequentialList after callbacks (M1-R)",
+            ) {
+                class SnapshotSequentialList(initial: List<Any?>) : AbstractSequentialList<Any?>() {
+                    private val data = CopyOnWriteArrayList<Any?>(initial)
+
+                    override val size: Int
+                        get() = data.size
+
+                    override fun listIterator(index: Int) = data.listIterator(index)
+
+                    override fun removeAt(index: Int) = data.removeAt(index)
+
+                    override fun set(index: Int, element: Any?) = data.set(index, element)
+
+                    override fun clear() = data.clear()
+
+                    override fun add(index: Int, element: Any?) = data.add(index, element)
+                }
+
+                for (fmt in listOf(ListFormat.INDICES, ListFormat.BRACKETS, ListFormat.REPEAT)) {
+                    // 1. removeAt(0)
+                    val xsRemove = SnapshotSequentialList(listOf("a", "b", "c"))
+                    val outRemove =
+                        encode(
+                            mapOf("k" to xsRemove),
+                            EncodeOptions(
+                                listFormat = fmt,
+                                encode = false,
+                                filter =
+                                    FunctionFilter { _, v ->
+                                        if (v == "a") xsRemove.removeAt(0)
+                                        v
+                                    },
+                            ),
+                        )
+                    outRemove shouldBe
+                        when (fmt) {
+                            ListFormat.INDICES -> "k[0]=a&k[1]=c"
+                            ListFormat.BRACKETS -> "k[]=a&k[]=c"
+                            ListFormat.REPEAT -> "k=a&k=c"
+                            ListFormat.COMMA -> error("unexpected")
+                        }
+
+                    // 2. clear()
+                    val xsClear = SnapshotSequentialList(listOf("a", "b", "c"))
+                    val outClear =
+                        encode(
+                            mapOf("k" to xsClear),
+                            EncodeOptions(
+                                listFormat = fmt,
+                                encode = false,
+                                filter =
+                                    FunctionFilter { _, v ->
+                                        if (v == "a") xsClear.clear()
+                                        v
+                                    },
+                            ),
+                        )
+                    outClear shouldBe
+                        when (fmt) {
+                            ListFormat.INDICES -> "k[0]=a"
+                            ListFormat.BRACKETS -> "k[]=a"
+                            ListFormat.REPEAT -> "k=a"
+                            ListFormat.COMMA -> error("unexpected")
+                        }
+
+                    // 3. set(1, "UPDATED")
+                    val xsSet = SnapshotSequentialList(listOf("a", "b", "c"))
+                    val outSet =
+                        encode(
+                            mapOf("k" to xsSet),
+                            EncodeOptions(
+                                listFormat = fmt,
+                                encode = false,
+                                filter =
+                                    FunctionFilter { _, v ->
+                                        if (v == "a") xsSet[1] = "UPDATED"
+                                        v
+                                    },
+                            ),
+                        )
+                    outSet shouldBe
+                        when (fmt) {
+                            ListFormat.INDICES -> "k[0]=a&k[1]=UPDATED&k[2]=c"
+                            ListFormat.BRACKETS -> "k[]=a&k[]=UPDATED&k[]=c"
+                            ListFormat.REPEAT -> "k=a&k=UPDATED&k=c"
+                            ListFormat.COMMA -> error("unexpected")
+                        }
+
+                    // 4. add("tail") keeps initial keys
+                    val xsAdd = SnapshotSequentialList(listOf("a", "b", "c"))
+                    val outAdd =
+                        encode(
+                            mapOf("k" to xsAdd),
+                            EncodeOptions(
+                                listFormat = fmt,
+                                encode = false,
+                                filter =
+                                    FunctionFilter { _, v ->
+                                        if (v == "a") xsAdd.add("tail")
+                                        v
+                                    },
+                            ),
+                        )
+                    outAdd shouldBe
+                        when (fmt) {
+                            ListFormat.INDICES -> "k[0]=a&k[1]=b&k[2]=c"
+                            ListFormat.BRACKETS -> "k[]=a&k[]=b&k[]=c"
+                            ListFormat.REPEAT -> "k=a&k=b&k=c"
+                            ListFormat.COMMA -> error("unexpected")
+                        }
+                }
+
+                // Unsorted SnapshotSequentialList without explicit callbacks also stays live after
+                // toString()
+                val xsToStr = SnapshotSequentialList(listOf("a", "b", "c"))
+                xsToStr[0] =
+                    object {
+                        override fun toString(): String {
+                            xsToStr[1] = "UPDATED"
+                            return "a"
+                        }
+                    }
+                encode(
+                    mapOf("k" to xsToStr),
+                    EncodeOptions(listFormat = ListFormat.INDICES, encode = false),
+                ) shouldBe "k[0]=a&k[1]=UPDATED&k[2]=c"
+            }
+
+            it("traverses dense custom-serialized LocalDateTime LinkedList in linear time (L2)") {
+                val n = 16_000
+                val date = LocalDateTime.of(2026, 1, 2, 3, 4)
+                val dense = LinkedList<Any?>().apply { repeat(n) { add(date) } }
+                var calls = 0
+                val out =
+                    encode(
+                        mapOf("k" to listOf(dense)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encodeValuesOnly = true,
+                            dateSerializer = {
+                                calls++
+                                "D"
+                            },
+                            encoder = { v, _, _ ->
+                                (v as List<*>).size shouldBe n
+                                "."
+                            },
+                        ),
+                    )
+                out shouldBe "k=."
+                calls shouldBe n
+
+                // Structural mutation during dense custom date callback on LinkedList matches
+                // ArrayList exactly
+                fun runMutDense(makeList: () -> MutableList<Any?>): String {
+                    val xs = makeList()
+                    var step = 0
+                    return encode(
+                        mapOf("k" to listOf(xs)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            dateSerializer = {
+                                step++
+                                if (step == 2) {
+                                    xs.add(0, "PREFIX")
+                                }
+                                "D$step"
+                            },
+                        ),
+                    )
+                }
+                val expectedMut = runMutDense { arrayListOf<Any?>(date, date, "tail") }
+                val actualMut = runMutDense { LinkedList<Any?>(listOf(date, date, "tail")) }
+                actualMut shouldBe expectedMut
+                actualMut shouldBe "k=[D1, D2, D3, tail]"
             }
         }
     })
