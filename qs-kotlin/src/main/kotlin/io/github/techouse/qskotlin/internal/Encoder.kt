@@ -83,10 +83,10 @@ internal object Encoder {
         }
     }
 
-    private class SequentialJoinFrame(source: List<*>) : JoinFrame(source) {
+    private class SequentialJoinFrame(source: List<*>, initialEpoch: Int) : JoinFrame(source) {
         private var iterator: Iterator<*>? = if (source.isEmpty()) null else source.iterator()
         private var current: Any? = null
-        private var epoch: Int = 0
+        private var epoch: Int = initialEpoch
 
         override fun hasNext(callbackEpoch: Int): Boolean {
             if (epoch != callbackEpoch) {
@@ -152,6 +152,29 @@ internal object Encoder {
         }
     }
 
+    private val trustedJvmListClasses: Set<Class<*>> =
+        LinkedHashSet<Class<*>>().apply {
+            add(ArrayList::class.java)
+            add(java.util.LinkedList::class.java)
+            add(java.util.Arrays.asList<Any?>(null).javaClass)
+            add(Collections.singletonList<Any?>(null).javaClass)
+            add(Collections.emptyList<Any?>().javaClass)
+            add(emptyList<Any?>().javaClass)
+            try {
+                add(java.util.List.of<Any>().javaClass)
+                add(java.util.List.of<Any>(1).javaClass)
+                add(java.util.List.of<Any>(1, 2).javaClass)
+                add(java.util.List.of<Any>(1, 2, 3).javaClass)
+            } catch (_: LinkageError) {
+                // Android runtimes without JDK 9 List.of
+            }
+        }
+
+    private fun isTrustedJvmList(list: List<*>): Boolean =
+        list.javaClass == ArrayList::class.java ||
+            list.javaClass == java.util.LinkedList::class.java ||
+            list.javaClass in trustedJvmListClasses
+
     /**
      * Serializes the dates inside a nested list the way the comma format joins it, copying a list
      * only when one of its elements changed. It walks with an explicit stack, so deep nesting does
@@ -175,7 +198,7 @@ internal object Encoder {
             }
 
         fun createFrame(list: List<*>): JoinFrame =
-            if (list is RandomAccess) JoinFrame(list) else SequentialJoinFrame(list)
+            if (list is RandomAccess) JoinFrame(list) else SequentialJoinFrame(list, callbackEpoch)
 
         if (value !is List<*>) return leaf(value)
 
@@ -188,6 +211,9 @@ internal object Encoder {
             if (frame.hasNext(callbackEpoch)) {
                 val item = frame.next(callbackEpoch)
                 if (item is List<*> && joining.add(item)) {
+                    if (!isTrustedJvmList(item)) {
+                        callbackEpoch++
+                    }
                     stack.add(createFrame(item))
                 } else {
                     frame.accept(leaf(item), callbackEpoch)
@@ -771,7 +797,7 @@ internal object Encoder {
     }
 
     private fun isStandardCharset(charset: Charset): Boolean =
-        charset == StandardCharsets.UTF_8 || charset == StandardCharsets.ISO_8859_1
+        charset === StandardCharsets.UTF_8 || charset === StandardCharsets.ISO_8859_1
 
     private fun isInertEncodeValue(value: Any?): Boolean =
         value == null ||

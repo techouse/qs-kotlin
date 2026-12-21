@@ -10,6 +10,9 @@ import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.ints.shouldBeLessThanOrEqual
 import io.kotest.matchers.shouldBe
+import java.nio.charset.Charset
+import java.nio.charset.CharsetDecoder
+import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDateTime
 import java.util.AbstractList
@@ -929,6 +932,284 @@ class StageE8498SequentialListSpec :
                 val actualMut = runMutDense { LinkedList<Any?>(listOf(date, date, "tail")) }
                 actualMut shouldBe expectedMut
                 actualMut shouldBe "k=[D1, D2, D3, tail]"
+            }
+
+            it(
+                "invalidates suspended sequential ancestors across untrusted nested child list access (H1-R)",
+            ) {
+                class SnapshotSeqList(initial: List<Any?>) : AbstractSequentialList<Any?>() {
+                    private val data = CopyOnWriteArrayList<Any?>(initial)
+
+                    override val size: Int
+                        get() = data.size
+
+                    override fun listIterator(index: Int) = data.listIterator(index)
+
+                    override fun removeAt(index: Int) = data.removeAt(index)
+
+                    override fun set(index: Int, element: Any?) = data.set(index, element)
+
+                    override fun clear() = data.clear()
+
+                    override fun add(index: Int, element: Any?) = data.add(index, element)
+                }
+
+                class SnapshotLinkedList(initial: List<Any?>) : LinkedList<Any?>(initial) {
+                    override fun iterator(): MutableIterator<Any?> = ArrayList(this).iterator()
+                }
+
+                val d = LocalDateTime.of(2026, 1, 2, 3, 4)
+
+                fun makeChild(action: () -> Unit): List<String> =
+                    object : AbstractList<String>(), RandomAccess {
+                        private var fired = false
+                        override val size: Int = 1
+
+                        override fun get(index: Int): String {
+                            if (index != 0) throw IndexOutOfBoundsException()
+                            if (!fired) {
+                                fired = true
+                                action()
+                            }
+                            return "leaf"
+                        }
+                    }
+
+                // 1. Current-slot replacement with raw LocalDateTime must NOT leak raw date or keep
+                // original identity
+                for (makeParent in
+                    listOf<() -> MutableList<Any?>>(
+                        { LinkedList() },
+                        { SnapshotSeqList(emptyList()) },
+                        { SnapshotLinkedList(emptyList()) },
+                    )) {
+                    val xs = makeParent()
+                    xs.add(makeChild { xs[0] = d })
+                    xs.add("b")
+                    encode(
+                        mapOf("k" to listOf(xs)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            encodeValuesOnly = true,
+                        ),
+                    ) shouldBe "k=[[leaf], b]"
+
+                    val xsEnc = makeParent()
+                    xsEnc.add(makeChild { xsEnc[0] = d })
+                    xsEnc.add("b")
+                    var captured: Any? = null
+                    encode(
+                        mapOf("k" to listOf(xsEnc)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encodeValuesOnly = true,
+                            encoder = { v, _, _ ->
+                                captured = v
+                                "."
+                            },
+                        ),
+                    ) shouldBe "k=."
+                    (captured !== xsEnc).shouldBeTrue()
+                    ((captured as List<*>)[0] !is LocalDateTime).shouldBeTrue()
+
+                    // 2. Child clears parent -> throws IndexOutOfBoundsException before encoder
+                    val xsClear = makeParent()
+                    xsClear.add(makeChild { xsClear.clear() })
+                    xsClear.add("b")
+                    shouldThrow<IndexOutOfBoundsException> {
+                        encode(
+                            mapOf("k" to listOf(xsClear)),
+                            EncodeOptions(
+                                listFormat = ListFormat.COMMA,
+                                encode = false,
+                                encodeValuesOnly = true,
+                            ),
+                        )
+                    }
+
+                    // 3. Child removes slot 0 -> returns copy with only [leaf]
+                    val xsRem = makeParent()
+                    xsRem.add(makeChild { xsRem.removeAt(0) })
+                    xsRem.add("b")
+                    encode(
+                        mapOf("k" to listOf(xsRem)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            encodeValuesOnly = true,
+                        ),
+                    ) shouldBe "k=[[leaf]]"
+
+                    // 4. Child replaces future slot 1 with LocalDateTime -> serializer invoked once
+                    val xsFuture = makeParent()
+                    xsFuture.add(makeChild { xsFuture[1] = d })
+                    xsFuture.add("b")
+                    var futureCalls = 0
+                    encode(
+                        mapOf("k" to listOf(xsFuture)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            encodeValuesOnly = true,
+                            dateSerializer = {
+                                futureCalls++
+                                "D"
+                            },
+                        ),
+                    ) shouldBe "k=[[leaf], D]"
+                    futureCalls shouldBe 1
+
+                    // 5. Child appends LocalDateTime -> serializer invoked once
+                    val xsAppend = makeParent()
+                    xsAppend.add(makeChild { xsAppend.add(d) })
+                    var appendCalls = 0
+                    encode(
+                        mapOf("k" to listOf(xsAppend)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            encodeValuesOnly = true,
+                            dateSerializer = {
+                                appendCalls++
+                                "D"
+                            },
+                        ),
+                    ) shouldBe "k=[[leaf], D]"
+                    appendCalls shouldBe 1
+
+                    // 6. Empty child whose size check mutates parent current slot
+                    val xsEmptyChild = makeParent()
+                    var emptyFired = false
+                    val emptyChild =
+                        object : AbstractList<String>(), RandomAccess {
+                            override val size: Int
+                                get() {
+                                    if (!emptyFired) {
+                                        emptyFired = true
+                                        xsEmptyChild[0] = d
+                                    }
+                                    return 0
+                                }
+
+                            override fun get(index: Int): String = throw IndexOutOfBoundsException()
+                        }
+                    xsEmptyChild.add(emptyChild)
+                    xsEmptyChild.add("b")
+                    encode(
+                        mapOf("k" to listOf(xsEmptyChild)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            encodeValuesOnly = true,
+                        ),
+                    ) shouldBe "k=[[], b]"
+
+                    // 7. Existing copy before untrusted child still sees future-slot replacement
+                    val xsCopyFuture = makeParent()
+                    xsCopyFuture.add(Instant.EPOCH)
+                    xsCopyFuture.add(makeChild { xsCopyFuture[2] = d })
+                    xsCopyFuture.add("tail")
+                    var copyFutureCalls = 0
+                    encode(
+                        mapOf("k" to listOf(xsCopyFuture)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            encodeValuesOnly = true,
+                            dateSerializer = {
+                                copyFutureCalls++
+                                "D"
+                            },
+                        ),
+                    ) shouldBe "k=[1970-01-01T00:00:00Z, [leaf], D]"
+                    copyFutureCalls shouldBe 1
+                }
+            }
+
+            it(
+                "treats same-name custom Charset instances as non-standard in sorted and snapshot guards",
+            ) {
+                class SnapshotSeqList(initial: List<Any?>) : AbstractSequentialList<Any?>() {
+                    private val data = CopyOnWriteArrayList<Any?>(initial)
+
+                    override val size: Int
+                        get() = data.size
+
+                    override fun listIterator(index: Int) = data.listIterator(index)
+
+                    override fun removeAt(index: Int) = data.removeAt(index)
+
+                    override fun set(index: Int, element: Any?) = data.set(index, element)
+
+                    override fun clear() = data.clear()
+
+                    override fun add(index: Int, element: Any?) = data.add(index, element)
+                }
+
+                fun customCharset(base: Charset, onDecode: () -> Unit): Charset =
+                    object : Charset(base.name(), emptyArray()) {
+                        override fun contains(cs: Charset): Boolean = base.contains(cs)
+
+                        override fun newEncoder() = base.newEncoder()
+
+                        override fun newDecoder(): CharsetDecoder {
+                            onDecode()
+                            return base.newDecoder()
+                        }
+                    }
+
+                for (base in listOf(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1)) {
+                    for (enc in listOf(false, true)) {
+                        // Sorted LinkedList cleared by custom Charset.newDecoder on ByteArray
+                        val xsClear = LinkedList<Any?>(listOf("a", "b", byteArrayOf(90)))
+                        val csClear = customCharset(base) { xsClear.clear() }
+                        encode(
+                            mapOf("k" to xsClear),
+                            EncodeOptions(
+                                charset = csClear,
+                                encode = enc,
+                                encodeValuesOnly = true,
+                                listFormat = ListFormat.INDICES,
+                                sort = { a, b -> (b as Int).compareTo(a as Int) },
+                            ),
+                        ) shouldBe "k[2]=Z"
+
+                        // Sorted LinkedList updated by custom Charset.newDecoder on ByteArray
+                        val xsSet = LinkedList<Any?>(listOf("a", "b", byteArrayOf(90)))
+                        val csSet = customCharset(base) { xsSet[1] = "UPDATED" }
+                        encode(
+                            mapOf("k" to xsSet),
+                            EncodeOptions(
+                                charset = csSet,
+                                encode = enc,
+                                encodeValuesOnly = true,
+                                listFormat = ListFormat.INDICES,
+                                sort = { a, b -> (b as Int).compareTo(a as Int) },
+                            ),
+                        ) shouldBe "k[2]=Z&k[1]=UPDATED&k[0]=a"
+
+                        // Unsorted snapshot list with ByteArray first, removing slot 0 on decode
+                        val snapRem = SnapshotSeqList(listOf(byteArrayOf(90), "b", "c"))
+                        var removed = false
+                        val csSnap =
+                            customCharset(base) {
+                                if (!removed) {
+                                    removed = true
+                                    snapRem.removeAt(0)
+                                }
+                            }
+                        encode(
+                            mapOf("k" to snapRem),
+                            EncodeOptions(
+                                charset = csSnap,
+                                encode = enc,
+                                encodeValuesOnly = true,
+                                listFormat = ListFormat.INDICES,
+                            ),
+                        ) shouldBe "k[0]=Z&k[1]=c"
+                    }
+                }
             }
         }
     })
