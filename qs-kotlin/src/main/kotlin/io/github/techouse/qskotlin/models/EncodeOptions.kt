@@ -204,6 +204,12 @@ data class EncodeOptions(
             getEncoder(value, charset, format)
         }
 
+    internal val customDateSerializer: DateSerializer?
+        get() = dateSerializer
+
+    internal val hasCustomEncoder: Boolean
+        get() = encoder != null
+
     /**
      * Serializes a LocalDateTime instance to a String.
      *

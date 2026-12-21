@@ -17,6 +17,7 @@ import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDateTime
 import java.util.Collections
+import java.util.ConcurrentModificationException
 import java.util.IdentityHashMap
 
 /** A helper object for encoding data into a query string format. */
@@ -42,6 +43,7 @@ internal object Encoder {
         val skipNulls: Boolean,
         val encodeDotInKeys: Boolean,
         val encoder: ValueEncoder?,
+        val hasCustomEncoder: Boolean,
         val serializeDate: DateSerializer?,
         val sort: Sorter?,
         val filter: Filter?,
@@ -64,34 +66,65 @@ internal object Encoder {
      */
     private class CommaJoined(val text: String)
 
-    private class JoinFrame(val source: List<*>) {
-        private val randomAccess: Boolean = source is RandomAccess
-        private val iterator: Iterator<*>? =
-            if (randomAccess || source.isEmpty()) null else source.iterator()
-        private var current: Any? = null
+    private open class JoinFrame(val source: List<*>) {
         var index = 0
         var copy: MutableList<Any?>? = null
 
-        fun hasNext(): Boolean = if (iterator != null) iterator.hasNext() else index < source.size
+        open fun hasNext(callbackEpoch: Int): Boolean = index < source.size
 
-        fun next(): Any? {
-            val item = if (iterator != null) iterator.next() else source[index]
+        open fun next(): Any? = source[index]
+
+        open fun accept(serialized: Any?, callbackEpoch: Int) {
+            if (copy == null && serialized !== source[index]) {
+                copy = ArrayList<Any?>(source.size).apply { addAll(source.subList(0, index)) }
+            }
+            copy?.add(serialized)
+            index++
+        }
+    }
+
+    private class SequentialJoinFrame(source: List<*>) : JoinFrame(source) {
+        private var iterator: Iterator<*>? = if (source.isEmpty()) null else source.iterator()
+        private var current: Any? = null
+        private var epoch: Int = 0
+
+        override fun hasNext(callbackEpoch: Int): Boolean {
+            if (epoch != callbackEpoch) {
+                if (index >= source.size) {
+                    iterator = null
+                    return false
+                }
+                iterator = source.listIterator(index)
+                epoch = callbackEpoch
+                return true
+            }
+            val iter = iterator
+            return iter != null && iter.hasNext()
+        }
+
+        override fun next(): Any? {
+            val item = iterator!!.next()
             current = item
             return item
         }
 
-        fun accept(serialized: Any?) {
-            if (copy == null && serialized !== current) {
-                val prefix = ArrayList<Any?>(source.size)
-                if (index > 0) {
-                    if (randomAccess) {
-                        for (i in 0 until index) {
-                            prefix.add(source[i])
-                        }
-                    } else {
-                        if (index > source.size) {
-                            throw IndexOutOfBoundsException("Index: $index, Size: ${source.size}")
-                        }
+        override fun accept(serialized: Any?, callbackEpoch: Int) {
+            if (copy == null) {
+                val expected: Any?
+                if (epoch != callbackEpoch) {
+                    if (index >= source.size) {
+                        throw IndexOutOfBoundsException("Index: $index, Size: ${source.size}")
+                    }
+                    val postIter = source.listIterator(index)
+                    expected = postIter.next()
+                    iterator = postIter
+                    epoch = callbackEpoch
+                } else {
+                    expected = current
+                }
+                if (serialized !== expected) {
+                    val prefix = ArrayList<Any?>(source.size)
+                    if (index > 0) {
                         val prefixIter = source.iterator()
                         var copied = 0
                         while (copied < index) {
@@ -99,8 +132,8 @@ internal object Encoder {
                             copied++
                         }
                     }
+                    copy = prefix
                 }
-                copy = prefix
             }
             copy?.add(serialized)
             current = null
@@ -114,34 +147,46 @@ internal object Encoder {
      * not overflow, and leaves a list that is already being joined as it is.
      */
     private fun serializeJoinedDates(value: Any?, serializeDate: DateSerializer?): Any? {
+        var callbackEpoch = 0
+
         fun leaf(item: Any?): Any? =
             when (item) {
                 is Instant -> item.toString()
-                is LocalDateTime -> serializeDate?.invoke(item) ?: item.toString()
+                is LocalDateTime ->
+                    if (serializeDate != null) {
+                        val serialized = serializeDate.invoke(item)
+                        callbackEpoch++
+                        serialized
+                    } else {
+                        item.toString()
+                    }
                 else -> item
             }
+
+        fun createFrame(list: List<*>): JoinFrame =
+            if (list is RandomAccess) JoinFrame(list) else SequentialJoinFrame(list)
 
         if (value !is List<*>) return leaf(value)
 
         val joining = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         val stack = ArrayDeque<JoinFrame>()
-        stack.add(JoinFrame(value))
+        stack.add(createFrame(value))
         joining.add(value)
         while (true) {
             val frame = stack.last()
-            if (frame.hasNext()) {
+            if (frame.hasNext(callbackEpoch)) {
                 val item = frame.next()
                 if (item is List<*> && joining.add(item)) {
-                    stack.add(JoinFrame(item))
+                    stack.add(createFrame(item))
                 } else {
-                    frame.accept(leaf(item))
+                    frame.accept(leaf(item), callbackEpoch)
                 }
                 continue
             }
             stack.removeLast()
             joining.remove(frame.source)
             val result: Any = frame.copy ?: frame.source
-            stack.lastOrNull()?.accept(result) ?: return result
+            stack.lastOrNull()?.accept(result, callbackEpoch) ?: return result
         }
     }
 
@@ -210,8 +255,7 @@ internal object Encoder {
         var index: Int = 0,
         var adjustedPath: KeyPathNode = path,
         var effectiveCommaLength: Int? = null,
-        var iterableList: List<Any?> = emptyList(),
-        var useIterableList: Boolean = false,
+        var iterableList: List<Any?>? = null,
         var sequentialListIterator: Iterator<*>? = null,
         var trackedObject: Any? = null,
     )
@@ -263,6 +307,7 @@ internal object Encoder {
         charset: Charset = StandardCharsets.UTF_8,
         addQueryPrefix: Boolean = false,
         depth: Int = Int.MAX_VALUE,
+        hasCustomEncoder: Boolean = encoder != null,
     ): Any {
         val prefixValue: String = prefix ?: if (addQueryPrefix) "?" else ""
         val generator: ListFormatGenerator = generateArrayPrefix ?: indicesGenerator
@@ -277,6 +322,7 @@ internal object Encoder {
                 skipNulls = skipNulls,
                 encodeDotInKeys = encodeDotInKeys,
                 encoder = encoder,
+                hasCustomEncoder = hasCustomEncoder,
                 serializeDate = serializeDate,
                 sort = sort,
                 filter = filter,
@@ -445,17 +491,6 @@ internal object Encoder {
 
                     if (obj is Iterable<*> && obj !is List<*>) {
                         frame.iterableList = obj.toList()
-                        frame.useIterableList = true
-                    } else if (
-                        obj is List<*> &&
-                            obj !is RandomAccess &&
-                            obj.isNotEmpty() &&
-                            !context.isCommaGenerator &&
-                            context.filter !is IterableFilter &&
-                            context.sort != null
-                    ) {
-                        frame.iterableList = obj.toList()
-                        frame.useIterableList = true
                     }
 
                     val objKeys: List<Any?> =
@@ -506,7 +541,7 @@ internal object Encoder {
                                     when (obj) {
                                         is Map<*, *> -> obj.keys
                                         is List<*> -> obj.indices
-                                        is Iterable<*> -> frame.iterableList.indices
+                                        is Iterable<*> -> frame.iterableList!!.indices
 
                                         else -> emptyList()
                                     }
@@ -527,7 +562,7 @@ internal object Encoder {
                                 obj is Iterable<*> &&
                                 (frame.effectiveCommaLength
                                     ?: if (obj is Collection<*>) obj.size
-                                    else frame.iterableList.size) == 1
+                                    else frame.iterableList!!.size) == 1
                         )
                             pathForChildren.append("[]")
                         else pathForChildren
@@ -536,7 +571,7 @@ internal object Encoder {
                         if (obj is Iterable<*>) {
                             when (obj) {
                                 is Collection<*> -> obj.isEmpty()
-                                else -> frame.iterableList.isEmpty()
+                                else -> frame.iterableList!!.isEmpty()
                             }
                         } else {
                             false
@@ -560,19 +595,25 @@ internal object Encoder {
 
                     frame.objKeys = objKeys
                     frame.adjustedPath = adjustedPath
-                    frame.sequentialListIterator =
-                        if (
-                            obj is List<*> &&
-                                obj !is RandomAccess &&
-                                obj.isNotEmpty() &&
-                                !context.isCommaGenerator &&
-                                context.filter !is IterableFilter &&
-                                context.sort == null
+                    if (
+                        obj is List<*> &&
+                            obj !is RandomAccess &&
+                            obj.isNotEmpty() &&
+                            !context.isCommaGenerator &&
+                            context.filter !is IterableFilter
+                    ) {
+                        if (context.sort == null) {
+                            frame.sequentialListIterator = obj.iterator()
+                        } else if (
+                            context.filter == null &&
+                                context.serializeDate == null &&
+                                !context.hasCustomEncoder
                         ) {
-                            obj.iterator()
-                        } else {
-                            null
+                            // Snapshot sorted non-RandomAccess lists only after sorting completes
+                            // and only when no user callbacks can mutate the list during iteration.
+                            frame.iterableList = obj.toList()
                         }
+                    }
                     frame.phase = Phase.ITERATE
                     continue
                 }
@@ -601,19 +642,27 @@ internal object Encoder {
                                     is Iterable<*> -> {
                                         val seqIter = frame.sequentialListIterator
                                         if (seqIter != null) {
-                                            if (seqIter.hasNext()) {
-                                                Pair(seqIter.next(), false)
-                                            } else {
-                                                Pair(null, true)
+                                            try {
+                                                if (seqIter.hasNext()) {
+                                                    Pair(seqIter.next(), false)
+                                                } else {
+                                                    Pair(null, true)
+                                                }
+                                            } catch (_: ConcurrentModificationException) {
+                                                frame.sequentialListIterator = null
+                                                val index = key as? Int
+                                                val list = obj as List<*>
+                                                if (
+                                                    index != null && index >= 0 && index < list.size
+                                                ) {
+                                                    Pair(list[index], false)
+                                                } else {
+                                                    Pair(null, true)
+                                                }
                                             }
                                         } else {
                                             val index = key as? Int
-                                            val list =
-                                                if (frame.useIterableList) {
-                                                    frame.iterableList
-                                                } else {
-                                                    obj as List<*>
-                                                }
+                                            val list = frame.iterableList ?: (obj as List<*>)
                                             if (index != null && index >= 0 && index < list.size) {
                                                 Pair(list[index], false)
                                             } else {

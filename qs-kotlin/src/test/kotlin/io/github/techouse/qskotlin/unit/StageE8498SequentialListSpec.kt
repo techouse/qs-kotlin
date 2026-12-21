@@ -3,6 +3,7 @@ package io.github.techouse.qskotlin.unit
 import io.github.techouse.qskotlin.encode
 import io.github.techouse.qskotlin.enums.ListFormat
 import io.github.techouse.qskotlin.models.EncodeOptions
+import io.github.techouse.qskotlin.models.FunctionFilter
 import io.github.techouse.qskotlin.models.IterableFilter
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
@@ -13,7 +14,6 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.util.AbstractList
 import java.util.AbstractSequentialList
-import java.util.ConcurrentModificationException
 import java.util.LinkedList
 import java.util.RandomAccess
 
@@ -147,14 +147,16 @@ class StageE8498SequentialListSpec :
                     if (pos == 100) {
                         callbacks shouldBe emptyList()
                         resultList[pos] shouldBe "2026-01-02T03:04:05Z"
+                        seq.listIteratorCalls shouldBe 2
+                        seq.nextCalls shouldBeLessThanOrEqual (200 + pos)
                     } else {
                         callbacks shouldBe listOf(2026)
                         resultList[pos] shouldBe "D2026"
+                        seq.listIteratorCalls shouldBeLessThanOrEqual (if (pos == 0) 2 else 3)
+                        seq.nextCalls shouldBeLessThanOrEqual (200 + pos + 1)
                     }
                     resultList[if (pos == 0) 1 else 0] shouldBe "x"
                     seq.getCalls shouldBe 0
-                    seq.listIteratorCalls shouldBe (if (pos == 0) 1 else 2)
-                    seq.nextCalls shouldBeLessThanOrEqual (200 + pos)
                 }
             }
 
@@ -171,7 +173,7 @@ class StageE8498SequentialListSpec :
                     LinkedList<Any?>().apply {
                         add(d1)
                         add(inner)
-                        add(listOf(d3))
+                        add(arrayListOf<Any?>(d3))
                     }
                 val seenYears = mutableListOf<Int>()
                 val out =
@@ -207,10 +209,176 @@ class StageE8498SequentialListSpec :
 
                 (received === ra).shouldBeTrue()
                 ra.iteratorCalls shouldBe 0
-                ra.getCalls shouldBe 200
+                ra.getCalls shouldBe 400
             }
 
-            it("preserves cyclic LinkedList rendering and fail-fast/exception semantics") {
+            it(
+                "preserves exact parent H1/M1 post-callback bounds, identity, and live mutation semantics for LinkedList and ArrayList",
+            ) {
+                val d1 = LocalDateTime.of(2026, 1, 2, 3, 4)
+                val d2 = LocalDateTime.of(2027, 1, 2, 3, 4)
+
+                fun factories(): List<Pair<String, (List<Any?>) -> MutableList<Any?>>> =
+                    listOf(
+                        "LinkedList" to { items -> LinkedList(items) },
+                        "ArrayList" to { items -> ArrayList(items) },
+                        "CountingSequentialList" to
+                            { items ->
+                                CountingSequentialList(LinkedList(items))
+                            },
+                    )
+
+                for ((_, make) in factories()) {
+                    // H1: ["x", d] removing first or last throws IndexOutOfBoundsException (never
+                    // leaks raw date)
+                    val rmFirst = make(listOf("x", d1))
+                    shouldThrow<IndexOutOfBoundsException> {
+                        encode(
+                            mapOf("k" to listOf(rmFirst)),
+                            EncodeOptions(
+                                listFormat = ListFormat.COMMA,
+                                encode = false,
+                                dateSerializer = {
+                                    rmFirst.removeAt(0)
+                                    "D"
+                                },
+                            ),
+                        )
+                    }
+
+                    val rmLast = make(listOf("x", d1))
+                    shouldThrow<IndexOutOfBoundsException> {
+                        encode(
+                            mapOf("k" to listOf(rmLast)),
+                            EncodeOptions(
+                                listFormat = ListFormat.COMMA,
+                                encode = false,
+                                dateSerializer = {
+                                    rmLast.removeAt(1)
+                                    "D"
+                                },
+                            ),
+                        )
+                    }
+
+                    // H1: [d] clearing on first callback throws IndexOutOfBoundsException
+                    val clearSingle = make(listOf(d1))
+                    shouldThrow<IndexOutOfBoundsException> {
+                        encode(
+                            mapOf("k" to listOf(clearSingle)),
+                            EncodeOptions(
+                                listFormat = ListFormat.COMMA,
+                                encode = false,
+                                dateSerializer = {
+                                    clearSingle.clear()
+                                    "D"
+                                },
+                            ),
+                        )
+                    }
+
+                    // H1: ["x", [d]] nested callback removing ancestor's first element throws
+                    // IndexOutOfBoundsException
+                    val ancRm = make(listOf("x", make(listOf(d1))))
+                    shouldThrow<IndexOutOfBoundsException> {
+                        encode(
+                            mapOf("k" to listOf(ancRm)),
+                            EncodeOptions(
+                                listFormat = ListFormat.COMMA,
+                                encode = false,
+                                dateSerializer = {
+                                    ancRm.removeAt(0)
+                                    "D"
+                                },
+                            ),
+                        )
+                    }
+
+                    // H1: ["x", d] setting slot 0 to "y" reflects live prefix
+                    val setSlot0 = make(listOf("x", d1))
+                    encode(
+                        mapOf("k" to listOf(setSlot0)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            dateSerializer = {
+                                setSlot0[0] = "y"
+                                "D"
+                            },
+                        ),
+                    ) shouldBe "k=[y, D]"
+
+                    // H1: installing and returning the identical String object at slot 1 preserves
+                    // original list identity
+                    val identicalInstall = make(listOf("x", d1))
+                    val sharedToken = String(charArrayOf('D'))
+                    var captured: Any? = null
+                    encode(
+                        mapOf("k" to listOf(identicalInstall)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encodeValuesOnly = true,
+                            dateSerializer = {
+                                identicalInstall[1] = sharedToken
+                                sharedToken
+                            },
+                            encoder = { v, _, _ ->
+                                captured = v
+                                "."
+                            },
+                        ),
+                    ) shouldBe "k=."
+                    (captured === identicalInstall).shouldBeTrue()
+
+                    // H1: clearing on second callback of [d, d] preserves short-circuit once copy
+                    // exists
+                    val clearSecond = make(listOf(d1, d2))
+                    var calls = 0
+                    encode(
+                        mapOf("k" to listOf(clearSecond)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            dateSerializer = {
+                                calls++
+                                if (calls == 2) clearSecond.clear()
+                                "D$calls"
+                            },
+                        ),
+                    ) shouldBe "k=[D1, D2]"
+
+                    // M1: appending tail or a second date continues live traversal without CME
+                    val appendTail = make(listOf("x", d1))
+                    encode(
+                        mapOf("k" to listOf(appendTail)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            dateSerializer = {
+                                appendTail.add("tail")
+                                "D"
+                            },
+                        ),
+                    ) shouldBe "k=[x, D, tail]"
+
+                    val appendDate = make(listOf("x", d1))
+                    val seenYears = mutableListOf<Int>()
+                    encode(
+                        mapOf("k" to listOf(appendDate)),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            encode = false,
+                            dateSerializer = { dt ->
+                                seenYears.add(dt.year)
+                                if (seenYears.size == 1) appendDate.add(d2)
+                                "Y${dt.year}"
+                            },
+                        ),
+                    ) shouldBe "k=[x, Y2026, Y2027]"
+                    seenYears shouldBe listOf(2026, 2027)
+                }
+
+                // Cyclic LinkedList and thrown callback exception
                 val cyclic = LinkedList<Any?>().apply { add("x") }
                 cyclic.add(cyclic)
                 encode(
@@ -218,47 +386,7 @@ class StageE8498SequentialListSpec :
                     EncodeOptions(listFormat = ListFormat.COMMA, encode = false),
                 ) shouldBe "a=[x, (this Collection)],y"
 
-                val d = LocalDateTime.of(2026, 1, 1, 0, 0)
-                val mutated =
-                    LinkedList<Any?>().apply {
-                        add("a")
-                        add(d)
-                        add("b")
-                    }
-                shouldThrow<ConcurrentModificationException> {
-                    encode(
-                        mapOf("a" to listOf(mutated)),
-                        EncodeOptions(
-                            listFormat = ListFormat.COMMA,
-                            encode = false,
-                            dateSerializer = {
-                                mutated.add("extra")
-                                "D"
-                            },
-                        ),
-                    )
-                }
-
-                val shrunk =
-                    LinkedList<Any?>().apply {
-                        add("a")
-                        add(d)
-                    }
-                shouldThrow<IndexOutOfBoundsException> {
-                    encode(
-                        mapOf("a" to listOf(shrunk)),
-                        EncodeOptions(
-                            listFormat = ListFormat.COMMA,
-                            encode = false,
-                            dateSerializer = {
-                                shrunk.clear()
-                                "D"
-                            },
-                        ),
-                    )
-                }
-
-                val throwing = LinkedList<Any?>().apply { add(d) }
+                val throwing = LinkedList<Any?>().apply { add(d1) }
                 shouldThrow<IllegalStateException> {
                     encode(
                         mapOf("a" to listOf(throwing)),
@@ -293,7 +421,7 @@ class StageE8498SequentialListSpec :
                             ListFormat.INDICES -> "k[0]=a&k[2]=c"
                             ListFormat.BRACKETS -> "k[]=a&k[]=c"
                             ListFormat.REPEAT -> "k=a&k=c"
-                            else -> error("unexpected")
+                            ListFormat.COMMA -> error("unexpected")
                         }
                     out shouldBe expected
                     seq.getCalls shouldBe 0
@@ -303,7 +431,73 @@ class StageE8498SequentialListSpec :
             }
 
             it(
-                "handles sorted non-RandomAccess lists and IterableFilter without quadratic blowup",
+                "preserves M1 live mutation semantics under FunctionFilter in INDICES, BRACKETS, and REPEAT",
+            ) {
+                for (fmt in listOf(ListFormat.INDICES, ListFormat.BRACKETS, ListFormat.REPEAT)) {
+                    for (wrap in listOf(false, true)) {
+                        val appendList: MutableList<Any?> =
+                            if (wrap) CountingSequentialList(LinkedList(listOf("a", "b", "c")))
+                            else LinkedList(listOf("a", "b", "c"))
+                        var appended = false
+                        val outAppend =
+                            encode(
+                                mapOf("k" to appendList),
+                                EncodeOptions(
+                                    listFormat = fmt,
+                                    encode = false,
+                                    filter =
+                                        FunctionFilter { _, v ->
+                                            if (!appended && v == "a") {
+                                                appended = true
+                                                appendList.add("d")
+                                            }
+                                            v
+                                        },
+                                ),
+                            )
+                        val expectedAppend =
+                            when (fmt) {
+                                ListFormat.INDICES -> "k[0]=a&k[1]=b&k[2]=c"
+                                ListFormat.BRACKETS -> "k[]=a&k[]=b&k[]=c"
+                                ListFormat.REPEAT -> "k=a&k=b&k=c"
+                                ListFormat.COMMA -> error("unexpected")
+                            }
+                        outAppend shouldBe expectedAppend
+
+                        val removeList: MutableList<Any?> =
+                            if (wrap) CountingSequentialList(LinkedList(listOf("a", "b", "c")))
+                            else LinkedList(listOf("a", "b", "c"))
+                        var removed = false
+                        val outRemove =
+                            encode(
+                                mapOf("k" to removeList),
+                                EncodeOptions(
+                                    listFormat = fmt,
+                                    encode = false,
+                                    filter =
+                                        FunctionFilter { _, v ->
+                                            if (!removed && v == "a") {
+                                                removed = true
+                                                removeList.removeAt(0)
+                                            }
+                                            v
+                                        },
+                                ),
+                            )
+                        val expectedRemove =
+                            when (fmt) {
+                                ListFormat.INDICES -> "k[0]=a&k[1]=c"
+                                ListFormat.BRACKETS -> "k[]=a&k[]=c"
+                                ListFormat.REPEAT -> "k=a&k=c"
+                                ListFormat.COMMA -> error("unexpected")
+                            }
+                        outRemove shouldBe expectedRemove
+                    }
+                }
+            }
+
+            it(
+                "preserves M2 live reads and sort-before-read semantics for sorted sequential lists",
             ) {
                 val backing =
                     LinkedList<Any?>().apply {
@@ -326,6 +520,96 @@ class StageE8498SequentialListSpec :
                 seqSorted.listIteratorCalls shouldBe 1
                 seqSorted.nextCalls shouldBe 3
 
+                // M2: FunctionFilter mutating sorted LinkedList sees live updates and clear()
+                for (fmt in listOf(ListFormat.INDICES, ListFormat.BRACKETS, ListFormat.REPEAT)) {
+                    val xs = LinkedList<Any?>(listOf("a", "b", "c"))
+                    val outUpdated =
+                        encode(
+                            mapOf("k" to xs),
+                            EncodeOptions(
+                                listFormat = fmt,
+                                encode = false,
+                                sort = { a, b -> (b as Int).compareTo(a as Int) },
+                                filter =
+                                    FunctionFilter { _, v ->
+                                        if (v == "c") xs[1] = "UPDATED"
+                                        v
+                                    },
+                            ),
+                        )
+                    val expectedUpdated =
+                        when (fmt) {
+                            ListFormat.INDICES -> "k[2]=c&k[1]=UPDATED&k[0]=a"
+                            ListFormat.BRACKETS -> "k[]=c&k[]=UPDATED&k[]=a"
+                            ListFormat.REPEAT -> "k=c&k=UPDATED&k=a"
+                            ListFormat.COMMA -> error("unexpected")
+                        }
+                    outUpdated shouldBe expectedUpdated
+
+                    val xsClear = LinkedList<Any?>(listOf("a", "b", "c"))
+                    val outCleared =
+                        encode(
+                            mapOf("k" to xsClear),
+                            EncodeOptions(
+                                listFormat = fmt,
+                                encode = false,
+                                sort = { a, b -> (b as Int).compareTo(a as Int) },
+                                filter =
+                                    FunctionFilter { _, v ->
+                                        if (v == "c") xsClear.clear()
+                                        v
+                                    },
+                            ),
+                        )
+                    val expectedCleared =
+                        when (fmt) {
+                            ListFormat.INDICES -> "k[2]=c"
+                            ListFormat.BRACKETS -> "k[]=c"
+                            ListFormat.REPEAT -> "k=c"
+                            ListFormat.COMMA -> error("unexpected")
+                        }
+                    outCleared shouldBe expectedCleared
+                }
+
+                // M2: comparator mutating element before read is visible
+                val compMut = LinkedList<Any?>(listOf("a", "b"))
+                encode(
+                    mapOf("k" to compMut),
+                    EncodeOptions(
+                        listFormat = ListFormat.INDICES,
+                        encode = false,
+                        sort = { a, b ->
+                            compMut[1] = "UPDATED"
+                            (a as Int).compareTo(b as Int)
+                        },
+                    ),
+                ) shouldBe "k[0]=a&k[1]=UPDATED"
+
+                // M2: throwing comparator reads 0 elements
+                val throwBacking = LinkedList<Any?>().apply { repeat(1_024) { add("x") } }
+                val throwSeq = CountingSequentialList(throwBacking)
+                shouldThrow<IllegalStateException> {
+                    encode(
+                        mapOf("k" to throwSeq),
+                        EncodeOptions(
+                            listFormat = ListFormat.INDICES,
+                            encode = false,
+                            sort = { _, _ -> throw IllegalStateException("sort boom") },
+                        ),
+                    )
+                }
+                throwSeq.getCalls shouldBe 0
+                throwSeq.listIteratorCalls shouldBe 0
+                throwSeq.nextCalls shouldBe 0
+            }
+
+            it("preserves sparse IterableFilter index selection order on sequential lists") {
+                val backing =
+                    LinkedList<Any?>().apply {
+                        add("zero")
+                        add("one")
+                        add("two")
+                    }
                 val seqFiltered = CountingSequentialList(backing)
                 val outFiltered =
                     encode(

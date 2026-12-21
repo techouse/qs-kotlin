@@ -382,7 +382,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
                 skipNulls = options.skipNulls,
                 encodeDotInKeys = options.encodeDotInKeys,
                 encoder = valueEncoder,
-                serializeDate = { date -> options.getDateSerializer(date) },
+                serializeDate = options.customDateSerializer,
                 filter = effectiveFilter,
                 sort = options.sort,
                 allowDots = options.getAllowDots,
@@ -392,6 +392,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
                 charset = options.charset,
                 addQueryPrefix = options.addQueryPrefix,
                 depth = options.depth,
+                hasCustomEncoder = options.hasCustomEncoder,
             )
 
         when (encoded) {
