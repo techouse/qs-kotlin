@@ -65,14 +65,45 @@ internal object Encoder {
     private class CommaJoined(val text: String)
 
     private class JoinFrame(val source: List<*>) {
+        private val randomAccess: Boolean = source is RandomAccess
+        private val iterator: Iterator<*>? =
+            if (randomAccess || source.isEmpty()) null else source.iterator()
+        private var current: Any? = null
         var index = 0
         var copy: MutableList<Any?>? = null
 
+        fun hasNext(): Boolean = if (iterator != null) iterator.hasNext() else index < source.size
+
+        fun next(): Any? {
+            val item = if (iterator != null) iterator.next() else source[index]
+            current = item
+            return item
+        }
+
         fun accept(serialized: Any?) {
-            if (copy == null && serialized !== source[index]) {
-                copy = ArrayList<Any?>(source.size).apply { addAll(source.subList(0, index)) }
+            if (copy == null && serialized !== current) {
+                val prefix = ArrayList<Any?>(source.size)
+                if (index > 0) {
+                    if (randomAccess) {
+                        for (i in 0 until index) {
+                            prefix.add(source[i])
+                        }
+                    } else {
+                        if (index > source.size) {
+                            throw IndexOutOfBoundsException("Index: $index, Size: ${source.size}")
+                        }
+                        val prefixIter = source.iterator()
+                        var copied = 0
+                        while (copied < index) {
+                            prefix.add(prefixIter.next())
+                            copied++
+                        }
+                    }
+                }
+                copy = prefix
             }
             copy?.add(serialized)
+            current = null
             index++
         }
     }
@@ -98,8 +129,8 @@ internal object Encoder {
         joining.add(value)
         while (true) {
             val frame = stack.last()
-            if (frame.index < frame.source.size) {
-                val item = frame.source[frame.index]
+            if (frame.hasNext()) {
+                val item = frame.next()
                 if (item is List<*> && joining.add(item)) {
                     stack.add(JoinFrame(item))
                 } else {
@@ -180,6 +211,8 @@ internal object Encoder {
         var adjustedPath: KeyPathNode = path,
         var effectiveCommaLength: Int? = null,
         var iterableList: List<Any?> = emptyList(),
+        var useIterableList: Boolean = false,
+        var sequentialListIterator: Iterator<*>? = null,
         var trackedObject: Any? = null,
     )
 
@@ -412,6 +445,17 @@ internal object Encoder {
 
                     if (obj is Iterable<*> && obj !is List<*>) {
                         frame.iterableList = obj.toList()
+                        frame.useIterableList = true
+                    } else if (
+                        obj is List<*> &&
+                            obj !is RandomAccess &&
+                            obj.isNotEmpty() &&
+                            !context.isCommaGenerator &&
+                            context.filter !is IterableFilter &&
+                            context.sort != null
+                    ) {
+                        frame.iterableList = obj.toList()
+                        frame.useIterableList = true
                     }
 
                     val objKeys: List<Any?> =
@@ -516,6 +560,19 @@ internal object Encoder {
 
                     frame.objKeys = objKeys
                     frame.adjustedPath = adjustedPath
+                    frame.sequentialListIterator =
+                        if (
+                            obj is List<*> &&
+                                obj !is RandomAccess &&
+                                obj.isNotEmpty() &&
+                                !context.isCommaGenerator &&
+                                context.filter !is IterableFilter &&
+                                context.sort == null
+                        ) {
+                            obj.iterator()
+                        } else {
+                            null
+                        }
                     frame.phase = Phase.ITERATE
                     continue
                 }
@@ -542,16 +599,26 @@ internal object Encoder {
                                 when (obj) {
                                     is Map<*, *> -> Pair(obj[key], !obj.containsKey(key))
                                     is Iterable<*> -> {
-                                        val index = key as? Int
-                                        val list =
-                                            when (obj) {
-                                                is List<*> -> obj
-                                                else -> frame.iterableList
+                                        val seqIter = frame.sequentialListIterator
+                                        if (seqIter != null) {
+                                            if (seqIter.hasNext()) {
+                                                Pair(seqIter.next(), false)
+                                            } else {
+                                                Pair(null, true)
                                             }
-                                        if (index != null && index >= 0 && index < list.size) {
-                                            Pair(list[index], false)
                                         } else {
-                                            Pair(null, true)
+                                            val index = key as? Int
+                                            val list =
+                                                if (frame.useIterableList) {
+                                                    frame.iterableList
+                                                } else {
+                                                    obj as List<*>
+                                                }
+                                            if (index != null && index >= 0 && index < list.size) {
+                                                Pair(list[index], false)
+                                            } else {
+                                                Pair(null, true)
+                                            }
                                         }
                                     }
 
