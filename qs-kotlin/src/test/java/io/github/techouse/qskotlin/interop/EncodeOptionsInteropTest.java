@@ -263,4 +263,43 @@ public class EncodeOptionsInteropTest {
     String out = QS.encode(Map.of("a", List.of("b")), opts);
     assertTrue(out.startsWith("?"));
   }
+
+  @Test
+  @DisplayName("COMMA lists fall back to the ISO date when a Java date serializer returns null")
+  void nullDateSerializerResultInCommaLists() {
+    LocalDateTime first = LocalDateTime.of(2026, 1, 2, 3, 4);
+    LocalDateTime second = first.plusDays(1);
+    Instant instant = Instant.parse("2026-01-02T03:04:05Z");
+    EncodeOptions.Builder builder =
+        EncodeOptions.builder().listFormat(ListFormat.COMMA).encode(false);
+    EncodeOptions allNull = builder.dateSerializer((JDateSerializer) date -> null).build();
+    EncodeOptions someNull =
+        builder.dateSerializer((JDateSerializer) date -> date.equals(first) ? null : "X").build();
+    EncodeOptions skipNulls = builder.skipNulls(true).build();
+
+    List<java.util.function.Function<List<Object>, List<Object>>> listTypes =
+        List.of(ArrayList::new, LinkedList::new);
+    for (java.util.function.Function<List<Object>, List<Object>> list : listTypes) {
+      Map<String, Object> top = Map.of("k", list.apply(List.of(first, "b", second)));
+      assertEquals("k=2026-01-02T03:04,b,2026-01-03T03:04", QS.encode(top, allNull));
+      assertEquals("k=2026-01-02T03:04,b,X", QS.encode(top, someNull));
+
+      Map<String, Object> nested =
+          Map.of("k", list.apply(List.of(list.apply(List.of(first, "b", second)), first)));
+      assertEquals(
+          "k=[2026-01-02T03:04, b, 2026-01-03T03:04],2026-01-02T03:04",
+          QS.encode(nested, allNull));
+      assertEquals("k=[2026-01-02T03:04, b, X],2026-01-02T03:04", QS.encode(nested, someNull));
+
+      Map<String, Object> single = Map.of("k", list.apply(List.of(first)));
+      assertEquals("k=2026-01-02T03:04", QS.encode(single, someNull));
+      assertEquals("k=2026-01-02T03:04", QS.encode(single, skipNulls));
+
+      Map<String, Object> instants =
+          Map.of("k", list.apply(List.of(instant, first, list.apply(List.of(instant, second)))));
+      assertEquals(
+          "k=2026-01-02T03:04:05Z,2026-01-02T03:04,[2026-01-02T03:04:05Z, X]",
+          QS.encode(instants, someNull));
+    }
+  }
 }

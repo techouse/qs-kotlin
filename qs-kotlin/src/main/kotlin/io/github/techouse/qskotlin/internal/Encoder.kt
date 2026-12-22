@@ -168,14 +168,12 @@ internal object Encoder {
         fun leaf(item: Any?): Any? =
             when (item) {
                 is Instant -> item.toString()
-                is LocalDateTime ->
-                    if (serializeDate != null) {
-                        val serialized = serializeDate.invoke(item)
-                        callbackEpoch++
-                        serialized
-                    } else {
-                        item.toString()
-                    }
+                is LocalDateTime -> {
+                    // A Java serializer can return null despite the declared type.
+                    val serialized = serializeDate?.invoke(item)
+                    if (serializeDate != null) callbackEpoch++
+                    serialized ?: item.toString()
+                }
                 else -> item
             }
 
