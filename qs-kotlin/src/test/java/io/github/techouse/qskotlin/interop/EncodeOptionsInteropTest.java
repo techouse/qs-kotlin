@@ -287,8 +287,7 @@ public class EncodeOptionsInteropTest {
       Map<String, Object> nested =
           Map.of("k", list.apply(List.of(list.apply(List.of(first, "b", second)), first)));
       assertEquals(
-          "k=[2026-01-02T03:04, b, 2026-01-03T03:04],2026-01-02T03:04",
-          QS.encode(nested, allNull));
+          "k=[2026-01-02T03:04, b, 2026-01-03T03:04],2026-01-02T03:04", QS.encode(nested, allNull));
       assertEquals("k=[2026-01-02T03:04, b, X],2026-01-02T03:04", QS.encode(nested, someNull));
 
       Map<String, Object> single = Map.of("k", list.apply(List.of(first)));
