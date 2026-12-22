@@ -22,9 +22,15 @@ import java.util.RandomAccess
 
 private fun date(year: Int): LocalDateTime = LocalDateTime.of(year, 1, 1, 0, 0)
 
-/** A clean list large enough to be remembered once it is met a second time. */
+/**
+ * A list this large takes a preparation past the point where it starts remembering, so the tests
+ * that are about that memory put it first. It is never changed.
+ */
+private val PRIMER: List<Any?> = List(Encoder.REMEMBER_AFTER) { "p" }
+
+/** A clean list large enough to be remembered. */
 private fun large(tag: String = "x"): MutableList<Any?> =
-    ArrayList<Any?>().apply { repeat(20) { add("$tag$it") } }
+    ArrayList<Any?>().apply { repeat(100) { add("$tag$it") } }
 
 /**
  * Encodes `a` as a comma list and writes down what reaches the date serializer and the encoder. A
@@ -36,6 +42,7 @@ private class Trace(vararg names: Pair<String, Any>) {
     private val log = StringBuilder()
 
     init {
+        named[PRIMER] = "p"
         names.forEach { (name, list) -> named[list] = name }
     }
 
@@ -205,10 +212,12 @@ private val untrustedKinds: List<Pair<String, (List<Any?>, Calls) -> List<Any?>>
     )
 
 private const val READ_AFTER_SHARING =
-    "date2027 date2027 date2027 date2027 date2027 date2027 <s> <s> <[a,s,s,[20 strings,D1]]> <[20 strings,D2]> <[a,[20 strings,D3],[20 strings,D4],[20 strings,D5]]> <[20 strings,D6]> a=.,.,.,.,.,."
+    "date2027 date2027 date2027 date2027 date2027 date2027 <p> <s> <s> <[a,s,s,[100 strings,D1]]> <[100 strings,D2]> <[a,[100 strings,D3],[100 strings,D4],[100 strings,D5]]> <[100 strings,D6]> a=.,.,.,.,.,.,."
 
 private const val READ_BEFORE_SHARING =
-    "date2027 date2027 date2027 <custom> <[20 strings,D1]> <[20 strings,D2]> <custom> <[20 strings,D3]> a=.,.,.,.,."
+    "date2027 date2027 date2027 <custom> <p> <[100 strings,D1]> <[100 strings,D2]> <custom> <[100 strings,D3]> a=.,.,.,.,.,."
+
+private const val NESTED = "date2027 <p> <s> <s> <[custom]> <[100 strings,D1]> a=.,.,.,.,."
 
 /** Reads of each kind of list in the two scenarios above. */
 private val readCounts =
@@ -254,7 +263,7 @@ private fun encodeAndDrop(): WeakReference<Any> {
     val shared = large()
     shouldThrow<IllegalStateException> {
         encode(
-            mapOf("a" to listOf(shared, shared, shared, date(2026))),
+            mapOf("a" to listOf(PRIMER, shared, shared, shared, date(2026))),
             EncodeOptions(
                 listFormat = ListFormat.COMMA,
                 dateSerializer = { throw IllegalStateException("boom") },
@@ -273,22 +282,27 @@ class StageECommaMemoSpec :
         describe("a date serializer that changes a list already walked") {
             it("appends a date to a sibling") {
                 val s = large()
-                Trace("s" to s).run(listOf(s, s, date(2026), s, s), once { s.add(date(2027)) }) pins
-                    "date2026 date2027 date2027 <s> <s> <D1> <[20 strings,D2]> <[20 strings,D3]> a=.,.,.,.,."
+                Trace("s" to s)
+                    .run(listOf(PRIMER, s, s, date(2026), s, s), once { s.add(date(2027)) }) pins
+                    "date2026 date2027 date2027 <p> <s> <s> <D1> <[100 strings,D2]> <[100 strings,D3]> a=.,.,.,.,.,."
             }
 
             it("appends a date to a sibling before a nested date") {
                 val s = large()
                 Trace("s" to s)
-                    .run(listOf(s, s, listOf(date(2026)), s), once { s.add(date(2027)) }) pins
-                    "date2026 date2027 <s> <s> <[D1]> <[20 strings,D2]> a=.,.,.,."
+                    .run(
+                        listOf(PRIMER, s, s, listOf(date(2026)), s),
+                        once { s.add(date(2027)) },
+                    ) pins "date2026 date2027 <p> <s> <s> <[D1]> <[100 strings,D2]> a=.,.,.,.,."
             }
 
             it("removes elements from a sibling") {
                 val s = large()
                 Trace("s" to s)
-                    .run(listOf(s, s, date(2026), s), once { s.subList(0, 18).clear() }) pins
-                    "date2026 <s> <s> <D1> <s> a=.,.,.,."
+                    .run(
+                        listOf(PRIMER, s, s, date(2026), s),
+                        once { s.subList(0, 98).clear() },
+                    ) pins "date2026 <p> <s> <s> <D1> <s> a=.,.,.,.,."
             }
 
             it("replaces a nested list inside a sibling") {
@@ -296,38 +310,43 @@ class StageECommaMemoSpec :
                 val s = large().apply { add(inner) }
                 Trace("s" to s, "inner" to inner)
                     .run(
-                        listOf(s, s, date(2026), s),
+                        listOf(PRIMER, s, s, date(2026), s),
                         once { s[s.lastIndex] = listOf(date(2027)) },
-                    ) pins "date2026 date2027 <s> <s> <D1> <[20 strings,[D2]]> a=.,.,.,."
+                    ) pins "date2026 date2027 <p> <s> <s> <D1> <[100 strings,[D2]]> a=.,.,.,.,."
             }
 
             it("introduces a cycle into a sibling") {
                 val s = large()
                 Trace("s" to s)
-                    .run(listOf(s, s, date(2026), s), once { s.add(listOf(s, date(2027))) }) pins
-                    "date2026 date2027 <s> <s> <D1> <[20 strings,[s,D2]]> a=.,.,.,."
+                    .run(
+                        listOf(PRIMER, s, s, date(2026), s),
+                        once { s.add(listOf(s, date(2027))) },
+                    ) pins "date2026 date2027 <p> <s> <s> <D1> <[100 strings,[s,D2]]> a=.,.,.,.,."
             }
 
             it("deepens a sibling") {
                 val s = large()
                 var deep: Any = date(2027)
                 repeat(2_000) { deep = listOf(deep) }
-                Trace("s" to s).run(listOf(s, s, date(2026), s), once { s.add(deep) }) pins
-                    "date2026 date2027 <s> <s> <D1> <[20 strings,[[[[..]]]]]> a=.,.,.,."
+                Trace("s" to s).run(listOf(PRIMER, s, s, date(2026), s), once { s.add(deep) }) pins
+                    "date2026 date2027 <p> <s> <s> <D1> <[100 strings,[[[[..]]]]]> a=.,.,.,.,."
             }
 
             it("adds a second date to a deeply shared sibling") {
                 val s = large()
                 val pair = listOf(s, s)
                 Trace("s" to s, "pair" to pair)
-                    .run(listOf(pair, pair, date(2026), pair), once { s.add(date(2027)) }) pins
-                    "date2026 date2027 date2027 <pair> <pair> <D1> <[[20 strings,D2],[20 strings,D3]]> a=.,.,.,."
+                    .run(
+                        listOf(PRIMER, pair, pair, date(2026), pair),
+                        once { s.add(date(2027)) },
+                    ) pins
+                    "date2026 date2027 date2027 <p> <pair> <pair> <D1> <[[100 strings,D2],[100 strings,D3]]> a=.,.,.,.,."
             }
 
             it("changes an active ancestor") {
                 val s = large()
                 val parent = ArrayList<Any?>()
-                parent.addAll(listOf(s, s, date(2026), s))
+                parent.addAll(listOf(PRIMER, s, s, date(2026), s))
                 Trace("s" to s, "parent" to parent)
                     .run(
                         listOf(parent),
@@ -336,12 +355,12 @@ class StageECommaMemoSpec :
                             parent.add(s)
                             parent.add(date(2027))
                         },
-                    ) pins "date2026 date2027 <[changed,s,D1,s,s,D2]> a=."
+                    ) pins "date2026 date2027 <[changed,s,s,D1,s,s,D2]> a=."
             }
 
             it("changes the outer comma list") {
                 val s = large()
-                val outer = mutableListOf<Any?>(s, s, date(2026), s)
+                val outer = mutableListOf<Any?>(PRIMER, s, s, date(2026), s)
                 Trace("s" to s).run(outer, once { outer.add("late") }) pins
                     "date2026 threw ConcurrentModificationException"
             }
@@ -349,7 +368,7 @@ class StageECommaMemoSpec :
             it("throws, and leaves nothing behind") {
                 val s = large()
                 val boom = IllegalStateException("boom")
-                val values = listOf(s, s, s, listOf(s, date(2026)), s)
+                val values = listOf(PRIMER, s, s, s, listOf(s, date(2026)), s)
                 val options =
                     EncodeOptions(
                         listFormat = ListFormat.COMMA,
@@ -360,8 +379,8 @@ class StageECommaMemoSpec :
                     .shouldBeSameInstanceAs(boom)
 
                 s.add(date(2027))
-                Trace("s" to s).run(listOf(s, s), { null }) pins
-                    "date2027 date2027 <[20 strings,D1]> <[20 strings,D2]> a=.,."
+                Trace("s" to s).run(listOf(PRIMER, s, s), { null }) pins
+                    "date2027 date2027 <p> <[100 strings,D1]> <[100 strings,D2]> a=.,.,."
 
                 val dropped = encodeAndDrop()
                 repeat(50) { if (dropped.get() != null) System.gc() }
@@ -373,15 +392,15 @@ class StageECommaMemoSpec :
                 val inner = mutableListOf<String>()
                 Trace("s" to s)
                     .run(
-                        listOf(s, s, date(2026), s),
+                        listOf(PRIMER, s, s, date(2026), s),
                         once {
-                            inner.add(Trace("s" to s).run(listOf(s, s, s)))
+                            inner.add(Trace("s" to s).run(listOf(PRIMER, s, s, s)))
                             s.add(date(2027))
-                            inner.add(Trace("s" to s).run(listOf(s, s, s), { null }))
+                            inner.add(Trace("s" to s).run(listOf(PRIMER, s, s, s), { null }))
                         },
-                    ) pins "date2026 date2027 <s> <s> <D1> <[20 strings,D2]> a=.,.,.,."
+                    ) pins "date2026 date2027 <p> <s> <s> <D1> <[100 strings,D2]> a=.,.,.,.,."
                 inner.joinToString(" | ") pins
-                    "<s> <s> <s> a=.,.,. | date2027 date2027 date2027 <[20 strings,D1]> <[20 strings,D2]> <[20 strings,D3]> a=.,.,."
+                    "<p> <s> <s> <s> a=.,.,.,. | date2027 date2027 date2027 <p> <[100 strings,D1]> <[100 strings,D2]> <[100 strings,D3]> a=.,.,.,."
             }
         }
 
@@ -394,7 +413,8 @@ class StageECommaMemoSpec :
                     val trace = Trace("s" to s, "custom" to custom)
                     // The second pass over the custom list changes a list walked before it.
                     calls.onGet = { if (it == 6) s.add(date(2027)) }
-                    trace.run(listOf(s, s, custom, s, custom, s), { null }) pins READ_AFTER_SHARING
+                    trace.run(listOf(PRIMER, s, s, custom, s, custom, s), { null }) pins
+                        READ_AFTER_SHARING
                     calls.toString() pins readCounts.getValue(kind).first
                 }
 
@@ -404,8 +424,18 @@ class StageECommaMemoSpec :
                     val custom = make(listOf("a", "b"), calls)
                     val trace = Trace("s" to s, "custom" to custom)
                     calls.onGet = { if (it == 3) s.add(date(2027)) }
-                    trace.run(listOf(custom, s, s, custom, s), { null }) pins READ_BEFORE_SHARING
+                    trace.run(listOf(custom, PRIMER, s, s, custom, s), { null }) pins
+                        READ_BEFORE_SHARING
                     calls.toString() pins readCounts.getValue(kind).second
+                }
+
+                it("make a list already walked be read again when met inside a list: $kind") {
+                    val s = large()
+                    val calls = Calls()
+                    val custom = make(listOf("a", "b"), calls)
+                    calls.onGet = { if (it == 1) s.add(date(2027)) }
+                    Trace("s" to s, "custom" to custom)
+                        .run(listOf(PRIMER, s, s, listOf(custom), s), { null }) pins NESTED
                 }
             }
 
@@ -413,9 +443,9 @@ class StageECommaMemoSpec :
                 val s = large()
                 val calls = Calls()
                 calls.onGet = { if (it == 3) s.add(date(2027)) }
-                Trace("s" to s).run(RandomList(listOf(s, s, s, s), calls), { null }) pins
-                    "date2027 date2027 <s> <s> <[20 strings,D1]> <[20 strings,D2]> a=.,.,.,."
-                calls.toString() pins "size=6 get=4 iterator=1 listIterator=0"
+                Trace("s" to s).run(RandomList(listOf(PRIMER, s, s, s, s), calls), { null }) pins
+                    "date2027 date2027 date2027 <p> <s> <[100 strings,D1]> <[100 strings,D2]> <[100 strings,D3]> a=.,.,.,.,."
+                calls.toString() pins "size=7 get=5 iterator=1 listIterator=0"
             }
 
             it("trusts only the JDK's own immutable list classes") {
@@ -437,16 +467,16 @@ class StageECommaMemoSpec :
                 x.add(Instant.EPOCH)
                 y.add(x)
                 y.addAll(large())
-                Trace("x" to x, "y" to y).run(listOf(x, x, y, y)) pins
-                    "<[y,1970-01-01T00:00:00Z]> <[y,1970-01-01T00:00:00Z]> <[[y,1970-01-01T00:00:00Z],20 strings]> <[[y,1970-01-01T00:00:00Z],20 strings]> a=.,.,.,."
+                Trace("x" to x, "y" to y).run(listOf(PRIMER, x, x, y, y)) pins
+                    "<p> <[y,1970-01-01T00:00:00Z]> <[y,1970-01-01T00:00:00Z]> <[[y,1970-01-01T00:00:00Z],100 strings]> <[[y,1970-01-01T00:00:00Z],100 strings]> a=.,.,.,.,."
             }
 
             it("leaves an active list as itself") {
                 val s = large()
                 val x = ArrayList<Any?>()
                 x.addAll(listOf(s, s, x, s))
-                Trace("x" to x, "s" to s).run(listOf(x, x, listOf(s, x))) pins
-                    "<x> <x> <[s,x]> a=.,.,."
+                Trace("x" to x, "s" to s).run(listOf(PRIMER, x, x, listOf(s, x))) pins
+                    "<p> <x> <x> <[s,x]> a=.,.,.,."
             }
 
             it("keeps every unchanged instance and copies changed lists at every occurrence") {
@@ -454,7 +484,7 @@ class StageECommaMemoSpec :
                 val dirty = large().apply { add(Instant.EPOCH) }
                 val received = mutableListOf<Any>()
                 encode(
-                    mapOf("a" to listOf(clean, clean, dirty, clean, dirty, dirty)),
+                    mapOf("a" to listOf(PRIMER, clean, clean, dirty, clean, dirty, dirty)),
                     EncodeOptions(
                         listFormat = ListFormat.COMMA,
                         encodeValuesOnly = true,
@@ -465,12 +495,35 @@ class StageECommaMemoSpec :
                     ),
                 )
 
-                listOf(0, 1, 3).forEach { received[it].shouldBeSameInstanceAs(clean) }
-                val copies = listOf(received[2], received[4], received[5])
+                listOf(1, 2, 4).forEach { received[it].shouldBeSameInstanceAs(clean) }
+                val copies = listOf(received[3], received[5], received[6])
                 Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
                     .apply { addAll(copies) }
                     .size shouldBe 3
                 copies.forEach { (it === dirty).shouldBeFalse() }
+            }
+
+            it("never walks an element again once a date serializer has run") {
+                val s = large()
+                Trace("s" to s).run(listOf(listOf(date(2026), PRIMER, s, s)), { null }) pins
+                    "date2026 <[D1,p,s,s]> a=."
+            }
+
+            it("never walks an element again once a custom list has been read") {
+                val s = large()
+                val calls = Calls()
+                val custom = RandomList(listOf("a", s), calls)
+                Trace("s" to s, "custom" to custom).run(listOf(listOf(custom, PRIMER, s, s))) pins
+                    "<[custom,p,s,s]> a=."
+                calls.toString() pins "size=3 get=4 iterator=0 listIterator=0"
+            }
+
+            it("walks an element again unnoticed when only built-in lists have been read") {
+                val s = large()
+                val dated = listOf(Instant.EPOCH, s)
+                Trace("s" to s)
+                    .run(listOf(listOf(dated, s, PRIMER, s, dated), s, listOf(PRIMER, s))) pins
+                    "<[[1970-01-01T00:00:00Z,s],s,p,s,[1970-01-01T00:00:00Z,s]]> <s> <[p,s]> a=.,.,."
             }
 
             val constant =
@@ -496,14 +549,6 @@ class StageECommaMemoSpec :
                     }
                         .shouldBeTrue()
                 }
-            }
-
-            it("walks a shared list once when it is not the first one remembered") {
-                val deep = doubled(40) { a, b -> listOf(a, b) }
-                finishes {
-                    encode(mapOf("a" to listOf(large(), deep)), constant) shouldBe "a=.,."
-                }
-                    .shouldBeTrue()
             }
 
             it("still reaches a shared list below a date") {
