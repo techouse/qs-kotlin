@@ -28,6 +28,12 @@ internal object Encoder {
     private val repeatGenerator: ListFormatGenerator = ListFormat.REPEAT.generator
     private val commaGenerator: ListFormatGenerator = ListFormat.COMMA.generator
 
+    /**
+     * Lists entered plus elements read before a finished nested list of a comma list is worth
+     * remembering. A smaller one is cheaper to walk again.
+     */
+    private const val REMEMBERED_WORK = 16
+
     // Traversal phases for the encoder's explicit stack.
     private enum class Phase {
         START,
@@ -67,7 +73,7 @@ internal object Encoder {
      */
     private class CommaJoined(val text: String)
 
-    private open class JoinFrame(val source: List<*>) {
+    private open class JoinFrame(val source: List<*>, val start: Long) {
         var index = 0
         var copy: MutableList<Any?>? = null
 
@@ -84,8 +90,8 @@ internal object Encoder {
         }
     }
 
-    private class LinkedListJoinFrame(source: LinkedList<*>, initialEpoch: Int) :
-        JoinFrame(source) {
+    private class LinkedListJoinFrame(source: LinkedList<*>, initialEpoch: Int, start: Long) :
+        JoinFrame(source, start) {
         private var iterator: ListIterator<*> = source.listIterator()
         private var current: Any? = null
         private var epoch = initialEpoch
@@ -143,14 +149,25 @@ internal object Encoder {
             add(Collections.emptyList<Any?>().javaClass)
             add(emptyList<Any?>().javaClass)
             try {
-                add(java.util.List.of<Any>().javaClass)
-                add(java.util.List.of<Any>(1).javaClass)
-                add(java.util.List.of<Any>(1, 2).javaClass)
-                add(java.util.List.of<Any>(1, 2, 3).javaClass)
+                listOf(
+                        java.util.List.of<Any>(),
+                        java.util.List.of<Any>(1),
+                        java.util.List.of<Any>(1, 2),
+                        java.util.List.of<Any>(1, 2, 3),
+                    )
+                    .map { it.javaClass }
+                    .filterTo(this, ::isJdkImmutableList)
             } catch (_: LinkageError) {
                 // Android runtimes without JDK 9 List.of
             }
         }
+
+    /**
+     * Android's D8 backports List.of for old releases as Collections.unmodifiableList, a wrapper
+     * that can hide any user list, so its result is trusted only when it is the JDK's own class.
+     */
+    internal fun isJdkImmutableList(type: Class<*>): Boolean =
+        type.name.startsWith("java.util.ImmutableCollections$")
 
     private fun isTrustedJvmList(list: List<*>): Boolean =
         list.javaClass == ArrayList::class.java ||
@@ -158,17 +175,76 @@ internal object Encoder {
             list.javaClass in trustedJvmListClasses
 
     /**
-     * Serializes the dates inside a nested list the way the comma format joins it, copying a list
-     * only when one of its elements changed. It walks with an explicit stack, so deep nesting does
-     * not overflow, and leaves a list that is already being joined as it is.
+     * One comma-list preparation: serializes the dates inside the nested lists of one list value
+     * the way the comma format joins them, copying a list only when one of its elements changed. It
+     * walks with an explicit stack, so deep nesting does not overflow, and leaves a list that is
+     * already being joined as it is.
+     *
+     * Walking every path to a shared list is exponential for lists like x = [x, x], so finished
+     * lists with nothing to change are remembered and not walked again. That is only sound while no
+     * user code can run: before a date serializer is called, or a list that is not exactly one of
+     * [trustedJvmListClasses] is read, everything is forgotten for the rest of the preparation.
+     *
+     * Until a list is met a second time only the lowest ones of at least [REMEMBERED_WORK] are
+     * recorded and nothing is looked up, so input without shared lists pays very little.
      */
-    private fun serializeJoinedDates(value: Any?, serializeDate: DateSerializer?): Any? {
-        var callbackEpoch = 0
+    private class CommaDateWalk(private val serializeDate: DateSerializer?, values: Iterable<*>) {
+        private var callbackEpoch = 0
 
-        fun leaf(item: Any?): Any? =
+        private var remembering = values is List<*> && isTrustedJvmList(values)
+        private var repeated = false
+        private var first: List<*>? = null
+        private var others: MutableSet<Any>? = null
+
+        // Lists entered plus elements read so far, and its value at the latest cycle and at the
+        // latest finished list of at least REMEMBERED_WORK.
+        private var work = 0L
+        private var cycleAt = 0L
+        private var largeAt = 0L
+
+        fun serialize(value: Any?): Any? {
+            if (value !is List<*>) return leaf(value)
+            if (!isTrustedJvmList(value)) forget() else if (isRemembered(value)) return value
+
+            val joining = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
+            val stack = ArrayDeque<JoinFrame>()
+            stack.add(createFrame(value))
+            joining.add(value)
+            while (true) {
+                val frame = stack.last()
+                if (frame.hasNext()) {
+                    val item = frame.next(callbackEpoch)
+                    if (item is List<*> && joining.add(item)) {
+                        if (!isTrustedJvmList(item)) {
+                            callbackEpoch++
+                            forget()
+                        } else if (isRemembered(item)) {
+                            joining.remove(item)
+                            work += REMEMBERED_WORK
+                            frame.accept(item, callbackEpoch)
+                            continue
+                        }
+                        stack.add(createFrame(item))
+                    } else {
+                        // What a list holding a cycle contains depends on the lists around it.
+                        if (item is List<*>) cycleAt = work
+                        frame.accept(leaf(item), callbackEpoch)
+                    }
+                    continue
+                }
+                stack.removeLast()
+                joining.remove(frame.source)
+                finish(frame)
+                val result: Any = frame.copy ?: frame.source
+                stack.lastOrNull()?.accept(result, callbackEpoch) ?: return result
+            }
+        }
+
+        private fun leaf(item: Any?): Any? =
             when (item) {
                 is Instant -> item.toString()
                 is LocalDateTime -> {
+                    if (serializeDate != null) forget()
                     // A Java serializer can return null despite the declared type.
                     val serialized = serializeDate?.invoke(item)
                     if (serializeDate != null) callbackEpoch++
@@ -177,40 +253,61 @@ internal object Encoder {
                 else -> item
             }
 
-        fun createFrame(list: List<*>): JoinFrame =
+        private fun createFrame(list: List<*>): JoinFrame {
+            val start = work++
             // Unknown lists can mutate during a read or throw from their own iterator.
             // Keep their live indexed reads and the post-child identity check.
-            if (list is LinkedList<*> && list.javaClass == LinkedList::class.java) {
-                LinkedListJoinFrame(list, callbackEpoch)
+            return if (list is LinkedList<*> && list.javaClass == LinkedList::class.java) {
+                LinkedListJoinFrame(list, callbackEpoch, start)
             } else {
-                JoinFrame(list)
+                JoinFrame(list, start)
             }
-
-        if (value !is List<*>) return leaf(value)
-
-        val joining = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
-        val stack = ArrayDeque<JoinFrame>()
-        stack.add(createFrame(value))
-        joining.add(value)
-        while (true) {
-            val frame = stack.last()
-            if (frame.hasNext()) {
-                val item = frame.next(callbackEpoch)
-                if (item is List<*> && joining.add(item)) {
-                    if (!isTrustedJvmList(item)) {
-                        callbackEpoch++
-                    }
-                    stack.add(createFrame(item))
-                } else {
-                    frame.accept(leaf(item), callbackEpoch)
-                }
-                continue
-            }
-            stack.removeLast()
-            joining.remove(frame.source)
-            val result: Any = frame.copy ?: frame.source
-            stack.lastOrNull()?.accept(result, callbackEpoch) ?: return result
         }
+
+        private fun finish(frame: JoinFrame) {
+            work += frame.index
+            if (!remembering || work - frame.start < REMEMBERED_WORK) return
+            val lowest = largeAt <= frame.start
+            largeAt = work
+            if ((repeated || lowest) && frame.copy == null && cycleAt <= frame.start) {
+                remember(frame.source)
+            }
+        }
+
+        private fun remember(list: List<*>) {
+            val known = first
+            if (known == null) {
+                first = list
+            } else if (known === list) {
+                repeated = true
+            } else {
+                val set =
+                    others
+                        ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also {
+                            others = it
+                        }
+                if (!set.add(list)) repeated = true
+            }
+        }
+
+        private fun isRemembered(list: List<*>): Boolean =
+            repeated && (list === first || others?.contains(list) == true)
+
+        private fun forget() {
+            remembering = false
+            repeated = false
+            first = null
+            others = null
+        }
+    }
+
+    /** The remembered lists live only as long as this call, also when it throws. */
+    private fun serializeJoinedList(
+        values: Iterable<*>,
+        serializeDate: DateSerializer?,
+    ): List<Any?> {
+        val walk = CommaDateWalk(serializeDate, values)
+        return values.map { walk.serialize(it) }
     }
 
     private class TextFrame(val container: Any, val items: Iterator<*>) {
@@ -445,9 +542,7 @@ internal object Encoder {
                     if (obj is LocalDateTime) {
                         obj = context.serializeDate?.invoke(obj) ?: obj.toString()
                     } else if (context.isCommaGenerator && obj is Iterable<*>) {
-                        obj = obj.map { value ->
-                            serializeJoinedDates(value, context.serializeDate)
-                        }
+                        obj = serializeJoinedList(obj, context.serializeDate)
                     }
 
                     // A filter that left the joined text alone keeps it as it is; a replacement is
