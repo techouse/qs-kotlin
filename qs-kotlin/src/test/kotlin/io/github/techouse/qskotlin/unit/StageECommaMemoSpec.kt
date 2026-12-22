@@ -471,6 +471,19 @@ class StageECommaMemoSpec :
                     "<p> <[y,1970-01-01T00:00:00Z]> <[y,1970-01-01T00:00:00Z]> <[[y,1970-01-01T00:00:00Z],100 strings]> <[[y,1970-01-01T00:00:00Z],100 strings]> a=.,.,.,.,."
             }
 
+            it("does not remember a list that was partly walked when the memory started") {
+                // The back reference is met before the memory starts, further down the same list.
+                val y = ArrayList<Any?>()
+                val x = ArrayList<Any?>()
+                x.add(y)
+                x.add(Instant.EPOCH)
+                y.add(x)
+                y.add(PRIMER)
+                y.addAll(large())
+                Trace("x" to x, "y" to y).run(listOf(x, y, y)) pins
+                    "<[y,1970-01-01T00:00:00Z]> <[[y,1970-01-01T00:00:00Z],p,100 strings]> <[[y,1970-01-01T00:00:00Z],p,100 strings]> a=.,.,."
+            }
+
             it("leaves an active list as itself") {
                 val s = large()
                 val x = ArrayList<Any?>()
@@ -503,13 +516,13 @@ class StageECommaMemoSpec :
                 copies.forEach { (it === dirty).shouldBeFalse() }
             }
 
-            it("never walks an element again once a date serializer has run") {
+            it("keeps the memory off once a date serializer has run") {
                 val s = large()
                 Trace("s" to s).run(listOf(listOf(date(2026), PRIMER, s, s)), { null }) pins
                     "date2026 <[D1,p,s,s]> a=."
             }
 
-            it("never walks an element again once a custom list has been read") {
+            it("keeps the memory off once a custom list has been read") {
                 val s = large()
                 val calls = Calls()
                 val custom = RandomList(listOf("a", s), calls)
@@ -518,7 +531,7 @@ class StageECommaMemoSpec :
                 calls.toString() pins "size=3 get=4 iterator=0 listIterator=0"
             }
 
-            it("walks an element again unnoticed when only built-in lists have been read") {
+            it("renders the same when the memory starts partway through a list") {
                 val s = large()
                 val dated = listOf(Instant.EPOCH, s)
                 Trace("s" to s)
