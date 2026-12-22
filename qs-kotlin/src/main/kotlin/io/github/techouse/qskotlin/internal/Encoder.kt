@@ -278,8 +278,9 @@ internal object Encoder {
         var index: Int = 0,
         var adjustedPath: KeyPathNode = path,
         var effectiveCommaLength: Int? = null,
-        var iterableList: List<Any?>? = null,
-        var sequentialListIterator: Iterator<*>? = null,
+        // The materialised or snapshot list, or the live iterator of an exact LinkedList. The two
+        // never coexist, and a second field would enlarge every frame.
+        var sequence: Any? = null,
         var trackedObject: Any? = null,
     )
 
@@ -513,7 +514,7 @@ internal object Encoder {
                     }
 
                     if (obj is Iterable<*> && obj !is List<*>) {
-                        frame.iterableList = obj.toList()
+                        frame.sequence = obj.toList()
                     }
 
                     val objKeys: List<Any?> =
@@ -564,7 +565,7 @@ internal object Encoder {
                                     when (obj) {
                                         is Map<*, *> -> obj.keys
                                         is List<*> -> obj.indices
-                                        is Iterable<*> -> frame.iterableList!!.indices
+                                        is Iterable<*> -> (frame.sequence as List<*>).indices
 
                                         else -> emptyList()
                                     }
@@ -585,7 +586,7 @@ internal object Encoder {
                                 obj is Iterable<*> &&
                                 (frame.effectiveCommaLength
                                     ?: if (obj is Collection<*>) obj.size
-                                    else frame.iterableList!!.size) == 1
+                                    else (frame.sequence as List<*>).size) == 1
                         )
                             pathForChildren.append("[]")
                         else pathForChildren
@@ -594,7 +595,7 @@ internal object Encoder {
                         if (obj is Iterable<*>) {
                             when (obj) {
                                 is Collection<*> -> obj.isEmpty()
-                                else -> frame.iterableList!!.isEmpty()
+                                else -> (frame.sequence as List<*>).isEmpty()
                             }
                         } else {
                             false
@@ -626,7 +627,7 @@ internal object Encoder {
                             context.filter !is IterableFilter
                     ) {
                         if (context.sort == null) {
-                            frame.sequentialListIterator = obj.iterator()
+                            frame.sequence = obj.iterator()
                         } else if (
                             context.filter == null &&
                                 context.serializeDate == null &&
@@ -636,7 +637,7 @@ internal object Encoder {
                             // Snapshot the exact LinkedList only after sorting completes
                             // and only when no explicit user callbacks are configured; dropped
                             // before descending into any non-inert child that could run user code.
-                            frame.iterableList = obj.toList()
+                            frame.sequence = obj.toList()
                         }
                     }
                     frame.phase = Phase.ITERATE
@@ -665,7 +666,7 @@ internal object Encoder {
                                 when (obj) {
                                     is Map<*, *> -> Pair(obj[key], !obj.containsKey(key))
                                     is Iterable<*> -> {
-                                        val seqIter = frame.sequentialListIterator
+                                        val seqIter = frame.sequence as? Iterator<*>
                                         if (seqIter != null) {
                                             try {
                                                 if (seqIter.hasNext()) {
@@ -678,7 +679,7 @@ internal object Encoder {
                                                 val list = obj as LinkedList<*>
                                                 if (index < list.size) {
                                                     val fresh = list.listIterator(index)
-                                                    frame.sequentialListIterator = fresh
+                                                    frame.sequence = fresh
                                                     Pair(fresh.next(), false)
                                                 } else {
                                                     Pair(null, true)
@@ -686,7 +687,7 @@ internal object Encoder {
                                             }
                                         } else {
                                             val index = key as? Int
-                                            val list = frame.iterableList ?: (obj as List<*>)
+                                            val list = (frame.sequence ?: obj) as List<*>
                                             if (index != null && index >= 0 && index < list.size) {
                                                 Pair(list[index], false)
                                             } else {
@@ -732,7 +733,7 @@ internal object Encoder {
                         else context.encoder
                     val childContext = context.withEncoder(childEncoder)
 
-                    if (frame.iterableList != null && obj is LinkedList<*>) {
+                    if (frame.sequence is List<*> && obj is LinkedList<*>) {
                         val mayRunUserCode =
                             context.filter != null ||
                                 context.serializeDate != null ||
@@ -740,7 +741,7 @@ internal object Encoder {
                                 !isStandardCharset(context.charset) ||
                                 !isInertEncodeValue(value)
                         if (mayRunUserCode) {
-                            frame.iterableList = null
+                            frame.sequence = null
                         }
                     }
 
