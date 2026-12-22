@@ -1204,5 +1204,17 @@ class StageE8498SequentialListSpec :
                     }
                 }
             }
+
+            it("keeps indexed reads for LinkedList subclasses, empty lists and key filters") {
+                val options = EncodeOptions(encode = false)
+                val subclass = object : LinkedList<String>(listOf("a", "b")) {}
+
+                encode(mapOf("k" to subclass), options) shouldBe "k[0]=a&k[1]=b"
+                encode(mapOf("k" to LinkedList<String>()), options) shouldBe ""
+                encode(
+                    mapOf("k" to LinkedList(listOf("a", "b"))),
+                    EncodeOptions(encode = false, filter = IterableFilter(listOf("k", 1, 0))),
+                ) shouldBe "k[1]=b&k[0]=a"
+            }
         }
     })

@@ -265,6 +265,28 @@ internal object Encoder {
         return text.toString()
     }
 
+    /**
+     * Reads an exact [LinkedList] in index order through one iterator, so that encode() can index
+     * it like any other list. It is only good for one ascending pass over the indices.
+     *
+     * Keep this out of encode(): an iterator branch there, though never taken for other lists, made
+     * C2 compile them measurably slower.
+     */
+    private class LinkedListCursor(private val source: LinkedList<*>) : AbstractList<Any?>() {
+        private var iterator: ListIterator<*> = source.listIterator()
+
+        override val size: Int
+            get() = source.size
+
+        override fun get(index: Int): Any? =
+            try {
+                iterator.next()
+            } catch (_: ConcurrentModificationException) {
+                iterator = source.listIterator(index)
+                iterator.next()
+            }
+    }
+
     // Mutable traversal frame; kept local to avoid leaking internal state.
     private class Frame(
         var obj: Any?,
@@ -278,9 +300,7 @@ internal object Encoder {
         var index: Int = 0,
         var adjustedPath: KeyPathNode = path,
         var effectiveCommaLength: Int? = null,
-        // The materialised or snapshot list, or the live iterator of an exact LinkedList. The two
-        // never coexist, and a second field would enlarge every frame.
-        var sequence: Any? = null,
+        var iterableList: List<Any?>? = null,
         var trackedObject: Any? = null,
     )
 
@@ -514,7 +534,7 @@ internal object Encoder {
                     }
 
                     if (obj is Iterable<*> && obj !is List<*>) {
-                        frame.sequence = obj.toList()
+                        frame.iterableList = obj.toList()
                     }
 
                     val objKeys: List<Any?> =
@@ -565,7 +585,7 @@ internal object Encoder {
                                     when (obj) {
                                         is Map<*, *> -> obj.keys
                                         is List<*> -> obj.indices
-                                        is Iterable<*> -> (frame.sequence as List<*>).indices
+                                        is Iterable<*> -> frame.iterableList!!.indices
 
                                         else -> emptyList()
                                     }
@@ -586,7 +606,7 @@ internal object Encoder {
                                 obj is Iterable<*> &&
                                 (frame.effectiveCommaLength
                                     ?: if (obj is Collection<*>) obj.size
-                                    else (frame.sequence as List<*>).size) == 1
+                                    else frame.iterableList!!.size) == 1
                         )
                             pathForChildren.append("[]")
                         else pathForChildren
@@ -595,7 +615,7 @@ internal object Encoder {
                         if (obj is Iterable<*>) {
                             when (obj) {
                                 is Collection<*> -> obj.isEmpty()
-                                else -> (frame.sequence as List<*>).isEmpty()
+                                else -> frame.iterableList!!.isEmpty()
                             }
                         } else {
                             false
@@ -619,27 +639,7 @@ internal object Encoder {
 
                     frame.objKeys = objKeys
                     frame.adjustedPath = adjustedPath
-                    if (
-                        obj is LinkedList<*> &&
-                            obj.javaClass == LinkedList::class.java &&
-                            obj.isNotEmpty() &&
-                            !context.isCommaGenerator &&
-                            context.filter !is IterableFilter
-                    ) {
-                        if (context.sort == null) {
-                            frame.sequence = obj.iterator()
-                        } else if (
-                            context.filter == null &&
-                                context.serializeDate == null &&
-                                !context.hasCustomEncoder &&
-                                isStandardCharset(context.charset)
-                        ) {
-                            // Snapshot the exact LinkedList only after sorting completes
-                            // and only when no explicit user callbacks are configured; dropped
-                            // before descending into any non-inert child that could run user code.
-                            frame.sequence = obj.toList()
-                        }
-                    }
+                    if (obj is LinkedList<*>) startLinkedList(frame, obj, context)
                     frame.phase = Phase.ITERATE
                     continue
                 }
@@ -666,33 +666,12 @@ internal object Encoder {
                                 when (obj) {
                                     is Map<*, *> -> Pair(obj[key], !obj.containsKey(key))
                                     is Iterable<*> -> {
-                                        val seqIter = frame.sequence as? Iterator<*>
-                                        if (seqIter != null) {
-                                            try {
-                                                if (seqIter.hasNext()) {
-                                                    Pair(seqIter.next(), false)
-                                                } else {
-                                                    Pair(null, true)
-                                                }
-                                            } catch (_: ConcurrentModificationException) {
-                                                val index = key as Int
-                                                val list = obj as LinkedList<*>
-                                                if (index < list.size) {
-                                                    val fresh = list.listIterator(index)
-                                                    frame.sequence = fresh
-                                                    Pair(fresh.next(), false)
-                                                } else {
-                                                    Pair(null, true)
-                                                }
-                                            }
+                                        val index = key as? Int
+                                        val list = frame.iterableList ?: (obj as List<*>)
+                                        if (index != null && index >= 0 && index < list.size) {
+                                            Pair(list[index], false)
                                         } else {
-                                            val index = key as? Int
-                                            val list = (frame.sequence ?: obj) as List<*>
-                                            if (index != null && index >= 0 && index < list.size) {
-                                                Pair(list[index], false)
-                                            } else {
-                                                Pair(null, true)
-                                            }
+                                            Pair(null, true)
                                         }
                                     }
 
@@ -733,16 +712,8 @@ internal object Encoder {
                         else context.encoder
                     val childContext = context.withEncoder(childEncoder)
 
-                    if (frame.sequence is List<*> && obj is LinkedList<*>) {
-                        val mayRunUserCode =
-                            context.filter != null ||
-                                context.serializeDate != null ||
-                                context.hasCustomEncoder ||
-                                !isStandardCharset(context.charset) ||
-                                !isInertEncodeValue(value)
-                        if (mayRunUserCode) {
-                            frame.sequence = null
-                        }
+                    if (frame.iterableList != null && obj is LinkedList<*>) {
+                        dropSnapshotBeforeUserCode(frame, context, value)
                     }
 
                     frame.phase = Phase.WAIT_CHILD
@@ -772,6 +743,44 @@ internal object Encoder {
     private fun checkDepth(currentDepth: Int, depth: Int) {
         if (currentDepth > depth) {
             throw IndexOutOfBoundsException("Input depth exceeded depth option of $depth")
+        }
+    }
+
+    private fun startLinkedList(frame: Frame, list: LinkedList<*>, context: TraversalContext) {
+        if (
+            list.javaClass != LinkedList::class.java ||
+                list.isEmpty() ||
+                context.isCommaGenerator ||
+                context.filter is IterableFilter
+        ) {
+            return
+        }
+        if (context.sort == null) {
+            frame.iterableList = LinkedListCursor(list)
+        } else if (
+            context.filter == null &&
+                context.serializeDate == null &&
+                !context.hasCustomEncoder &&
+                isStandardCharset(context.charset)
+        ) {
+            // Snapshot the exact LinkedList only after sorting completes and only when no explicit
+            // user callbacks are configured; dropped before descending into any non-inert child
+            // that could run user code.
+            frame.iterableList = list.toList()
+        }
+    }
+
+    /** A sorted snapshot goes stale once user code can run. A cursor reads the live list. */
+    private fun dropSnapshotBeforeUserCode(frame: Frame, context: TraversalContext, value: Any?) {
+        if (
+            frame.iterableList !is LinkedListCursor &&
+                (context.filter != null ||
+                    context.serializeDate != null ||
+                    context.hasCustomEncoder ||
+                    !isStandardCharset(context.charset) ||
+                    !isInertEncodeValue(value))
+        ) {
+            frame.iterableList = null
         }
     }
 
