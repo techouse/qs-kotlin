@@ -574,6 +574,22 @@ class StageECommaMemoSpec :
                 }
                     .shouldBeTrue()
             }
+
+            it("does not read a long plain list again at each reference to it") {
+                val plain = MutableList<Any?>(500_000) { "p" }
+                val references = MutableList<Any?>(500_000) { plain }
+                finishes {
+                    encode(mapOf("a" to listOf(references)), constant) shouldBe "a=."
+                }
+                    .shouldBeTrue()
+            }
+
+            it("does not read a long list again at each reference to itself") {
+                val cyclic = MutableList<Any?>(500_000) { "p" }
+                repeat(500_000) { cyclic.add(cyclic) }
+                finishes { encode(mapOf("a" to listOf(cyclic)), constant) shouldBe "a=." }
+                    .shouldBeTrue()
+            }
         }
     })
 

@@ -210,8 +210,29 @@ internal object Encoder {
         fun serialize(value: Any?): Any? {
             if (value !is List<*>) return leaf(value)
             if (!isTrustedJvmList(value)) forget()
-            else if (remembering && lists?.get(value) == false) return value
+            else if ((remembering && lists?.get(value) == false) || takenPlain(value)) return value
             return walk(value)
+        }
+
+        /**
+         * Takes [list], of a trusted class, as finished if nothing in it is a list or a date. Such
+         * a list needs no frame: reading it runs no user code, and nothing in it can change.
+         */
+        private fun takenPlain(list: List<*>): Boolean {
+            val own = list.size + 1
+            val long = own >= REMEMBERED_WORK
+            // A long list that is being joined, or was remembered, is not read again here.
+            if (long && lists?.containsKey(list) == true) return false
+            for (item in list) {
+                if (item is List<*> || item is LocalDateTime || item is Instant) return false
+            }
+            if (long && remembering && work > REMEMBER_AFTER) {
+                val remembered = lists ?: IdentityHashMap<Any, Boolean>().also { lists = it }
+                remembered[list] = false
+                rememberedWork += own
+            }
+            work += own
+            return true
         }
 
         private fun walk(value: List<*>): Any {
@@ -226,8 +247,13 @@ internal object Encoder {
                 var child: List<*>? = null
                 while (child == null && frame.hasNext()) {
                     val item = frame.next(callbackEpoch)
-                    if (item is List<*> && enter(joining, item)) child = item
-                    else frame.accept(leaf(item), callbackEpoch)
+                    when {
+                        item !is List<*> -> frame.accept(leaf(item), callbackEpoch)
+                        isTrustedJvmList(item) && takenPlain(item) ->
+                            frame.accept(item, callbackEpoch)
+                        enter(joining, item) -> child = item
+                        else -> frame.accept(item, callbackEpoch)
+                    }
                 }
                 if (child != null) {
                     if (!isTrustedJvmList(child)) {
