@@ -175,133 +175,99 @@ internal object Encoder {
             list.javaClass == LinkedList::class.java ||
             list.javaClass in trustedJvmListClasses
 
-    /** The open lists of a plain walk that [CommaDateWalk] is to finish while remembering. */
-    private class Handover(val joining: MutableSet<Any>, val stack: ArrayDeque<JoinFrame>)
-
     /**
      * One comma-list preparation: serializes the dates inside the nested lists of one list value
-     * the way the comma format joins them, copying a list only when one of its elements changed.
-     * Both walks use an explicit stack, so deep nesting does not overflow, and leave a list that is
+     * the way the comma format joins them, copying a list only when one of its elements changed. It
+     * walks with an explicit stack, so deep nesting does not overflow, and leaves a list that is
      * already being joined as it is.
      *
      * Walking every path to a shared list is exponential for lists like x = [x, x]. So once a
-     * preparation has walked more than [REMEMBER_AFTER], [walkRemembering] takes over from [walk].
-     * It does not walk a list again after walking it in full and finding nothing to change. That is
-     * only sound while no user code can run: before a date serializer is called, or a list that is
-     * not exactly one of [trustedJvmListClasses] is read, everything is forgotten for the rest of
-     * the preparation.
+     * preparation has walked more than [REMEMBER_AFTER], it remembers lists it has walked in full
+     * and found nothing to change in, and does not walk them again. That is only sound while no
+     * user code can run: before a date serializer is called, or a list that is not exactly one of
+     * [trustedJvmListClasses] is read, everything is forgotten for the rest of the preparation.
      */
     private class CommaDateWalk(private val serializeDate: DateSerializer?, values: Iterable<*>) {
         private var callbackEpoch = 0
 
         private var remembering = values is List<*> && isTrustedJvmList(values)
-        private var remembered: MutableSet<Any>? = null
 
-        // Lists plus their elements, the part of that inside remembered lists, and the back
-        // references the remembering walk has met.
+        // By identity: a list being joined maps to true, a remembered one to false.
+        private var lists: IdentityHashMap<Any, Boolean>? = null
+
+        // The lists finished so far plus their elements, the part of that inside remembered lists,
+        // and the back references met.
         private var work = 0L
         private var rememberedWork = 0L
         private var cycles = 0L
 
-        // For each list marked by walkRemembering, in stack order: the work not inside remembered
-        // lists and the number of back references met, both as they were when it was entered.
+        // For each marked list, in stack order: the work not inside remembered lists and the number
+        // of back references met, both as they were when it was entered.
         private var marks = LongArray(0)
         private var markTop = 0
 
         fun serialize(value: Any?): Any? {
             if (value !is List<*>) return leaf(value)
-            if (!isTrustedJvmList(value)) forget() else if (isRemembered(value)) return value
-
-            if (!remembering || work <= REMEMBER_AFTER) {
-                val result = walk(value)
-                if (result !is Handover) return result
-                return walkRemembering(result.joining, result.stack, enteredRoot = false)
-            }
-            val joining = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
-            val stack = ArrayDeque<JoinFrame>()
-            joining.add(value)
-            stack.add(createFrame(value))
-            return walkRemembering(joining, stack, enteredRoot = true)
+            if (!isTrustedJvmList(value)) forget()
+            else if (remembering && lists?.get(value) == false) return value
+            return walk(value)
         }
 
-        /**
-         * The walk without memory. When it is time to start remembering, it returns a [Handover]
-         * instead of the result.
-         */
         private fun walk(value: List<*>): Any {
-            val joining = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
-            val stack = ArrayDeque<JoinFrame>()
-            joining.add(value)
-            stack.add(createFrame(value))
-            if (isOverBudget(value)) return Handover(joining, stack)
+            val joining = lists ?: IdentityHashMap<Any, Boolean>().also { lists = it }
+            // The frames above the one being read.
+            val parents = ArrayDeque<JoinFrame>()
+            var frame = createFrame(value)
+            joining[value] = true
+            markIfRemembering()
             while (true) {
-                val frame = stack.last()
-                if (frame.hasNext()) {
+                // Read elements until one is a list to walk.
+                var child: List<*>? = null
+                while (child == null && frame.hasNext()) {
                     val item = frame.next(callbackEpoch)
-                    if (item is List<*> && joining.add(item)) {
-                        if (!isTrustedJvmList(item)) {
-                            callbackEpoch++
-                            forget()
-                        }
-                        stack.add(createFrame(item))
-                        if (isOverBudget(item)) {
-                            return Handover(joining, stack)
-                        }
-                    } else {
-                        frame.accept(leaf(item), callbackEpoch)
+                    if (item is List<*> && enter(joining, item)) child = item
+                    else frame.accept(leaf(item), callbackEpoch)
+                }
+                if (child != null) {
+                    if (!isTrustedJvmList(child)) {
+                        callbackEpoch++
+                        forget()
                     }
+                    val next = createFrame(child)
+                    parents.add(frame)
+                    frame = next
+                    markIfRemembering()
                     continue
                 }
-                stack.removeLast()
-                joining.remove(frame.source)
-                val result: Any = frame.copy ?: frame.source
-                stack.lastOrNull()?.accept(result, callbackEpoch) ?: return result
-            }
-        }
-
-        /**
-         * Finishes a walk, remembering lists. It marks each list it enters, and the root too when
-         * [enteredRoot] says it has not been read yet. The other lists already on [stack] are
-         * partly walked, so they are never remembered.
-         */
-        private fun walkRemembering(
-            joining: MutableSet<Any>,
-            stack: ArrayDeque<JoinFrame>,
-            enteredRoot: Boolean,
-        ): Any {
-            if (enteredRoot) mark()
-            while (true) {
-                val frame = stack.last()
-                if (frame.hasNext()) {
-                    val item = frame.next(callbackEpoch)
-                    if (item is List<*> && joining.add(item)) {
-                        if (!isTrustedJvmList(item)) {
-                            callbackEpoch++
-                            forget()
-                        } else if (isRemembered(item)) {
-                            joining.remove(item)
-                            frame.accept(item, callbackEpoch)
-                            continue
-                        }
-                        stack.add(createFrame(item))
-                        mark()
-                    } else {
-                        // What a list holding a cycle contains depends on the lists around it.
-                        if (item is List<*>) cycles++
-                        frame.accept(leaf(item), callbackEpoch)
-                    }
-                    continue
-                }
-                stack.removeLast()
-                joining.remove(frame.source)
                 work += frame.index + 1
+                // Lists entered before remembering began have no mark; they lie below the others.
+                var clean = false
                 if (markTop > 0) {
                     markTop -= 2
-                    remember(frame, marks[markTop], marks[markTop + 1])
+                    clean = isClean(frame, marks[markTop], marks[markTop + 1])
                 }
+                if (clean) joining[frame.source] = false else joining.remove(frame.source)
                 val result: Any = frame.copy ?: frame.source
-                stack.lastOrNull()?.accept(result, callbackEpoch) ?: return result
+                frame = parents.removeLastOrNull() ?: return result
+                frame.accept(result, callbackEpoch)
             }
+        }
+
+        /**
+         * Enters [list] in [joining], unless it is to be taken as it is: it is already being
+         * joined, or it is remembered.
+         */
+        private fun enter(joining: IdentityHashMap<Any, Boolean>, list: List<*>): Boolean {
+            val active = joining.put(list, true) ?: return true
+            if (active) {
+                // What a list holding a cycle contains depends on the lists around it.
+                cycles++
+            } else if (remembering) {
+                joining[list] = false
+            } else {
+                return true
+            }
+            return false
         }
 
         private fun leaf(item: Any?): Any? =
@@ -326,42 +292,30 @@ internal object Encoder {
                 JoinFrame(list)
             }
 
-        /** Counts [list] on entry. Its size is read only while every list met is a built-in one. */
-        private fun isOverBudget(list: List<*>): Boolean {
-            if (!remembering) return false
-            work += list.size + 1
-            return work > REMEMBER_AFTER
-        }
-
-        private fun mark() {
+        /** Marks the list just entered, if it may be remembered when it is finished. */
+        private fun markIfRemembering() {
+            if (work <= REMEMBER_AFTER || !remembering) return
             if (markTop == marks.size) marks = marks.copyOf(maxOf(16, markTop * 2))
             marks[markTop++] = work - rememberedWork
             marks[markTop++] = cycles
         }
 
-        private fun remember(frame: JoinFrame, workAtEntry: Long, cyclesAtEntry: Long) {
+        /** Whether the list just finished is one to remember. */
+        private fun isClean(frame: JoinFrame, workAtEntry: Long, cyclesAtEntry: Long): Boolean {
             if (
                 !remembering ||
                     frame.copy != null ||
                     cycles != cyclesAtEntry ||
                     work - rememberedWork - workAtEntry < REMEMBERED_WORK
             ) {
-                return
+                return false
             }
             rememberedWork = work - workAtEntry
-            val set =
-                remembered
-                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also {
-                        remembered = it
-                    }
-            set.add(frame.source)
+            return true
         }
-
-        private fun isRemembered(list: List<*>): Boolean = remembered?.contains(list) == true
 
         private fun forget() {
             remembering = false
-            remembered = null
         }
     }
 
