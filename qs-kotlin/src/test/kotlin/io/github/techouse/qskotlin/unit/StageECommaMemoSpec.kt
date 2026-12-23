@@ -649,6 +649,48 @@ class StageECommaMemoSpec :
                     .shouldBeTrue()
             }
 
+            it("does not remember a list that was open when a custom list was read") {
+                val calls = Calls()
+                val custom = RandomList(listOf("a", "b"), calls)
+                // Large enough to be remembered, and unchanged when it is finished.
+                val open = large().apply { add(custom) }
+                // The second pass over the custom list changes the list finished before it.
+                calls.onGet = { if (it == 5) open.add(date(2027)) }
+                Trace("open" to open, "custom" to custom)
+                    .run(listOf(PRIMER, listOf(open), custom, open), { null }) pins
+                    "date2027 <p> <[open]> <custom> <[100 strings,custom,D1]> a=.,.,.,."
+            }
+
+            it("still reaches a shared list below a date that no serializer sees") {
+                val deep = doubled(40) { a, b -> listOf(a, b) }
+                finishes {
+                    encode(mapOf("a" to listOf(date(2026), deep)), constant) shouldBe "a=.,."
+                }
+                    .shouldBeTrue()
+            }
+
+            it("walks a shared list once when it also holds empty and longer immutable lists") {
+                val deep =
+                    doubled(40) { a, b ->
+                        java.util.List.of(
+                            a,
+                            b,
+                            emptyList<Any?>(),
+                            Collections.emptyList<Any?>(),
+                            java.util.List.of<Any>(),
+                        )
+                    }
+                finishes { encode(mapOf("a" to listOf(deep)), constant) shouldBe "a=." }
+                    .shouldBeTrue()
+            }
+
+            it("does not walk a long list again at each place in the outer list") {
+                val long = MutableList<Any?>(200_000) { "p" }.apply { add(0, listOf(listOf("x"))) }
+                val outer = MutableList<Any?>(200_000) { long }
+                finishes { encode(mapOf("a" to outer), constant).length shouldBe 400_001 }
+                    .shouldBeTrue()
+            }
+
             it("does not read a long plain list again at each reference to it") {
                 val plain = MutableList<Any?>(500_000) { "p" }
                 val references = MutableList<Any?>(500_000) { plain }
