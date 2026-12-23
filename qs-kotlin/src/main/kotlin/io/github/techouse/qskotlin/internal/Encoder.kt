@@ -29,9 +29,9 @@ internal object Encoder {
     private val commaGenerator: ListFormatGenerator = ListFormat.COMMA.generator
 
     // How much one comma-list preparation walks, counted as lists plus their elements, before it
-    // starts remembering lists. Up to here it only counts, so ordinary input pays next to nothing.
-    // 2^17: lower slows ordinary branching lists, higher costs more per value with shared lists.
-    internal const val REMEMBER_AFTER = 1 shl 17
+    // starts remembering lists. Up to here it only counts, so small input pays next to nothing.
+    // 2^10: small input stays unremembered, and a lower value no longer makes shared lists cheaper.
+    internal const val REMEMBER_AFTER = 1 shl 10
 
     // A list is remembered once it holds this much work outside the lists already remembered.
     private const val REMEMBERED_WORK = 64
