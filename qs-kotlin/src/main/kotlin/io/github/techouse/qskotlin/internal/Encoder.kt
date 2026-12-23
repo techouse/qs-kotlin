@@ -30,7 +30,8 @@ internal object Encoder {
 
     // How much one comma-list preparation walks, counted as lists plus their elements, before it
     // starts remembering lists. Up to here it only counts, so ordinary input pays next to nothing.
-    internal const val REMEMBER_AFTER = 1 shl 18
+    // 2^17: lower slows ordinary branching lists, higher costs more per value with shared lists.
+    internal const val REMEMBER_AFTER = 1 shl 17
 
     // A list is remembered once it holds this much work outside the lists already remembered.
     private const val REMEMBERED_WORK = 64
