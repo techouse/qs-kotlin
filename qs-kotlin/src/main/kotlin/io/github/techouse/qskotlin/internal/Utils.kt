@@ -1601,9 +1601,20 @@ internal object Utils {
         }
     }
 
-    // Metadata records list origin, not ownership in this decode.
-    internal fun ownedCopyOfOverflow(value: Any?): Any? =
-        if (isOverflow(value)) copyInputValue(value, CopyState()) else value
+    // Metadata records list origin, not ownership in this decode. Only the map itself is copied:
+    // `decode` detaches what it holds once, together with the other places that hold it.
+    internal fun ownedCopyOfOverflow(value: Any?): Any? {
+        if (value !is Map<*, *> || !isOverflow(value)) return value
+        val copy =
+            createMergeTarget(
+                left = value,
+                right = null,
+                isOverflow = true,
+                isConflict = isConflict(value),
+            )
+        copyMapMetadata(value, copy)
+        return copy
+    }
 
     private fun writableTrackedMap(map: Map<*, *>, copyState: CopyState?): Map<*, *> =
         if (copyState != null && map !in copyState.copiedContainers) {
