@@ -2,10 +2,13 @@ package io.github.techouse.qskotlin.unit.internal
 
 import io.github.techouse.qskotlin.internal.SingleSlotList
 import io.github.techouse.qskotlin.internal.SparseList
+import io.github.techouse.qskotlin.internal.Utils
+import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 import io.kotest.matchers.types.shouldBeInstanceOf
 
 class SparseListInternalSpec :
@@ -68,6 +71,37 @@ class SparseListInternalSpec :
 
                 list.cloneDetached(preserveConflict = false).isConflict shouldBe false
                 origin shouldBe listOf("a")
+            }
+        }
+
+        describe("merging into a sparse list that another decode step holds") {
+            fun sparse(conflict: Boolean = false) =
+                SparseList(isConflict = conflict).apply {
+                    write(0, "a")
+                    write(1_000_000, "b")
+                }
+
+            for (source in listOf<Any>("c", listOf("c"))) {
+                it("appends $source without filling the gap or changing the list") {
+                    val target = sparse()
+
+                    val merged =
+                        Utils.merge(target, source, DecodeOptions(listLimit = 100))
+                            .shouldBeInstanceOf<SparseList>()
+
+                    merged shouldNotBeSameInstanceAs target
+                    merged.definedIndices() shouldBe intArrayOf(0, 1_000_000, 1_000_001)
+                    target.occupied shouldBe 2
+                }
+            }
+
+            it("keeps the conflict marker of the list it copies") {
+                val merged =
+                    Utils.merge(sparse(conflict = true), "c", DecodeOptions(listLimit = 100))
+                        .shouldBeInstanceOf<SparseList>()
+
+                merged.isConflict shouldBe true
+                merged.occupied shouldBe 3
             }
         }
 

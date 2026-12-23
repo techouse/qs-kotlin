@@ -2099,6 +2099,9 @@ internal object Utils {
                                                 currentTarget as MutableList<Any?>
                                             currentTarget is ConflictList ->
                                                 ConflictList().apply { addAll(currentTarget) }
+                                            // Copy what it holds, not the gap before a far index.
+                                            currentTarget is SparseList ->
+                                                currentTarget.cloneDetached()
                                             currentTarget is SingleSlotList ||
                                                 currentSource is SingleSlotList ||
                                                 currentSource is SparseList ->

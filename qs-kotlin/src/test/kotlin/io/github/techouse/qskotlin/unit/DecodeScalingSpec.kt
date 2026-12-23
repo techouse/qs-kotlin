@@ -75,6 +75,24 @@ class DecodeScalingSpec :
                     },
             )
 
+        test("appending to a list made sparse by a far index costs what it holds") {
+            // `b[]` reads the list `a` holds after the far index, and `b` then appends to it.
+            fun input(gap: Int): Map<String, Any?> {
+                val shared = listOf("old")
+                return linkedMapOf("a" to shared, "a[$gap]" to "new", "b[]" to shared, "b" to "z")
+            }
+            val small = input(1_000)
+            val large = input(500_000)
+            repeat(3) { decode(small, options) }
+
+            val smallBytes = allocatedBy { decode(small, options) }
+            val largeBytes = allocatedBy { decode(large, options) }
+
+            (largeBytes.toDouble() / smallBytes) shouldBeLessThan 4.0
+            decode(large, options) shouldBe
+                mapOf("a" to listOf("old", "new"), "b" to listOf("old", "new", "z"))
+        }
+
         for ((name, input) in workloads) {
             test("decoding $name allocates linearly") {
                 val small = input(2_000)
