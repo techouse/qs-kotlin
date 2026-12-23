@@ -154,11 +154,16 @@ internal object Decoder {
         return true
     }
 
-    private fun snapshotLazyIterable(value: Any?): Any? {
+    private fun snapshotLazyIterable(value: Any?, budget: Utils.MergeBudget?): Any? {
         if (value !is Iterable<*> || value is Collection<*>) return value
         val items = ArrayList<Any?>()
         for (item in value) {
             items.add(item)
+        }
+        // A map that is also iterable was noted whole, members included.
+        if (budget != null && Utils.isLazyIterable(value)) {
+            budget.consume(value, items)
+            items.forEach { budget.note(it) }
         }
         return items
     }
@@ -168,12 +173,16 @@ internal object Decoder {
         value: Any?,
         own: Boolean,
         options: DecodeOptions,
+        budget: Utils.MergeBudget?,
     ): Any? {
-        val left = if (own) current else snapshotLazyIterable(current)
-        val right = snapshotLazyIterable(value)
+        val left = if (own) current else snapshotLazyIterable(current, budget)
+        val right = snapshotLazyIterable(value, budget)
+        budget?.spendSpread(right)
         if (own && Utils.appendInPlace(left, right, options.listLimit)) {
             return left
         }
+        // An overflow map built here is appended to; anything else is copied.
+        if (!(own && left is Map<*, *>)) budget?.spendSpread(left)
         // Only a container built here is appended to in place: an overflow map
         // that the decoder returned may belong to the caller.
         val base = if (own) left else Utils.ownedCopyOfOverflow(left)
@@ -190,6 +199,7 @@ internal object Decoder {
         logKeys: ArrayList<String>,
         logValues: ArrayList<Any?>,
         options: DecodeOptions,
+        budget: Utils.MergeBudget?,
     ) {
         val keys = ArrayList(obj.keys)
         val bases = ArrayList<String>()
@@ -282,7 +292,7 @@ internal object Decoder {
             var folded = vals[0]
             for (v in 1 until vals.size) {
                 // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
-                folded = combineDuplicateValue(folded, vals[v], own = v > 1, options = options)
+                folded = combineDuplicateValue(folded, vals[v], v > 1, options, budget)
             }
             val otherKey = if (survivor == group) "$group[]" else group
             obj.remove(otherKey)
@@ -293,6 +303,7 @@ internal object Decoder {
     internal fun parseQueryStringValues(
         str: String,
         options: DecodeOptions = DecodeOptions(),
+        budget: Utils.MergeBudget? = null,
     ): MutableMap<String, Any?> {
         val obj = mutableMapOf<String, Any?>()
 
@@ -413,7 +424,7 @@ internal object Decoder {
                 val parsedValue = parseListValue(rawValue, options, currentListLength)
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
-                        options.decodeValue(v as String?, charset)
+                        options.decodeValue(v as String?, charset).also { budget?.note(it) }
                     }
             }
             if (key.isEmpty()) continue
@@ -448,6 +459,7 @@ internal object Decoder {
             // Strict limits on a raw comma group were checked before splitting. What the decoder
             // returned, or the group wrapped by `[]=`, is checked here, as Node qs does.
             if (options.comma && value is List<*> && value.size > options.listLimit) {
+                budget?.spend(value)
                 value =
                     Utils.combine(
                         emptyList<Any?>(),
@@ -458,6 +470,7 @@ internal object Decoder {
             }
 
             val existing = obj.containsKey(key)
+            if (!existing) budget?.addInput(key.length)
             if (logKeys != null && !existing && !hasPair) {
                 if (key.endsWith("[]")) {
                     hasBracketKey = true
@@ -471,7 +484,7 @@ internal object Decoder {
                     val own = key in combinedKeys
                     var current = obj[key]
                     if (!own && current is Iterable<*> && current !is Collection<*>) {
-                        current = snapshotLazyIterable(current)
+                        current = snapshotLazyIterable(current, budget)
                         val firstIdx = lazyFirstLogIndex?.remove(key)
                         if (firstIdx != null && logValues != null) {
                             logValues[firstIdx] = current
@@ -479,18 +492,12 @@ internal object Decoder {
                     }
                     var incoming = value
                     if (incoming is Iterable<*> && incoming !is Collection<*>) {
-                        incoming = snapshotLazyIterable(incoming)
+                        incoming = snapshotLazyIterable(incoming, budget)
                         if (logValues != null) {
                             logValues[logIdx] = incoming
                         }
                     }
-                    obj[key] =
-                        combineDuplicateValue(
-                            current,
-                            incoming,
-                            own = own,
-                            options = options,
-                        )
+                    obj[key] = combineDuplicateValue(current, incoming, own, options, budget)
                     combinedKeys.add(key)
                 }
 
@@ -511,7 +518,7 @@ internal object Decoder {
         }
 
         if (hasPair && logKeys != null && logValues != null) {
-            foldBracketSpellings(obj, logKeys, logValues, options)
+            foldBracketSpellings(obj, logKeys, logValues, options, budget)
         }
 
         return obj
@@ -556,9 +563,11 @@ internal object Decoder {
         var leaf =
             if (valuesParsed) resolvedValue
             else parseListValue(resolvedValue, options, currentListLength)
+        val budget = copyState?.budget
         // Object input splits a comma value here, so an oversized group becomes an overflow map
         // exactly as string input does.
         if (leaf !== resolvedValue && leaf is List<*> && leaf.size > options.listLimit) {
+            budget?.spend(leaf)
             leaf =
                 Utils.combine(
                     emptyList<Any?>(),
@@ -585,8 +594,10 @@ internal object Decoder {
                                 if (options.throwOnLimitExceeded) {
                                     throw Utils.listLimitExceeded(options.listLimit)
                                 }
+                                budget?.spend(leaf)
                                 Utils.listToOverflowMap(leaf)
                             } else if (leaf.origin != null || leaf.isConflict) {
+                                budget?.spend(leaf)
                                 // Detach a promoted/conflict list with ordinary list semantics,
                                 // matching dense `Utils.combine` and Node `[].concat(s)`.
                                 leaf.cloneDetached(preserveConflict = false)
@@ -599,15 +610,19 @@ internal object Decoder {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    iterable.map {
-                                        Utils.resolveReplacement(
-                                            Utils.copyInputValue(it, copyState),
-                                            copyState,
-                                        )
-                                    }
+                                    val lazy = Utils.isLazyIterable(iterable)
+                                    iterable
+                                        .map {
+                                            Utils.resolveReplacement(
+                                                Utils.copyInputValue(it, copyState, isInput = lazy),
+                                                copyState,
+                                            )
+                                        }
+                                        .also { budget?.consume(leaf, it) }
                                 } else {
                                     leaf
                                 }
+                            budget?.spendSpread(unpackedLeaf)
                             Utils.combine(
                                 emptyList<Any?>(),
                                 unpackedLeaf,

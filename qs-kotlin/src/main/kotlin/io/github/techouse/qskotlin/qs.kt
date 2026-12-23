@@ -39,6 +39,9 @@ private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
  * @param options [DecodeOptions] optional decoder settings
  * @return [Map<String, Any?>] the decoded Map
  * @throws IllegalArgumentException if the input is not a String or Map
+ * @throws IndexOutOfBoundsException if a limit is exceeded with
+ *   [DecodeOptions.throwOnLimitExceeded], or if merging repeated references to one container visits
+ *   too many entries
  */
 @Throws(IllegalArgumentException::class, IndexOutOfBoundsException::class)
 @JvmOverloads
@@ -59,13 +62,16 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
 
     val decodeFromString = input is String
 
+    // Only input or a custom decoder can put one container in several places.
+    val budget = if (input is Map<*, *> || options.hasCustomDecoder) Utils.MergeBudget() else null
+
     val tempObj: MutableMap<String, Any?>? =
-        if (input is String) Decoder.parseQueryStringValues(input, options) else null
+        if (input is String) Decoder.parseQueryStringValues(input, options, budget) else null
     // Callback values can be borrowed containers, including cyclic graphs and results of
     // previous decodes. Give their merges the same ownership and cycle tracking as Map input.
     val copyState =
         if (tempObj == null || tempObj.values.any { it is Map<*, *> || it is Iterable<*> })
-            Utils.CopyState()
+            Utils.CopyState(budget = budget)
         else null
     if (decodeFromString && tempObj != null && options.hasCustomDecoder && copyState != null) {
         // Detach custom-decoder Maps and Lists together through one CopyState before either
@@ -79,6 +85,12 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     }
     val structuredEntries: List<Pair<String, Any?>>? =
         if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
+    // The items `comma` splits a value of map input into are input too.
+    if (options.comma && budget?.shared == true) {
+        structuredEntries?.forEach { (_, value) ->
+            if (value is String) budget.addInput(value.count { it == ',' })
+        }
+    }
 
     if (decodeFromString && tempObj?.isNotEmpty() == true) {
         val allowDots = options.getAllowDots

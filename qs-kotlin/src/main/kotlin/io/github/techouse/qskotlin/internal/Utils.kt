@@ -247,10 +247,112 @@ internal object Utils {
         return key.toLongOrNull()
     }
 
+    /** An iterable whose items decode has not seen until it reads them. */
+    internal fun isLazyIterable(value: Any?): Boolean =
+        value is Iterable<*> && value !is Collection<*> && value !is Map<*, *>
+
+    /** One decode may visit this many entries, or ten times its input if that is more. */
+    private const val MIN_VISIT_LIMIT: Long = 100_000
+    private const val VISIT_LIMIT_FACTOR: Long = 10
+
+    /**
+     * Counts the entries one decode reads, copies or scans once its input holds a container in
+     * several places, and throws past the limit. Other input is never counted.
+     */
+    internal class MergeBudget {
+        // Input containers the copy memo does not hold: decoder values, and sets and other
+        // iterables of map input.
+        private var seen: MutableSet<Any>? = null
+        // Iterables that are not collections, whose items are only known once decode reads them.
+        private var consumed: MutableSet<Any>? = null
+
+        var shared: Boolean = false
+        private var inputSize: Long = 0
+        var visited: Long = 0
+            private set
+
+        /** Adds entries of the input as the caller or the decoder gave it, never of a copy. */
+        fun addInput(entries: Int) {
+            inputSize += entries
+        }
+
+        fun isNoted(container: Any): Boolean = seen?.contains(container) == true
+
+        /** Records the containers [value] holds. [copied] has the ones the copy walk has met. */
+        fun note(value: Any?, copied: Map<Any, Any>? = null) {
+            if (value !is Map<*, *> && value !is Iterable<*>) return
+            val seen =
+                seen
+                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also { seen = it }
+            // Made only for a container that holds containers: most hold none.
+            var pending: ArrayList<Any>? = null
+            var container: Any = value
+            while (true) {
+                if (copied?.containsKey(container) == true || !seen.add(container)) {
+                    shared = true
+                } else {
+                    val members =
+                        when (container) {
+                            is Map<*, *> -> container.values
+                            is Collection<*> -> container
+                            // May be readable only once: see [consume].
+                            else -> null
+                        }
+                    if (members != null) {
+                        inputSize += members.size
+                        for (member in members) {
+                            if (member is Map<*, *> || member is Iterable<*>) {
+                                (pending ?: ArrayList<Any>().also { pending = it }).add(member)
+                            }
+                        }
+                    }
+                }
+                val next = pending
+                if (next.isNullOrEmpty()) return
+                container = next.removeAt(next.lastIndex)
+            }
+        }
+
+        /** Records the [items] decode read from [source], if it is a lazy iterable. */
+        fun consume(source: Any?, items: Collection<*>) {
+            if (source == null || !isLazyIterable(source)) return
+            val consumed =
+                consumed
+                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also {
+                        consumed = it
+                    }
+            if (consumed.add(source)) inputSize += items.size else shared = true
+        }
+
+        /** Counts reading, copying or scanning every entry of [value]; a value is one entry. */
+        fun spend(value: Any?) {
+            if (!shared) return
+            visited +=
+                when (value) {
+                    is SparseList -> value.occupied
+                    is SingleSlotList -> 1
+                    is Map<*, *> -> value.size
+                    is Collection<*> -> value.size
+                    else -> 1
+                }
+            val limit = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
+            if (visited > limit) {
+                throw IndexOutOfBoundsException(
+                    "Merge limit exceeded. Only $limit entries may be visited when a container is used in several places.",
+                )
+            }
+        }
+
+        /** Counts what combining [value] with another reads: a map that is no list is one value. */
+        fun spendSpread(value: Any?) =
+            spend(if (value is Map<*, *> && !isOverflow(value)) null else value)
+    }
+
     internal class CopyState(
         val memo: IdentityHashMap<Any, Any> = IdentityHashMap(),
         val copiedContainers: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap()),
         val widenedReplacements: IdentityHashMap<Any, Any> = IdentityHashMap(),
+        val budget: MergeBudget? = null,
     ) {
         private var iterableMaps: IdentityHashMap<Map<*, *>, Iterable<*>>? = null
 
@@ -639,10 +741,14 @@ internal object Utils {
             val key = k.toString()
             entries.add(key to v)
             if (k !is String) coercedKeys.add(key)
+            state.budget?.addInput(key.length)
         }
+        state.budget?.addInput(entries.size)
 
         if (coercedKeys.isEmpty()) {
-            entries.replaceAll { (key, value) -> key to copyInputValue(value, state) }
+            entries.replaceAll { (key, value) ->
+                key to copyInputValue(value, state, isInput = true)
+            }
             return entries
         }
 
@@ -655,29 +761,47 @@ internal object Utils {
         return buildList(entries.size) {
             for ((key, value) in entries) {
                 if (key !in coercedKeys) {
-                    add(key to copyInputValue(value, state))
+                    add(key to copyInputValue(value, state, isInput = true))
                 } else if (coercedValues.containsKey(key)) {
-                    add(key to copyInputValue(coercedValues.remove(key), state))
+                    add(key to copyInputValue(coercedValues.remove(key), state, isInput = true))
                 }
             }
         }
     }
 
-    internal fun copyInputValue(rootValue: Any?, state: CopyState): Any? {
-        if (rootValue !is Map<*, *> && rootValue !is List<*>) return rootValue
+    /**
+     * [isInput] marks containers the caller gave, in map input or as items of a lazy iterable: the
+     * [MergeBudget] then measures them and notices repeats.
+     */
+    internal fun copyInputValue(rootValue: Any?, state: CopyState, isInput: Boolean = false): Any? {
+        val budget = if (isInput) state.budget else null
+        if (rootValue !is Map<*, *> && rootValue !is List<*>) {
+            budget?.note(rootValue, state.memo)
+            return rootValue
+        }
         if (rootValue in state.copiedContainers) return resolveReplacement(rootValue, state)
         state.memo[rootValue]?.let {
+            budget?.shared = true
             return resolveReplacement(it, state)
         }
 
         val queue = ArrayDeque<CopyTask>()
 
         fun scheduleContainer(value: Any?): Any? {
-            if (value !is Map<*, *> && value !is List<*>) return value
+            if (value !is Map<*, *> && value !is List<*>) {
+                budget?.note(value, state.memo)
+                return value
+            }
             if (value is SingleSlotList || value is SparseList || value in state.copiedContainers)
                 return resolveReplacement(value, state)
             state.memo[value]?.let {
+                budget?.shared = true
                 return it
+            }
+            if (budget != null) {
+                if (budget.isNoted(value)) budget.shared = true
+                else
+                    budget.addInput(if (value is Map<*, *>) value.size else (value as List<*>).size)
             }
             return when (value) {
                 is Map<*, *> -> {
@@ -1557,6 +1681,8 @@ internal object Utils {
         var listIndex: Int = 0,
         var targetIsSet: Boolean = false,
         var sawUndefined: Boolean = false,
+        // The target's entries are already counted for this merge step, so no later pass is.
+        var countedTarget: Boolean = false,
         var mergeTarget: MutableMap<Any?, Any?>? = null,
         var sourceMap: Map<*, *>? = null,
         var lastCheckedSourceMap: Map<*, *>? = null,
@@ -1779,6 +1905,12 @@ internal object Utils {
             }
             return hasStr
         }
+
+        /** Whether choosing the key policy reads every key of [map], as for a `TreeMap`. */
+        fun scansKeys(map: Map<*, *>): Boolean =
+            !isStandardValueEqualityMap(map) &&
+                map !is HybridIdentityMap &&
+                !(map is IdentityHashMap<*, *> && identityMapHasStringKey(map))
 
         fun isNumericStartingString(key: Any?): Boolean =
             key is String && key.isNotEmpty() && key[0] in '0'..'9'
@@ -2007,8 +2139,18 @@ internal object Utils {
             ),
         )
 
-        fun unpackIfNeeded(value: Any?, fromNonListIterable: Boolean): Any? =
-            if (copyState != null && fromNonListIterable) copyInputValue(value, copyState)
+        val budget = copyState?.budget
+
+        /** Counts a source or target that may only be measured after decode has read it. */
+        fun spendRead(source: Any?, items: Collection<*>) {
+            budget?.consume(source, items)
+            budget?.spend(items)
+        }
+
+        /** Copies an item of a non-list [from] so that merging does not write to the caller's. */
+        fun unpackIfNeeded(value: Any?, fromNonListIterable: Boolean, from: Any?): Any? =
+            if (copyState != null && fromNonListIterable)
+                copyInputValue(value, copyState, isInput = isLazyIterable(from))
             else value
 
         fun writableTrackedMap(map: Map<*, *>): MutableMap<Any?, Any?> {
@@ -2090,6 +2232,8 @@ internal object Utils {
                     val listLikeTarget =
                         listLikeOverflowTarget(currentTarget, currentSource, copyState)
                     if (listLikeTarget != null) {
+                        budget?.spend(currentSource)
+                        if (listLikeTarget !== currentTarget) budget?.spend(currentTarget)
                         frame.overflowTarget = listLikeTarget
                         frame.overflowEntries = listLikeEntries(currentSource, copyState)
                         frame.overflowIndex = 0
@@ -2131,13 +2275,21 @@ internal object Utils {
                                     return list
                                 }
                                 if (currentSource is Iterable<*>) {
+                                    if (currentSource is Collection<*>) budget?.spend(currentSource)
                                     val targetList = writableList()
+                                    frame.countedTarget = targetList !== currentTarget
+                                    if (frame.countedTarget) budget?.spend(currentTarget)
                                     val rawSourceList: List<Any?> =
                                         if (currentSource is List<*>) {
                                             currentSource
                                         } else {
-                                            currentSource.map { unpackIfNeeded(it, true) }
+                                            currentSource.map {
+                                                unpackIfNeeded(it, true, currentSource)
+                                            }
                                         }
+                                    if (currentSource !is Collection<*>) {
+                                        spendRead(currentSource, rawSourceList)
+                                    }
                                     // Snapshot a self-merge so in-place writes to targetList do
                                     // not disturb source reads.
                                     val sourceList: List<Any?> =
@@ -2163,6 +2315,10 @@ internal object Utils {
                                         frame.listIndex = (sourceList as? SingleSlotList)?.slot ?: 0
                                     }
                                     frame.targetIsSet = false
+                                    if (!options.parseLists && !frame.countedTarget) {
+                                        budget?.spend(targetList)
+                                        frame.countedTarget = true
+                                    }
                                     // Only read when lists are disabled, so skip the scan
                                     // otherwise.
                                     frame.sawUndefined =
@@ -2174,6 +2330,10 @@ internal object Utils {
                                 }
 
                                 // List + Scalar (U21: count occupied elements, not Undefined holes)
+                                val readsTarget =
+                                    currentTarget.size >= options.listLimit ||
+                                        !(currentTarget is MutableList<*> && isOwned(currentTarget))
+                                budget?.spend(if (readsTarget) currentTarget else currentSource)
                                 val merged: Any =
                                     if (
                                         (currentTarget.size >= options.listLimit &&
@@ -2196,6 +2356,7 @@ internal object Utils {
                             }
 
                             targetIterable != null -> {
+                                if (targetIterable is Collection<*>) budget?.spend(targetIterable)
                                 val targetValues =
                                     if (currentTarget is Set<*>) setMergeCandidates(currentTarget)
                                     else targetIterable
@@ -2207,6 +2368,7 @@ internal object Utils {
                                     val sourceItems =
                                         if (sourceValues is List<*>) sourceValues
                                         else sourceValues.toList()
+                                    spendRead(currentSource, sourceItems)
                                     val targetItems =
                                         if (currentTarget is Set<*>) targetValues.toList() else null
                                     val positionalTarget =
@@ -2230,7 +2392,7 @@ internal object Utils {
                                             else sourceItems
                                         val targetList =
                                             targetEntries.mapTo(ArrayList()) {
-                                                unpackIfNeeded(it, fromNonListIterable = true)
+                                                unpackIfNeeded(it, true, currentTarget)
                                             }
                                         val fromNonList = currentSource !is List<*>
                                         val sourceList =
@@ -2241,7 +2403,7 @@ internal object Utils {
                                                 sourceEntries
                                             else
                                                 sourceEntries.map {
-                                                    unpackIfNeeded(it, fromNonList)
+                                                    unpackIfNeeded(it, fromNonList, currentSource)
                                                 }
                                         frame.targetList = targetList
                                         frame.sourceList = sourceList
@@ -2257,6 +2419,7 @@ internal object Utils {
                                                 (sourceList as? SingleSlotList)?.slot ?: 0
                                         }
                                         frame.targetIsSet = currentTarget is Set<*>
+                                        frame.countedTarget = true
                                         frame.sawUndefined =
                                             !frame.options.parseLists &&
                                                 (hasUndefinedHoles(targetList) ||
@@ -2289,7 +2452,11 @@ internal object Utils {
                                                     .filterNot { it is Undefined }
                                                     .map {
                                                         resolveReplacement(
-                                                            unpackIfNeeded(it, fromNonList),
+                                                            unpackIfNeeded(
+                                                                it,
+                                                                fromNonList,
+                                                                currentSource,
+                                                            ),
                                                             copyState,
                                                         )
                                                     }
@@ -2303,7 +2470,8 @@ internal object Utils {
                                                         .map {
                                                             unpackIfNeeded(
                                                                 it,
-                                                                fromNonListIterable = true,
+                                                                true,
+                                                                currentTarget,
                                                             )
                                                         }
                                                 val elements = base + filteredSource
@@ -2320,6 +2488,7 @@ internal object Utils {
                                     continue
                                 }
 
+                                budget?.spend(currentSource)
                                 val merged =
                                     when (currentTarget) {
                                         is Set<*> -> {
@@ -2329,7 +2498,8 @@ internal object Utils {
                                                     .map {
                                                         unpackIfNeeded(
                                                             it,
-                                                            fromNonListIterable = true,
+                                                            true,
+                                                            currentTarget,
                                                         )
                                                     }
                                             val elements = base + currentSource
@@ -2344,6 +2514,7 @@ internal object Utils {
 
                             currentTarget is Map<*, *> -> {
                                 if (currentSource is List<*>) {
+                                    budget?.spend(currentSource)
                                     val definedIndices = ArrayList<Int>()
                                     val definedKeys = ArrayList<String>()
                                     currentSource.forEachDefined { i, _ ->
@@ -2375,6 +2546,9 @@ internal object Utils {
                                             currentTarget is MutableMap<*, *> &&
                                             (keyPolicy == null ||
                                                 canReuseMapInPlace(currentTarget, keyPolicy))
+                                    if (!reusedInPlace || scansKeys(currentTarget)) {
+                                        budget?.spend(currentTarget)
+                                    }
                                     @Suppress("UNCHECKED_CAST")
                                     val mergeTarget: MutableMap<Any?, Any?> =
                                         if (reusedInPlace) {
@@ -2426,12 +2600,27 @@ internal object Utils {
                                     currentSource.forEachIndexed { index, item ->
                                         if (item !is Undefined) {
                                             indexedSource[index.toString()] =
-                                                unpackIfNeeded(item, fromNonListIterable = true)
+                                                unpackIfNeeded(item, true, currentSource)
                                         }
                                     }
                                     frame.source = indexedSource
                                     continue
                                 }
+                                // Appending reads the value; the target only if it is copied first.
+                                val copiesTarget =
+                                    when {
+                                        isOverflow(currentTarget) ||
+                                            (frame.options.strictMerge &&
+                                                isConflict(currentTarget)) ->
+                                            copyState != null &&
+                                                currentTarget !in copyState.copiedContainers
+                                        // A conflict list refers to the map without reading it.
+                                        frame.options.strictMerge -> false
+                                        else ->
+                                            !(currentTarget is MutableMap<*, *> &&
+                                                isOwned(currentTarget))
+                                    }
+                                budget?.spend(if (copiesTarget) currentTarget else currentSource)
                                 if (isOverflow(currentTarget)) {
                                     var targetMap = writableTrackedMap(currentTarget)
                                     val oldTargetMap = targetMap
@@ -2557,6 +2746,11 @@ internal object Utils {
                             }
 
                             else -> {
+                                if (
+                                    currentSource !is Iterable<*> || currentSource is Collection<*>
+                                ) {
+                                    budget?.spend(currentSource)
+                                }
                                 val merged =
                                     when (currentSource) {
                                         is Iterable<*> -> {
@@ -2646,12 +2840,22 @@ internal object Utils {
                                                                 currentSource
                                                                     .filterNot { it is Undefined }
                                                                     .map {
-                                                                        unpackIfNeeded(it, true)
+                                                                        unpackIfNeeded(
+                                                                            it,
+                                                                            true,
+                                                                            currentSource,
+                                                                        )
                                                                     }
                                                         } else {
                                                             targetPrefix + currentSource
                                                         }
                                                 }
+                                            if (
+                                                currentSource !is Collection<*> &&
+                                                    combined is Collection<*>
+                                            ) {
+                                                spendRead(currentSource, combined)
+                                            }
                                             if (combined is List<*>) {
                                                 enforceListLimit(combined, options)
                                             } else {
@@ -2687,11 +2891,18 @@ internal object Utils {
                             } else {
                                 for (v in currentTarget) {
                                     if (v !is Undefined) {
-                                        indexed[totalLen.toString()] = unpackIfNeeded(v, true)
+                                        indexed[totalLen.toString()] =
+                                            unpackIfNeeded(v, true, currentTarget)
                                     }
                                     totalLen++
                                 }
                             }
+                            spendRead(
+                                currentTarget,
+                                if (currentTarget is Collection<*>) currentTarget
+                                else indexed.values,
+                            )
+                            frame.countedTarget = true
                             if (wasConflict) {
                                 val conflictObj = ConflictMap()
                                 conflictObj.putAll(indexed)
@@ -2704,6 +2915,7 @@ internal object Utils {
                         }
 
                         if (isOverflow(currentSource)) {
+                            budget?.spend(currentSource)
                             val resultMap = shiftOverflowMap(currentTarget, currentSource)
                             finishFrame(frame, resultMap)
                             continue
@@ -2726,12 +2938,14 @@ internal object Utils {
                         }
                         if (sourceIterable != null) {
                             val fromNonList = sourceIterable !is List<*>
-                            mutableTarget.addAll(
+                            val items =
                                 sourceIterable
                                     .filterNot { it is Undefined }
-                                    .map { unpackIfNeeded(it, fromNonList) },
-                            )
+                                    .map { unpackIfNeeded(it, fromNonList, sourceIterable) }
+                            spendRead(sourceIterable, items)
+                            mutableTarget.addAll(items)
                         } else {
+                            budget?.spend(null)
                             mutableTarget.add(currentSource)
                         }
                         finishFrame(frame, enforceListLimit(mutableTarget, options))
@@ -2752,7 +2966,8 @@ internal object Utils {
                                     map[index.toString()] =
                                         unpackIfNeeded(
                                             v,
-                                            fromNonListIterable = targetIterable !is List<*>,
+                                            targetIterable !is List<*>,
+                                            targetIterable,
                                         )
                                 }
                             }
@@ -2761,6 +2976,12 @@ internal object Utils {
                             currentTarget as Map<Any?, Any?>
                         }
 
+                    // A conversion or a key scan; a list turned into a map above is counted once.
+                    if (currentTarget !== normalizedTarget || scansKeys(normalizedTarget)) {
+                        budget?.spend(normalizedTarget)
+                        frame.countedTarget = true
+                    }
+                    budget?.spend(currentSource)
                     val targetIsCopied =
                         currentTarget === normalizedTarget && isOwned(currentTarget)
                     val keyPolicy =
@@ -2774,6 +2995,8 @@ internal object Utils {
                         targetIsCopied &&
                             currentTarget is MutableMap<*, *> &&
                             canReuseMapInPlace(currentTarget, keyPolicy)
+
+                    if (!reusedInPlace && !frame.countedTarget) budget?.spend(normalizedTarget)
 
                     @Suppress("UNCHECKED_CAST")
                     val mergeTarget: MutableMap<Any?, Any?> =
@@ -2853,6 +3076,7 @@ internal object Utils {
                             mergeTarget !is IdentityHashMap<*, *> &&
                             mergeTarget !is HybridIdentityMap
                     if (needsPureIdentity || needsHybridIdentity) {
+                        budget?.spend(mergeTarget)
                         val widened: MutableMap<Any?, Any?> =
                             if (needsPureIdentity) IdentityHashMap() else HybridIdentityMap()
                         for ((k, v) in mergeTarget) {
@@ -2962,6 +3186,7 @@ internal object Utils {
                         }
 
                         if (widenNeeded) {
+                            budget?.spend(mergeTarget)
                             frame.sourceKeyIndex--
                             val remainingKeys =
                                 sourceKeys.subList(frame.sourceKeyIndex, sourceKeys.size)
@@ -3107,6 +3332,15 @@ internal object Utils {
                     var targetList = frame.targetList!!
 
                     if (frame.listIndex >= frame.sourceListLength) {
+                        // The scan for the limit, or the copy into a set or map.
+                        if (
+                            !frame.countedTarget &&
+                                (frame.targetIsSet ||
+                                    targetList.size > frame.options.listLimit ||
+                                    frame.sawUndefined)
+                        ) {
+                            budget?.spend(targetList)
+                        }
                         if (!frame.options.parseLists && frame.sawUndefined) {
                             val normalized = LinkedHashMap<String, Any?>()
                             targetList.forEachDefined { i, v -> normalized[i.toString()] = v }
@@ -3203,6 +3437,10 @@ internal object Utils {
                                 (idx > targetList.size && targetList.size >= MAX_DENSE_GAP))
                     ) {
                         val oldList = targetList
+                        if (!frame.countedTarget) {
+                            budget?.spend(oldList)
+                            frame.countedTarget = true
+                        }
                         val isInputCopy = copyState != null && oldList in copyState.copiedContainers
                         val sparse =
                             SparseList(

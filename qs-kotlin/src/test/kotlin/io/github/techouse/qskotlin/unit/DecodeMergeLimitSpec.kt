@@ -1,0 +1,228 @@
+package io.github.techouse.qskotlin.unit
+
+import io.github.techouse.qskotlin.decode
+import io.github.techouse.qskotlin.enums.DecodeKind
+import io.github.techouse.qskotlin.models.DecodeOptions
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+
+/**
+ * Decoding throws [IndexOutOfBoundsException] when merging repeated references to one container
+ * visits too many entries: more than 100,000, or ten times the size of the input.
+ */
+class DecodeMergeLimitSpec :
+    DescribeSpec({
+        describe("repeated references to one container") {
+            it("throw past the limit, whatever throwOnLimitExceeded says") {
+                for (strict in listOf(false, true)) {
+                    val list = list(1_000)
+                    val options = returning(list).copy(throwOnLimitExceeded = strict)
+                    // Within the list limit, so only the merge limit can throw.
+                    val wide = options.copy(listLimit = 1_000_000)
+
+                    val error =
+                        shouldThrow<IndexOutOfBoundsException> { decode(repeat(101, "a=L"), wide) }
+
+                    error.message shouldContain "Only 100000 entries may be visited"
+                    list shouldHaveSize 1_000
+                    (decode("a=L", wide)["a"] as List<*>) shouldHaveSize 1_000
+                }
+            }
+
+            it("are allowed below it") {
+                decode(repeat(50, "a=L"), returning(list(1_000))) // no throw
+                decode((0 until 50).joinToString("&") { "p$it=L&p$it=x" }, returning(list(1_000)))
+                decode(
+                    (0 until 50).associate { "p$it[]" to list(1_000) },
+                )
+                val shared = list(1_000)
+                decode((0 until 50).associate { "p$it[]" to shared })
+            }
+
+            it("leave ordinary keys beside one shared map alone") {
+                val shared = mapOf("k" to "v")
+                val ordinary = (0 until 2_000).joinToString("&") { "a[k$it]=v" }
+                val options = returning(shared).copy(parameterLimit = 3_000)
+
+                val result = decode("$ordinary&x=S&y=S", options)
+
+                (result["a"] as Map<*, *>).size shouldBe 2_000
+                result["x"] shouldBe shared
+                decode(
+                    (0 until 2_000).associate<Int, String, Any> { "a[k$it]" to "v" } +
+                        mapOf("x" to shared, "y" to shared),
+                )
+            }
+
+            it("are not counted while every container is its own") {
+                val options =
+                    DecodeOptions(
+                        comma = true,
+                        listLimit = 1_000_000,
+                        decoder = { value, _, kind ->
+                            if (kind != DecodeKind.KEY && value == "L") list(1_000) else value
+                        },
+                    )
+
+                (decode(repeat(300, "a=L"), options)["a"] as List<*>) shouldHaveSize 300_000
+                decode((0 until 300).associate { "p$it[]" to list(1_000) }).size shouldBe 300
+            }
+
+            it("are counted when merged with each other") {
+                val shared = mapOf("k" to "v")
+                fun spellings(times: Int) =
+                    mapOf(
+                        "a" to List(times) { shared },
+                        "a[]" to List(times) { shared },
+                        "a[x]" to 1,
+                    )
+
+                val merged = (decode(spellings(12))["a"] as Map<*, *>)["0"] as Map<*, *>
+                (merged["k"] as Map<*, *>).size shouldBe 4_096
+                // Kept small enough to end even if nothing limited them.
+                shouldThrow<IndexOutOfBoundsException> { decode(spellings(20)) }
+                shouldThrow<IndexOutOfBoundsException> {
+                    val query = repeat(20, "a=S") + "&" + repeat(20, "a[]=S") + "&a[x]=1"
+                    decode(query, returning(shared))
+                }
+                shared shouldBe mapOf("k" to "v")
+            }
+
+            it("are counted across comma groups") {
+                val options = returning(mapOf("k" to "v")).copy(comma = true, listLimit = 1)
+
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode("a[2]=S&a=S&a=S,S,S&a[]=S,S,S&a[]=y,z&a[0]=S&a[]=S,S", options)
+                }
+            }
+
+            it("are noticed among the items of iterables decode reads") {
+                // The map is reachable only through the iterables.
+                val map = (0 until 1_000).associate { "k$it" to "v" }
+                fun yielding() = Iterable { listOf(map).iterator() }
+                val merged =
+                    (0 until 12).associate { "p$it" to yielding() } +
+                        (0 until 12).associate { "[p$it]" to yielding() }
+
+                shouldThrow<IndexOutOfBoundsException> { decode(merged) }
+                shouldThrow<IndexOutOfBoundsException> {
+                    val brackets = (0 until 101).associate { "p$it[]" to yielding() }
+                    decode(brackets + merged)
+                }
+            }
+
+            it("count copies made before any merge") {
+                val large = list(5_000)
+                val wide = returning(large).copy(listLimit = 10_000_000)
+
+                // A repeated key, a key spelled both ways, and a comma group past the list limit.
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode((0 until 30).joinToString("&") { "p$it=L&p$it=x" }, returning(large))
+                }
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode((0 until 30).joinToString("&") { "p$it[]=x&p$it=L" }, wide)
+                }
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(
+                        (0 until 30).joinToString("&") { "p$it=L" },
+                        returning(large).copy(comma = true),
+                    )
+                }
+            }
+        }
+
+        describe("the input size") {
+            it("counts each container once, so repeating one does not raise the limit") {
+                val shared = list(1_000)
+
+                shouldThrow<IndexOutOfBoundsException> {
+                        decode((0 until 101).associate { "p$it[]" to shared })
+                    }
+                    .message shouldContain "Only 100000 entries"
+            }
+
+            it("raises the limit with the containers of the input") {
+                // 20,000 entries allow 200,000 visits, so eight copies pass.
+                val shared = list(20_000)
+
+                decode((0 until 8).associate { "p$it[]" to shared })
+                decode(
+                    (0 until 8).joinToString("&") { "p$it=L&p$it=x" },
+                    returning(shared),
+                )
+            }
+
+            it("raises the limit with the length of the top-level keys") {
+                val prefix = "k".repeat(1_000)
+                val shared = list(1_000)
+
+                decode((0 until 150).associate { "$prefix$it[]" to shared })
+                decode(
+                    (0 until 150).joinToString("&") { "$prefix$it=L&$prefix$it=x" },
+                    returning(shared),
+                )
+            }
+
+            it("raises the limit with the number of top-level entries") {
+                // One-character keys: their lengths alone would allow only some 230,000 visits.
+                val ordinary = (0 until 20_000).associate { Char(0x4E00 + it).toString() to "v" }
+                val shared = list(1_000)
+
+                decode(ordinary + (0 until 300).associate { "p$it[]" to shared })
+            }
+
+            it("raises the limit with the items of iterables decode reads") {
+                val shared = mapOf("k" to "v")
+                val items = list(20_000)
+                fun yielding() = Iterable { items.iterator() }
+                val twice = mapOf<String, Any>("x" to shared, "y" to shared)
+                val wide = DecodeOptions(listLimit = 100_000)
+
+                // Read while merging, under a `[]` key, and while combining a repeated key.
+                decode(
+                    twice +
+                        (0 until 8).associate { "p$it" to "v" } +
+                        (0 until 8).associate { "[p$it]" to yielding() },
+                    wide,
+                )
+                decode(twice + (0 until 8).associate { "p$it[]" to yielding() }, wide)
+                decode(
+                    "x=S&y=S&" + (0 until 8).joinToString("&") { "p$it=I&p$it=v" },
+                    wide.copy(
+                        decoder = { value, _, kind ->
+                            when {
+                                kind == DecodeKind.KEY -> value
+                                value == "S" -> shared
+                                value == "I" -> yielding()
+                                else -> value
+                            }
+                        },
+                    ),
+                )
+            }
+
+            it("counts the comma-split items of map input") {
+                // Neither the lists nor the keys reach the floor; the split items do.
+                val shared = list(1_000)
+                val input =
+                    (0 until 110).associate<Int, String, Any> { "p$it[]" to shared } +
+                        ("q" to "v,".repeat(12_000))
+
+                decode(input, DecodeOptions(comma = true, listLimit = 100_000))
+            }
+        }
+    })
+
+private fun list(size: Int): List<String> = List(size) { "v$it" }
+
+private fun repeat(times: Int, part: String): String = List(times) { part }.joinToString("&")
+
+private fun returning(shared: Any): DecodeOptions =
+    DecodeOptions(
+        decoder = { value, _, kind ->
+            if (kind != DecodeKind.KEY && (value == "L" || value == "S")) shared else value
+        },
+    )

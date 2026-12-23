@@ -1,0 +1,377 @@
+package io.github.techouse.qskotlin.unit.internal
+
+import io.github.techouse.qskotlin.internal.Decoder
+import io.github.techouse.qskotlin.internal.SparseList
+import io.github.techouse.qskotlin.internal.Utils
+import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.Decoder as ValueDecoder
+import io.github.techouse.qskotlin.models.IterableValuesMap
+import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.shouldBe
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.TreeMap
+
+/**
+ * Each step that reads, copies or scans a container adds its entries to the count. The counts are
+ * pinned step by step: `shared` is preset, so every step is counted.
+ */
+class MergeBudgetInternalSpec :
+    DescribeSpec({
+        describe("merging two containers counts") {
+            it("the source of a list appended to a list, and a target that is copied") {
+                merged(listOf("a"), listOf("x", "y", "z")) shouldBe 3
+                merged(listOf("a"), listOf("x", "y", "z"), tracked = false) shouldBe 4
+            }
+
+            it("an iterable that is read once") {
+                merged(listOf("a"), once("x", "y", "z")) shouldBe 3
+            }
+
+            it("the scan of a list for holes when lists are off") {
+                val options = DecodeOptions(parseLists = false)
+                merged(listOf("a", "b"), listOf("x"), options) shouldBe 3
+            }
+
+            it("the scan of a list for its limit, once") {
+                merged(listOf("a", "b"), listOf("c"), DecodeOptions(listLimit = 2)) shouldBe 4
+            }
+
+            it("a value appended in place as one entry") {
+                merged(listOf("a", "b"), "x") shouldBe 1
+            }
+
+            it("a list a value is added to, when it is scanned or copied") {
+                merged(listOf("a", "b"), "x", DecodeOptions(listLimit = 2)) shouldBe 2
+                merged(listOf("a", "b"), "x", tracked = false) shouldBe 2
+            }
+
+            it("both sides of a set merge") {
+                merged(setOf("a", "b"), listOf("x", "y", "z")) shouldBe 5
+                merged(setOf("a", "b"), "x") shouldBe 3
+            }
+
+            it("the members of a set merged by position, once") {
+                val target = setOf(mapOf("k" to "1"))
+                // Two containers of one member each, then the one entry of the merged member.
+                merged(target, listOf(mapOf("j" to "2"))) shouldBe 3
+            }
+
+            it("a list merged into a map, and a map that is copied or searched") {
+                merged(mapOf("k" to "v"), listOf("x", "y")) shouldBe 2
+                merged(mapOf("k" to "v"), listOf("x", "y"), tracked = false) shouldBe 3
+                merged(TreeMap(mapOf("k" to "v")), listOf("x", "y")) shouldBe 3
+            }
+
+            it("a value merged into a map, and a map that is copied first") {
+                val target = mapOf("k" to "v", "j" to "w")
+                val lenient = DecodeOptions(strictMerge = false)
+                merged(target, "x") shouldBe 1
+                merged(target, "x", tracked = false) shouldBe 1
+                merged(target, "x", lenient) shouldBe 1
+                merged(target, "x", lenient, tracked = false) shouldBe 2
+                merged(overflow("a", "b"), "x") shouldBe 1
+                merged(overflow("a", "b"), "x", tracked = false) shouldBe 2
+            }
+
+            it("a list and an overflow map merged as lists") {
+                merged(overflow("a"), listOf("x", "y", "z")) shouldBe 3
+                merged(overflow("a"), listOf("x", "y", "z"), tracked = false) shouldBe 4
+                merged(listOf("a", "b"), overflow("v", "w", "x", "y", "z")) shouldBe 7
+            }
+
+            it("a list a value becomes the head of") {
+                merged("a", listOf("x", "y", "z")) shouldBe 3
+                merged("a", once("x", "y", "z")) shouldBe 4
+                merged("a", "b") shouldBe 1
+                merged("a", overflow("x", "y", "z")) shouldBe 3
+                merged("a", values("x", "y", "z")) shouldBe 3
+                merged("a", mapOf("x" to "1", "y" to "2")) shouldBe 1
+            }
+
+            it("a list turned into a map, once") {
+                // The two list entries, then the one source key.
+                merged(listOf("a", "b"), mapOf("k" to "v")) shouldBe 3
+                merged(once("a", "b"), mapOf("k" to "v")) shouldBe 3
+            }
+
+            it("the source of two maps, and a target that is copied or searched") {
+                merged(mapOf("a" to "1", "b" to "2"), mapOf("c" to "3")) shouldBe 1
+                merged(mapOf("a" to "1", "b" to "2"), mapOf("c" to "3"), tracked = false) shouldBe 3
+                merged(TreeMap(mapOf("a" to "1", "b" to "2")), mapOf("c" to "3")) shouldBe 3
+                // The values view of the map, then the one source key.
+                merged(values("a", "b"), mapOf("c" to "3")) shouldBe 3
+            }
+
+            it("the map that a wide gap turns into a sparse list") {
+                // A source with one far index, then the target copied into a sparse list.
+                val source = SparseList().apply { write(100, "x") }
+                merged(listOf("a", "b"), source) shouldBe 3
+            }
+
+            it("a target copied again once the source holds a String key") {
+                val key = Any()
+                val source = IdentityHashMap<Any?, Any?>().apply { put(key, listOf("x")) }
+                // The target holds the source itself: merging that member writes "0" into it.
+                val target = linkedMapOf<Any?, Any?>("tag" to "v", key to source)
+                val budget = counting()
+                val state = Utils.CopyState(budget = budget)
+                val copy = Utils.copyInputValue(target, state)
+
+                Utils.merge(copy, Utils.copyInputValue(source, state), DecodeOptions(), state)
+
+                // The outer source key and target copy, the inner list and target search, then
+                // the outer target copied again.
+                budget.visited shouldBe 7
+            }
+
+            it("a target copied again for a source key it cannot hold") {
+                val target = mapOf("a" to "1", "b" to "2")
+                // The source compares its keys by identity: one source key, two copied entries.
+                val identity = IdentityHashMap<Any?, Any?>().apply { put(Any(), "3") }
+                merged(target, identity) shouldBe 3
+
+                // A sorted map that starts rejecting a key while it is being merged into.
+                var rejecting = false
+                val comparator =
+                    Comparator<String> { a, b ->
+                        if (rejecting && (a == "x" || b == "x")) throw ClassCastException()
+                        a.compareTo(b)
+                    }
+                val sorted =
+                    TreeMap<String, Any>(comparator).apply {
+                        put("a", listOf("1"))
+                        put("b", "2")
+                    }
+                val source =
+                    linkedMapOf(
+                        "a" to
+                            Iterable {
+                                rejecting = true
+                                listOf("3").iterator()
+                            },
+                        "x" to "4",
+                    )
+                // Two searched, two read, one appended, then the two copied.
+                merged(sorted, source) shouldBe 7
+            }
+        }
+
+        describe("a container met twice is noticed") {
+            val item = mapOf("y" to "1")
+
+            it("not while nothing repeats") {
+                copied(mapOf("s" to sets(item), "t" to sets(mapOf("y" to "1")))) shouldBe false
+                copied(mapOf("s" to listOf(item), "t" to once("v"))) shouldBe false
+            }
+
+            it("in map input, between lists, maps and sets") {
+                val set = sets("v")
+                val iterable = Iterable { listOf("v").iterator() }
+
+                for (input in
+                    listOf(
+                        mapOf("s" to item, "t" to item),
+                        mapOf("s" to listOf(item), "t" to listOf(item)),
+                        mapOf("s" to sets(item), "t" to sets(item)),
+                        mapOf("s" to sets(item), "t" to listOf(item)),
+                        mapOf("s" to listOf(item), "t" to sets(item)),
+                        mapOf("s" to sets(sets(item)), "t" to item),
+                        mapOf("s" to listOf(sets(item)), "t" to item),
+                        mapOf("s" to set, "t" to set),
+                        mapOf("s" to iterable, "t" to iterable),
+                    )) {
+                    copied(input) shouldBe true
+                }
+            }
+
+            it("among the values of a decoder, also inside containers that are not copied") {
+                val pool =
+                    mapOf(
+                        "A" to listOf(item),
+                        "B" to sets(item),
+                        "C" to listOf(item),
+                        "D" to sets(),
+                    )
+
+                decodedValues("a=A&b=D", pool) shouldBe false
+                decodedValues("a=A&b=C", pool) shouldBe true
+                decodedValues("a=A&b=B", pool) shouldBe true
+                decodedValues("a=D&b=D", pool) shouldBe true
+                // An item of an iterable that a repeated key reads.
+                decodedValues("a=I&a=x&b=M", mapOf("I" to once(item), "M" to item)) shouldBe true
+                // A map that is also iterable holds its members once.
+                decodedValues("a=V&a=x", mapOf("V" to holding(item))) shouldBe false
+            }
+
+            it("among the items of iterables that decode reads") {
+                merging(once(item), once(item)) shouldBe true
+                merging(listOf(item), once(item)) shouldBe true
+                merging(once(item), once(mapOf("y" to "1"))) shouldBe false
+
+                val budget = Utils.MergeBudget()
+                val state = Utils.CopyState(budget = budget)
+                Decoder.parseKeys("a[]", once(item, item), DecodeOptions(), true, state)
+                budget.shared shouldBe true
+            }
+
+            it("not among the members of a set, which the input walk has already met") {
+                merging(sets(mapOf("y" to "1")), sets(mapOf("z" to "2"))) shouldBe false
+            }
+
+            it("when an iterable is read a second time") {
+                val budget = Utils.MergeBudget()
+                val iterable = Iterable { listOf("v").iterator() }
+
+                budget.consume(iterable, listOf("v"))
+                budget.shared shouldBe false
+                budget.consume(iterable, listOf("v"))
+                budget.shared shouldBe true
+            }
+        }
+
+        describe("combining repeated keys counts") {
+            it("the values added and a list that is copied") {
+                parsed("a=L") shouldBe 0
+                parsed("a=L&a=L") shouldBe 6
+                parsed("a=L&a=L&a=L") shouldBe 9
+                // Past the limit the list this decode built is copied into a map.
+                parsed("a=L&a=L&a=L", DecodeOptions(listLimit = 6)) shouldBe 15
+                // An overflow map this decode built is appended to in place.
+                parsed("a=L&a=L&a=L", DecodeOptions(listLimit = 2)) shouldBe 9
+            }
+
+            it("a map that is no list as one value") {
+                parsed("a=M&a=M") shouldBe 2
+            }
+
+            it("a comma group turned into an overflow map") {
+                parsed("a=L", DecodeOptions(comma = true, listLimit = 2)) shouldBe 3
+            }
+
+            it("the values folded under paired plain and bracket spellings") {
+                parsed("a=L&a[]=x") shouldBe 4
+            }
+        }
+
+        describe("building the object of a key counts") {
+            it("the list a [] key copies") {
+                built("a[]", listOf("x", "y", "z")) shouldBe 3
+                built("a[]", "x") shouldBe 1
+                built("a[]", once("x", "y", "z")) shouldBe 3
+            }
+
+            it("a sparse list that is copied") {
+                val sparse = {
+                    SparseList().apply {
+                        write(0, "x")
+                        write(5, "y")
+                    }
+                }
+                built("a[]", sparse()) shouldBe 0
+                built("a[]", sparse(), DecodeOptions(listLimit = 2)) shouldBe 2
+                val conflict =
+                    SparseList(isConflict = true).apply {
+                        write(0, "x")
+                        write(5, "y")
+                    }
+                built("a[]", conflict) shouldBe 2
+            }
+
+            it("a comma group of map input turned into an overflow map") {
+                val options = DecodeOptions(comma = true, listLimit = 2)
+                built("a", "x,y,z", options, valuesParsed = false) shouldBe 3
+            }
+        }
+    })
+
+private fun counting(): Utils.MergeBudget = Utils.MergeBudget().apply { shared = true }
+
+/** The count of one merge. A tracked target is one that this decode already owns. */
+private fun merged(
+    target: Any?,
+    source: Any?,
+    options: DecodeOptions = DecodeOptions(),
+    tracked: Boolean = true,
+): Long {
+    val budget = counting()
+    val state = Utils.CopyState(budget = budget)
+    val prepared =
+        when {
+            !tracked -> target
+            target is Set<*> || target !is Iterable<*> -> Utils.copyInputValue(target, state)
+            target is List<*> -> Utils.copyInputValue(target, state)
+            else -> target
+        }
+    Utils.merge(prepared, source, options, state)
+    return budget.visited
+}
+
+private fun parsed(query: String, options: DecodeOptions = DecodeOptions()): Long {
+    val budget = counting()
+    val list = listOf("x", "y", "z")
+    val map = mapOf("x" to "1", "y" to "2")
+    val decoder = ValueDecoder { value, _, _ ->
+        when (value) {
+            "L" -> list
+            "M" -> map
+            else -> value
+        }
+    }
+    Decoder.parseQueryStringValues(query, options.copy(decoder = decoder), budget)
+    return budget.visited
+}
+
+private fun built(
+    key: String,
+    value: Any?,
+    options: DecodeOptions = DecodeOptions(),
+    valuesParsed: Boolean = true,
+): Long {
+    val budget = counting()
+    Decoder.parseKeys(key, value, options, valuesParsed, Utils.CopyState(budget = budget))
+    return budget.visited
+}
+
+/** Whether walking map input met a container twice. */
+private fun copied(input: Map<String, Any?>): Boolean {
+    val budget = Utils.MergeBudget()
+    Utils.copyTopLevelInputEntries(input, Utils.CopyState(budget = budget))
+    return budget.shared
+}
+
+/** Whether walking two values of map input and merging them met a container twice. */
+private fun merging(target: Any, source: Any): Boolean {
+    val budget = Utils.MergeBudget()
+    val state = Utils.CopyState(budget = budget)
+    val (left, right) =
+        Utils.copyTopLevelInputEntries(mapOf("a" to target, "b" to source), state).map { it.second }
+    Utils.merge(left, right, DecodeOptions(), state)
+    return budget.shared
+}
+
+/** Whether the values a decoder returned for [query] met a container twice. */
+private fun decodedValues(query: String, pool: Map<String, Any>): Boolean {
+    val budget = Utils.MergeBudget()
+    val decoder = ValueDecoder { value, _, _ -> pool[value] ?: value }
+    Decoder.parseQueryStringValues(query, DecodeOptions(decoder = decoder), budget)
+    return budget.shared
+}
+
+private fun sets(vararg items: Any): Set<Any> =
+    Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).apply { addAll(items) }
+
+private fun once(vararg items: Any?): Iterable<Any?> =
+    sequenceOf(*items).constrainOnce().asIterable()
+
+private fun overflow(vararg items: Any?): Utils.OverflowMap =
+    Utils.listToOverflowMap(items.toList())
+
+private fun values(vararg items: String): Any = holding(*items)
+
+private fun holding(vararg items: Any): Any =
+    object :
+        LinkedHashMap<String, Any?>(items.associateBy { "key-$it" }),
+        IterableValuesMap<String, Any?> {
+        override fun iterator(): Iterator<Any?> = this.values.iterator()
+    }
