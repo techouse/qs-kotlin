@@ -193,7 +193,8 @@ internal object Encoder {
 
         private var remembering = values is List<*> && isTrustedJvmList(values)
 
-        // By identity: a list being joined maps to true, a remembered one to false.
+        // By identity: a list being joined maps to true, a remembered one to false. There are
+        // remembered ones only while remembering.
         private var lists: IdentityHashMap<Any, Boolean>? = null
 
         // The lists finished so far plus their elements, the part of that inside remembered lists,
@@ -203,14 +204,15 @@ internal object Encoder {
         private var cycles = 0L
 
         // For each marked list, in stack order: the work not inside remembered lists and the number
-        // of back references met, both as they were when it was entered.
+        // of back references met, both as they were when it was entered. What work - rememberedWork
+        // has grown by since then is the cost of reading the list again with those lists skipped.
         private var marks = LongArray(0)
         private var markTop = 0
 
         fun serialize(value: Any?): Any? {
             if (value !is List<*>) return leaf(value)
             if (!isTrustedJvmList(value)) forget()
-            else if ((remembering && lists?.get(value) == false) || takenPlain(value)) return value
+            else if (lists?.get(value) == false || takenPlain(value)) return value
             return walk(value)
         }
 
@@ -289,10 +291,9 @@ internal object Encoder {
             if (active) {
                 // What a list holding a cycle contains depends on the lists around it.
                 cycles++
-            } else if (remembering) {
-                joining[list] = false
             } else {
-                return true
+                // Remembered. forget() drops these entries, so this one still holds.
+                joining[list] = false
             }
             return false
         }
@@ -341,8 +342,12 @@ internal object Encoder {
             return true
         }
 
+        /** Stops remembering for good, and releases the lists remembered so far at once. */
         private fun forget() {
+            if (!remembering) return
             remembering = false
+            // The lists being joined stay: a back reference to one of them must still be met.
+            lists?.values?.removeAll { !it }
         }
     }
 

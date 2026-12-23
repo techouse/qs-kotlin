@@ -274,6 +274,15 @@ private fun encodeAndDrop(): WeakReference<Any> {
 }
 
 /**
+ * A holder of a list the walk remembers once [PRIMER] is behind it, and a weak reference to that
+ * list. The list after it takes over what the walk's own variables still point at.
+ */
+private fun holding(list: () -> List<Any?>): Pair<MutableList<Any?>, WeakReference<Any>> {
+    val remembered = list()
+    return mutableListOf<Any?>(remembered, listOf(listOf("y"))) to WeakReference(remembered)
+}
+
+/**
  * KT-M13: the comma walk remembers shared lists with nothing to change. Every expected value here
  * is what the walk without that memory produces.
  */
@@ -341,6 +350,65 @@ class StageECommaMemoSpec :
                         once { s.add(date(2027)) },
                     ) pins
                     "date2026 date2027 date2027 <p> <pair> <pair> <D1> <[[100 strings,D2],[100 strings,D3]]> a=.,.,.,.,."
+            }
+
+            val remembered =
+                listOf<Pair<String, () -> List<Any?>>>(
+                    "of plain values" to { large() },
+                    "of lists" to { MutableList<Any?>(100) { listOf("y") } },
+                )
+            for ((kind, list) in remembered) {
+                it("releases a remembered list $kind before it is called") {
+                    val (holder, dropped) = holding(list)
+                    var released = false
+                    encode(
+                        mapOf("a" to listOf(PRIMER, holder, date(2026))),
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            dateSerializer = {
+                                holder.removeAt(0)
+                                repeat(50) { if (dropped.get() != null) System.gc() }
+                                released = dropped.get() == null
+                                "D"
+                            },
+                        ),
+                    )
+                    released.shouldBeTrue()
+                }
+            }
+
+            val edits =
+                listOf<Triple<String, (MutableList<Any?>) -> Unit, String>>(
+                    Triple("replaces the tail", { it[2] = "new" }, "[T1, T2, new]"),
+                    Triple("appends a string", { it.add("more") }, "[T1, T2, tail, more]"),
+                    Triple("removes the last item", { it.removeAt(2) }, "[T1, T2]"),
+                    Triple("appends a date", { it.add(date(3)) }, "[T1, T2, tail, T3]"),
+                    Triple("inserts at the head", { it.add(0, "head") }, "[T1, T2, T2, tail]"),
+                )
+            val kinds =
+                listOf<Pair<String, (List<Any?>) -> MutableList<Any?>>>(
+                    "ArrayList" to { ArrayList(it) },
+                    "LinkedList" to { LinkedList(it) },
+                )
+            for ((kind, make) in kinds) {
+                for ((name, edit, expected) in edits) {
+                    it("$name of the $kind being prepared, after a date was replaced") {
+                        val list = make(listOf(date(1), date(2), "tail"))
+                        var calls = 0
+                        encode(
+                            mapOf("a" to listOf("p", list)),
+                            EncodeOptions(
+                                listFormat = ListFormat.COMMA,
+                                encodeValuesOnly = true,
+                                encoder = { value, _, _ -> value.toString() },
+                                dateSerializer = { value ->
+                                    if (++calls == 2) edit(list)
+                                    "T${value.year}"
+                                },
+                            ),
+                        ) shouldBe "a=p,$expected"
+                    }
+                }
             }
 
             it("changes an active ancestor") {
@@ -490,6 +558,12 @@ class StageECommaMemoSpec :
                 x.addAll(listOf(s, s, x, s))
                 Trace("x" to x, "s" to s).run(listOf(PRIMER, x, x, listOf(s, x))) pins
                     "<p> <x> <x> <[s,x]> a=.,.,.,."
+            }
+
+            it("still leaves an active list as itself after a date serializer has run") {
+                val x = mutableListOf<Any?>(date(1))
+                x.add(x)
+                Trace("x" to x).run(listOf(PRIMER, x), { null }) pins "date1 <p> <[D1,x]> a=.,."
             }
 
             it("keeps every unchanged instance and copies changed lists at every occurrence") {
