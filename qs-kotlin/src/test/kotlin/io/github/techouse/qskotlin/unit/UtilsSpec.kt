@@ -2569,7 +2569,9 @@ class UtilsSpec :
                     )
                 val liveProvA = outLiveProv["a"] as Map<*, *>
                 liveProvA["9007199254740992"] shouldBe listOf("old", "generated")
-                @Suppress("UNCHECKED_CAST") (liveProvA as MutableMap<Any?, Any?>)["0"] = "zero"
+                @Suppress("UNCHECKED_CAST")
+                val mutableLiveProvA = liveProvA as MutableMap<Any?, Any?>
+                mutableLiveProvA["0"] = "zero"
                 val shiftedLiveProv = Utils.merge("s", liveProvA) as Map<*, *>
                 shiftedLiveProv["0"] shouldBe "s"
                 shiftedLiveProv["9007199254740993"] shouldBe listOf("old", "generated")
