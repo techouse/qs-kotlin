@@ -276,6 +276,7 @@ class MergeBudgetInternalSpec :
                 val budget = Utils.MergeBudget()
                 val state = Utils.CopyState(budget = budget)
                 Decoder.parseKeys("a[]", once(item, item), DecodeOptions(), true, state)
+                budget.measure()
                 budget.shared shouldBe true
             }
 

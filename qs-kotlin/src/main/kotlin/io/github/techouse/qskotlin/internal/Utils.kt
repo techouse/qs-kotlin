@@ -277,11 +277,11 @@ internal object Utils {
      * repeats among their members, only once the count passes the limit.
      */
     internal class MergeBudget {
-        // The containers of the input, by identity: map input, what the decoder returned, the
-        // items of lazy iterables, and what [measure] found inside them.
-        private var seen: MutableSet<Any>? = null
-        // Those whose members [measure] has yet to walk.
+        // The containers of the input that [measure] has yet to take: map input, what the decoder
+        // returned, and the items of lazy iterables. It adds what it finds inside them.
         private var unmeasured: ArrayList<Any>? = null
+        // Those it has taken, by identity.
+        private var seen: MutableSet<Any>? = null
         // Iterables that are not collections, whose items are only known once decode reads them.
         private var consumed: MutableSet<Any>? = null
         // Lists decode built itself for one key, counted as they were built: the copy a `[]`
@@ -312,17 +312,14 @@ internal object Utils {
 
         fun isBuilt(value: Any?): Boolean = value != null && built?.contains(value) == true
 
-        /** Records a container of the input, as the caller or the decoder gave it. */
+        /**
+         * Records a container of the input, as the caller or the decoder gave it. Whether it was
+         * met before is left to [measure], so that a decode that stays under the limit does not
+         * pay.
+         */
         fun note(value: Any?) {
             if (value !is Map<*, *> && value !is Iterable<*>) return
-            val seen =
-                seen
-                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also { seen = it }
-            if (seen.add(value)) {
-                (unmeasured ?: ArrayList<Any>().also { unmeasured = it }).add(value)
-            } else {
-                shared = true
-            }
+            (unmeasured ?: ArrayList<Any>().also { unmeasured = it }).add(value)
         }
 
         /** Adds the sizes of the recorded containers and of those inside them, noting repeats. */
@@ -334,8 +331,15 @@ internal object Utils {
                 }
             }
             val pending = unmeasured ?: return
+            val seen =
+                seen
+                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also { seen = it }
             while (pending.isNotEmpty()) {
                 val container = pending.removeAt(pending.lastIndex)
+                if (!seen.add(container)) {
+                    shared = true
+                    continue
+                }
                 // Decode may have dropped the value without reading it, so one that cannot be
                 // read must not fail the decode here.
                 try {
