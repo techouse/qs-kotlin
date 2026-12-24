@@ -138,6 +138,76 @@ class DecodeSharedContainerSpec :
                 (first["k"] as Map<*, *>).values.toList() shouldBe listOf("v", "v", "v")
             }
 
+            it("stays one map however the merge made it") {
+                val shared = mapOf("k" to "v")
+                val pool =
+                    mapOf(
+                        "S" to shared,
+                        "L" to listOf("p", "q"),
+                        "M" to mapOf("0" to "z", "k" to shared),
+                    )
+                val options =
+                    DecodeOptions(
+                        listLimit = 0,
+                        decoder = { value, _, kind ->
+                            pool[value].takeIf { kind != DecodeKind.KEY } ?: value
+                        },
+                    )
+                fun at(query: String, vararg path: String): Any? =
+                    path.fold(decode(query, options) as Any?) { value, key ->
+                        (value as Map<*, *>)[key]
+                    }
+
+                // A map with a value appended to it.
+                val appended = at("a[0]=S&a[0][]=M&a=S&a[0][k]=x", "a", "0") as Map<*, *>
+                (appended["k"] as Map<*, *>)["1"] shouldBeSameInstanceAs appended["0"]
+                // A list a value became the head of.
+                val headed = decode("a=M&b[k]=L&a[]=L&b=M&a[0]=x", options)
+                val inA = (headed["a"] as Map<*, *>)["0"]
+                (headed["b"] as Map<*, *>)["0"] shouldBeSameInstanceAs inA
+                inA shouldBe mapOf("0" to "z", "1" to "p", "2" to "q", "3" to "x")
+                // Two values joined into a list past the list limit.
+                val joined = at("a[]=S&a[0][k]=S&a=S&a[0][50]=x&a[0]=S", "a") as Map<*, *>
+                joined["k"] shouldBeSameInstanceAs (joined["0"] as Map<*, *>)["k"]
+            }
+
+            it("is read as it is by then when something later takes it in") {
+                val shared = mapOf("k" to "v")
+                val pool =
+                    mapOf(
+                        "S" to shared,
+                        "L" to listOf("p", "q"),
+                        "M" to mapOf("0" to "z", "k" to shared),
+                        "I" to linkedSetOf<Any>("i", shared),
+                    )
+                fun decoded(query: String, limit: Int, lists: Boolean): Any? =
+                    decode(
+                        query,
+                        DecodeOptions(
+                            listLimit = limit,
+                            parseLists = lists,
+                            decoder = { value, _, kind ->
+                                pool[value].takeIf { kind != DecodeKind.KEY } ?: value
+                            },
+                        ),
+                    )
+                fun Any?.at(vararg path: String): Any? =
+                    path.fold(this) { value, key -> (value as Map<*, *>)[key] }
+
+                // A list at the list limit that took a value and then grew: the map that takes it
+                // in counts on from its last index.
+                val counted = decoded("a[]=S&a[0][k]=S&a[k]=S&a[0][]=L&a=S&a[1]=S", 1, false)
+                (counted.at("a", "0") as Map<*, *>).keys.toList() shouldBe
+                    listOf("k", "0", "1", "4")
+                // An overflow map shifted behind another value.
+                val shifted =
+                    decoded("a=M&b=S&a[k]=x&a[0][50]=I&a[0]=M&a[]=M", 1, false).at("a", "0", "0")
+                shifted.at("3") shouldBeSameInstanceAs shifted
+                // A list that a merge took past the list limit.
+                val a = decoded("a=S&a[0]=M&a[50]=L&b[k]=M&a[0][]=S&a[]=M", 2, true).at("a")
+                a.at("k", "50") shouldBeSameInstanceAs a.at("50")
+            }
+
             it("keeps all of its entries, so the merge limit is what ends a growing one") {
                 val query = "a=S,S&a[0][]=S,S,S&a[0][k]=y,S&a[1]=S,z,S&a[0]=S,y"
 

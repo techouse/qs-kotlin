@@ -49,6 +49,16 @@ class DecodeMergeLimitSpec :
                 decode((0 until 50).associate { "p$it[]" to shared })
             }
 
+            it("are not seen in the members of a set that decode reads once") {
+                val wide = java.util.TreeMap((0 until 900).associate { "k$it" to "v" })
+                val input =
+                    mapOf<String, Any>("t" to wide) +
+                        (0 until 900).associate { "t[j$it]" to "x" } +
+                        ("w[]" to linkedSetOf<Any>(listOf("a")))
+
+                (decode(input)["t"] as Map<*, *>).size shouldBe 1_800
+            }
+
             it("leave ordinary keys beside one shared map alone") {
                 val shared = mapOf("k" to "v")
                 val ordinary = (0 until 2_000).joinToString("&") { "a[k$it]=v" }
