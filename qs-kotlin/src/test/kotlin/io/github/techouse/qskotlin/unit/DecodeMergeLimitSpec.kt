@@ -230,7 +230,10 @@ class DecodeMergeLimitSpec :
             }
 
             it("do not count a list of exactly the list limit as scanned") {
-                val options = returning(list(1_000)).copy(listLimit = 1_000)
+                // The first item is a map, so each merge goes into it and the list keeps its
+                // length.
+                val full = listOf<Any>(mapOf("z" to "v")) + list(999)
+                val options = returning(full).copy(listLimit = 1_000)
                 val members = (0 until 200).joinToString("&") { "a[0][k$it]=v" }
 
                 decode("x=L&y=L&a=L&$members", options) // no throw
@@ -307,6 +310,15 @@ class DecodeMergeLimitSpec :
 
                     shouldThrow<IndexOutOfBoundsException> { decode(merged) }
                 }
+            }
+
+            it("are noticed among the items a [] key reads from a caller's own set") {
+                val list = list(1_000)
+                val input =
+                    (0 until 150).associate<Int, String, Any> { "p$it[0][k]" to "v" } +
+                        (0 until 150).associate { "p$it[]" to OwnSet(listOf(list)) }
+
+                shouldThrow<IndexOutOfBoundsException> { decode(input) }
             }
 
             it("are noticed inside a caller's own set as decode merges it") {

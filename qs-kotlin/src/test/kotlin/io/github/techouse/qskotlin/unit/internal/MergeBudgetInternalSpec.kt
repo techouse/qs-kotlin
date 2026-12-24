@@ -47,6 +47,28 @@ class MergeBudgetInternalSpec :
                 merged(listOf("a", "b"), "x", tracked = false) shouldBe 2
             }
 
+            it("only the value a sparse list takes, until it is copied into a map") {
+                // Room for the value, then none: the three values and the new one are counted.
+                for ((limit, counted) in listOf(4 to 1L, 3 to 4L)) {
+                    val options = DecodeOptions(listLimit = limit)
+                    val budget = counting()
+                    val state = Utils.CopyState(budget = budget)
+                    // The wide gap leaves a sparse list of three values that this decode owns.
+                    val sparse =
+                        Utils.merge(
+                            Utils.copyInputValue(listOf("a", "b"), state),
+                            SparseList().apply { write(100, "x") },
+                            options,
+                            state,
+                        )
+                    val before = budget.visited
+
+                    Utils.merge(sparse, "y", options, state)
+
+                    budget.visited - before shouldBe counted
+                }
+            }
+
             it("both sides of a set merge") {
                 merged(setOf("a", "b"), listOf("x", "y", "z")) shouldBe 5
                 merged(setOf("a", "b"), "x") shouldBe 3
