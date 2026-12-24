@@ -477,7 +477,7 @@ internal object Utils {
         fun mergeSet(elements: List<Any?>): Set<Any?> {
             if (elements.isEmpty()) return emptySet()
             val owner = mergedSetOwner ?: Any().also { mergedSetOwner = it }
-            return MergedSet(owner, elements)
+            return MergedSet(owner, elements, budget)
         }
     }
 
@@ -525,8 +525,11 @@ internal object Utils {
             else -> null
         }
 
-    /** Computes ordinary JVM collection hashes once per identity while building a Set index. */
-    private class SetContentHashes {
+    /**
+     * Computes ordinary JVM collection hashes once per identity while building a Set index, and
+     * counts what that reads.
+     */
+    private class SetContentHashes(private val budget: MergeBudget? = null) {
         private val memo = IdentityHashMap<Any, Int>()
         private val active = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
 
@@ -544,11 +547,12 @@ internal object Utils {
                 }
                 val shape =
                     if (value is MergedSet) CollectionShape.SET
-                    else collectionShape(value) ?: return@DeepRecursiveFunction value.hashCode()
+                    else collectionShape(value) ?: return@DeepRecursiveFunction ownHash(value)
                 // Indexing already excludes cycles. Guard the public hash operation as well in
                 // case a caller mutates an acyclic member after insertion.
                 if (!active.add(value)) return@DeepRecursiveFunction System.identityHashCode(value)
 
+                if (value !is MergedSet) budget?.spend(value)
                 var result = if (shape == CollectionShape.LIST) 1 else 0
                 when (shape) {
                     CollectionShape.MAP ->
@@ -569,20 +573,32 @@ internal object Utils {
             }
 
         fun of(value: Any?): Int = hash(value)
+
+        /** The hash of a value itself; one that is a container reads its members for it. */
+        private fun ownHash(value: Any): Int {
+            if (value !is Map<*, *> && value !is Collection<*>) return value.hashCode()
+            budget?.spend(value)
+            return value.hashCode().also { memo[value] = it }
+        }
     }
 
-    private fun contentEquals(left: Any?, right: Any?): Boolean {
+    private fun contentEquals(left: Any?, right: Any?, budget: MergeBudget? = null): Boolean {
         if (left === right) return true
         val shape = collectionShape(left)
-        if (shape == null || shape != collectionShape(right)) return left == right
+        fun ownEquals(a: Any?, b: Any?): Boolean {
+            if (a is Map<*, *> || a is Collection<*>) budget?.spend(a)
+            return a == b
+        }
+        if (shape == null || shape != collectionShape(right)) return ownEquals(left, right)
 
         val compared = IdentityHashMap<Any?, IdentityHashMap<Any?, Boolean>>()
-        val hashes = SetContentHashes()
+        val hashes = SetContentHashes(budget)
         val compare =
             DeepRecursiveFunction<Pair<Any?, Any?>, Boolean> { (a, b) ->
                 if (a === b) return@DeepRecursiveFunction true
                 val kind = collectionShape(a)
-                if (kind == null || kind != collectionShape(b)) return@DeepRecursiveFunction a == b
+                if (kind == null || kind != collectionShape(b))
+                    return@DeepRecursiveFunction ownEquals(a, b)
                 val previous = compared.getOrPut(a) { IdentityHashMap() }
                 previous[b]?.let {
                     return@DeepRecursiveFunction it
@@ -591,6 +607,7 @@ internal object Utils {
                 // Remember active comparisons in case the caller changes an indexed member.
                 // Cyclic members normally use identity keys.
                 previous[b] = true
+                budget?.spend(a)
                 val equal =
                     when (kind) {
                         CollectionShape.MAP -> {
@@ -644,18 +661,27 @@ internal object Utils {
         return compare(left to right)
     }
 
-    private class SetContentKey(val value: Any, private val hash: Int) {
+    /** [set] is the merged set indexing [value], whose budget counts the comparisons. */
+    private class SetContentKey(
+        val value: Any,
+        private val hash: Int,
+        private val set: MergedSet?,
+    ) {
         override fun hashCode(): Int = hash
 
         override fun equals(other: Any?): Boolean =
-            other is SetContentKey && contentEquals(value, other.value)
+            other is SetContentKey && contentEquals(value, other.value, set?.budget)
     }
 
-    private fun setContentKey(value: Any?, hashes: SetContentHashes? = null): Any? =
+    private fun setContentKey(
+        value: Any?,
+        hashes: SetContentHashes = SetContentHashes(),
+        set: MergedSet? = null,
+    ): Any? =
         when (value) {
             is Map<*, *>,
             is List<*>,
-            is Set<*> -> SetContentKey(value, (hashes ?: SetContentHashes()).of(value))
+            is Set<*> -> SetContentKey(value, hashes.of(value), set)
             else -> value
         }
 
@@ -669,8 +695,13 @@ internal object Utils {
 
     // Keep candidates whose equality may change until the graph stops changing. Consumers
     // that convert a Set to another collection see its distinct members at that point.
-    private class MergedSet(val owner: Any, elements: List<Any?>) : AbstractMutableSet<Any?>() {
+    private class MergedSet(val owner: Any, elements: List<Any?>, budget: MergeBudget?) :
+        AbstractMutableSet<Any?>() {
         val candidates = retainSetCandidates(elements)
+        // Dropped once the members are final: a returned set counts nothing and never throws.
+        var budget: MergeBudget? = budget
+            private set
+
         private var members: LinkedHashMap<Any?, Any?>? = null
         private var singletonKeyMode = false
 
@@ -686,21 +717,23 @@ internal object Utils {
                 return it
             }
             val graph = SetMemberGraph()
-            return indexCandidates {
+            return indexCandidates(SetContentHashes(budget)) {
                 graph.visit(it)
                 graph.reachesCycle(it)
             }
         }
 
-        private fun indexCandidates(reachesCycle: (Any?) -> Boolean): LinkedHashMap<Any?, Any?> {
+        private fun indexCandidates(
+            hashes: SetContentHashes,
+            reachesCycle: (Any?) -> Boolean,
+        ): LinkedHashMap<Any?, Any?> {
             val index = LinkedHashMap<Any?, Any?>()
-            val hashes = SetContentHashes()
             for (value in candidates) {
                 val key =
                     when {
                         value != null && reachesCycle(value) -> IdentityKey(value)
                         candidates.size == 1 -> SingletonValueKey(value)
-                        else -> setContentKey(value, hashes)
+                        else -> setContentKey(value, hashes, this)
                     }
                 index.putIfAbsent(key, value)
             }
@@ -755,10 +788,11 @@ internal object Utils {
 
         override fun hashCode(): Int = SetContentHashes().of(this)
 
-        fun finalizeMembers(reachesCycle: (Any?) -> Boolean) {
+        fun finalizeMembers(hashes: SetContentHashes, reachesCycle: (Any?) -> Boolean) {
             singletonKeyMode = candidates.size == 1
-            members = indexCandidates(reachesCycle)
+            members = indexCandidates(hashes, reachesCycle)
             candidates.clear()
+            budget = null
         }
     }
 
@@ -4084,6 +4118,9 @@ internal object Utils {
 
         private val visits = IdentityHashMap<Any, SetMemberVisit>()
         private val owner = copyState?.mergedSetOwner
+        // A node is final once visited, so a container in many sets is hashed once.
+        private val hashes by
+            lazy(LazyThreadSafetyMode.NONE) { SetContentHashes(copyState?.budget) }
 
         fun reachesCycle(value: Any?): Boolean = visits[value] == SetMemberVisit.CYCLIC
 
@@ -4166,7 +4203,7 @@ internal object Utils {
                         visits[node] = SetMemberVisit.ACYCLIC
                     }
                     if (node is MergedSet && node.owner === owner) {
-                        node.finalizeMembers(::reachesCycle)
+                        node.finalizeMembers(hashes, ::reachesCycle)
                     }
                 }
             }

@@ -384,6 +384,57 @@ class DecodeMergeLimitSpec :
                 reads(50) shouldBe reads(2)
             }
 
+            it("are hashed once, however many merged sets hold them") {
+                fun hashes(keys: Int): Int {
+                    var hashes = 0
+                    val leaf =
+                        object {
+                            override fun hashCode(): Int {
+                                hashes++
+                                return 1
+                            }
+                        }
+                    val shared = mapOf("k" to leaf)
+                    val input =
+                        (0 until keys)
+                            .flatMap { listOf("p$it" to identitySet(shared), "p$it[1]" to "x") }
+                            .toMap()
+                    hashes = 0
+                    decode(input)
+                    return hashes
+                }
+
+                hashes(50) shouldBe hashes(2)
+            }
+
+            it("are counted when a merged set compares its members") {
+                val left = list(1_000)
+                val right = list(1_000)
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(
+                        (0 until 150)
+                            .flatMap {
+                                listOf("p$it" to identitySet(left), "[p$it]" to identitySet(right))
+                            }
+                            .toMap(),
+                    )
+                }
+                val map = (0 until 1_000).associate { "k$it" to "v" }
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(
+                        (0 until 150)
+                            .flatMap {
+                                listOf(
+                                    "p$it" to identitySet(map),
+                                    "p$it[1]" to "x",
+                                    "p$it[k]" to "y",
+                                )
+                            }
+                            .toMap(),
+                    )
+                }
+            }
+
             it("allow for keys that hold an equals sign inside brackets") {
                 val name = "[=" + "k".repeat(200) + "]"
                 val query = (0 until 101).joinToString("&") { "p$it$name=L&p$it$name=x" }
@@ -612,3 +663,6 @@ private fun returning(shared: Any): DecodeOptions =
             if (kind != DecodeKind.KEY && (value == "L" || value == "S")) shared else value
         },
     )
+
+private fun identitySet(vararg items: Any): Set<Any> =
+    Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>()).apply { addAll(items) }
