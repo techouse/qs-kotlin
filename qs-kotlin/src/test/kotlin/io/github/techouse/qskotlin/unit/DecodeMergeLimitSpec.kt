@@ -2,12 +2,14 @@ package io.github.techouse.qskotlin.unit
 
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.DecodeKind
+import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import java.util.Collections
 
 /**
  * Decoding throws [IndexOutOfBoundsException] when merging repeated references to one container
@@ -392,6 +394,110 @@ class DecodeMergeLimitSpec :
                         },
                     ),
                 )
+            }
+
+            it("measures every kind of container that it counts") {
+                // Eight distinct containers of 20,000 items and one small repeated map: counted
+                // without being measured, they would pass 100,000 with nothing large repeating.
+                val small = mapOf("k" to "v")
+                val twice = mapOf<String, Any>("x" to small, "y" to small)
+                fun items() = list(20_000)
+                fun entries() = items().associateWith { "v" }
+                val kinds: List<Pair<String, () -> Any>> =
+                    listOf(
+                        "list" to { items() },
+                        "set" to { items().toSet() },
+                        "subList" to { list(20_002).subList(1, 20_001) },
+                        "array view" to { items().toTypedArray().asList() },
+                        "primitive array view" to { IntArray(20_000) { it }.asList() },
+                        "map keys" to { entries().keys },
+                        "map values" to { entries().values },
+                        "unmodifiable list" to { Collections.unmodifiableList(items()) },
+                        "unmodifiable set" to
+                            {
+                                Collections.unmodifiableSet(items().toSet())
+                            },
+                        "Java list" to { java.util.List.copyOf(items()) },
+                        "ArrayDeque" to { ArrayDeque(items()) },
+                        "Java ArrayDeque" to { java.util.ArrayDeque(items()) },
+                        "sequence" to { items().asSequence().asIterable() },
+                        "iterable" to
+                            items().let { values ->
+                                { Iterable { values.toMutableList().iterator() } }
+                            },
+                        "caller's list" to { OwnList(items()) },
+                        "caller's set" to { OwnSet(items()) },
+                    )
+                val shapes: List<Pair<String, (() -> Any) -> Map<String, Any>>> =
+                    listOf(
+                        "under a [] key" to
+                            { make ->
+                                (0 until 8).associate { "p$it[]" to make() }
+                            },
+                        "merged into a map" to
+                            { make ->
+                                (0 until 8).associate<Int, String, Any> { "p$it[k]" to "v" } +
+                                    (0 until 8).associate { "p$it" to make() }
+                            },
+                        "merged into a list" to
+                            { make ->
+                                (0 until 8).associate<Int, String, Any> { "p$it[0]" to "v" } +
+                                    (0 until 8).associate { "p$it" to make() }
+                            },
+                        "after a value" to
+                            { make ->
+                                (0 until 8).associate<Int, String, Any> { "p$it" to "v" } +
+                                    (0 until 8).associate { "[p$it]" to make() }
+                            },
+                    )
+                val refused = mutableListOf<String>()
+
+                for ((shape, build) in shapes) {
+                    for ((kind, make) in kinds) {
+                        try {
+                            decode(twice + build(make), DecodeOptions(listLimit = 100_000))
+                        } catch (_: IndexOutOfBoundsException) {
+                            refused.add("$kind $shape")
+                        }
+                    }
+                }
+
+                refused shouldBe emptyList()
+            }
+
+            it("measures late without failing on a value that was dropped") {
+                val broken =
+                    object : AbstractSet<String>() {
+                        override val size: Int
+                            get() = error("closed")
+
+                        override fun iterator(): Iterator<String> = error("closed")
+                    }
+                val big = list(30_000)
+                val shared = list(1_000)
+                for ((duplicates, query) in
+                    listOf(Duplicates.FIRST to "o=x&o=O", Duplicates.LAST to "o=O&o=x")) {
+                    val options =
+                        DecodeOptions(
+                            duplicates = duplicates,
+                            decoder = { value, _, kind ->
+                                when {
+                                    kind == DecodeKind.KEY -> value
+                                    value == "B" -> big
+                                    value == "L" -> shared
+                                    value == "O" -> broken
+                                    else -> value
+                                }
+                            },
+                        )
+
+                    // Distinct keys, each merging the list into a map: the count passes 100,000.
+                    val merges = (0 until 110).joinToString("&") { "p$it[k]=v&p$it=L" }
+
+                    val result = decode("$query&b=B&$merges", options)
+
+                    result["o"] shouldBe "x"
+                }
             }
 
             it("counts the comma-split items of map input") {

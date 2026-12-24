@@ -335,19 +335,36 @@ internal object Utils {
             }
             val pending = unmeasured ?: return
             while (pending.isNotEmpty()) {
-                // A lazy iterable has no size here: see [consume].
-                when (val container = pending.removeAt(pending.lastIndex)) {
-                    is Map<*, *> -> {
-                        inputSize += container.size
-                        if (!isUnwalked(container)) container.values.forEach(::note)
-                    }
-                    is Collection<*> -> {
-                        inputSize += container.size
-                        if (!isUnwalked(container)) container.forEach(::note)
-                    }
-                }
+                val container = pending.removeAt(pending.lastIndex)
+                // Decode may have dropped the value without reading it, so one that cannot be
+                // read must not fail the decode here.
+                try {
+                    measure(container)
+                } catch (_: RuntimeException) {}
             }
         }
+
+        private fun measure(container: Any) {
+            // A lazy iterable has no size here: see [consume].
+            if (container !is Map<*, *> && container !is Collection<*>) return
+            inputSize += entries(container)
+            if (isUnwalked(container)) return
+            when (container) {
+                is Map<*, *> -> container.values.forEach(::note)
+                is List<*> -> container.forEachDefined { _, member -> note(member) }
+                is Collection<*> -> container.forEach(::note)
+            }
+        }
+
+        /** The entries [value] holds; a value that is no container is one. */
+        private fun entries(value: Any?): Int =
+            when (value) {
+                is SparseList -> value.occupied
+                is SingleSlotList -> 1
+                is Map<*, *> -> value.size
+                is Collection<*> -> value.size
+                else -> 1
+            }
 
         /** Records the [items] decode read from [source], if it is a lazy iterable. */
         fun consume(source: Any?, items: Collection<*>) {
@@ -362,14 +379,7 @@ internal object Utils {
 
         /** Counts reading, copying or scanning every entry of [value]; a value is one entry. */
         fun spend(value: Any?) {
-            visited +=
-                when (value) {
-                    is SparseList -> value.occupied
-                    is SingleSlotList -> 1
-                    is Map<*, *> -> value.size
-                    is Collection<*> -> value.size
-                    else -> 1
-                }
+            visited += entries(value)
             if (visited > limit) check()
         }
 
@@ -2671,6 +2681,8 @@ internal object Utils {
                                                 unpackIfNeeded(item, true, currentSource)
                                         }
                                     }
+                                    // The map is counted as a source, so these items are input.
+                                    budget?.consume(currentSource, indexedSource.values)
                                     frame.source = indexedSource
                                     continue
                                 }

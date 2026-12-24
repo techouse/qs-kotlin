@@ -171,6 +171,14 @@ class MergeBudgetInternalSpec :
                 }
             }
 
+            it("to the input a sparse list holds, not to its holes") {
+                val budget = counting()
+                budget.note(SparseList().apply { write(1_000_000, "v") })
+
+                budget.spend(List(100_000) { "v" }) // no throw
+                shouldThrow<IndexOutOfBoundsException> { budget.spend("v") }
+            }
+
             it("to the values a sparse list holds, not to its holes") {
                 val budget = counting()
 
