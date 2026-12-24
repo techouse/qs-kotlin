@@ -4,6 +4,7 @@ import com.sun.management.ThreadMXBean
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.doubles.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import java.lang.management.ManagementFactory
@@ -26,6 +27,14 @@ class DecodeScalingSpec :
             block()
             return bean.getThreadAllocatedBytes(thread) - before
         }
+
+        // Fastest of five runs: warm-up and interruptions only add time.
+        fun cpuNanos(block: () -> Unit): Long =
+            (1..5).minOf {
+                val before = bean.currentThreadCpuTime
+                block()
+                bean.currentThreadCpuTime - before
+            }
 
         fun query(n: Int, part: (Int) -> String): String =
             (0 until n).joinToString("&", transform = part)
@@ -432,40 +441,55 @@ class DecodeScalingSpec :
             }
 
             // Stage C3-R2 K5 & K6: unrelated MergedSet traversal and merging promoted SparseList
-            // rows into Sets must stay O(occupied) instead of scanning logical holes.
+            // rows into Sets must stay O(occupied) instead of scanning logical holes. A hole scan
+            // need not allocate, so this compares the CPU time of a far index with that of a near
+            // one. A slow machine slows both.
             run {
                 val n = 200
                 val farIdx = 1_000_000
                 val farOpts = DecodeOptions(listLimit = farIdx + 10, parameterLimit = 4 * n + 10)
 
-                val k5Data = linkedMapOf<String, Any?>()
-                repeat(n) {
-                    k5Data["r$it"] = mutableListOf<Any?>("old")
-                    k5Data["r$it[$farIdx]"] = "new"
+                fun k5Input(idx: Int): Map<String, Any?> {
+                    val data = linkedMapOf<String, Any?>()
+                    repeat(n) {
+                        data["r$it"] = mutableListOf<Any?>("old")
+                        data["r$it[$idx]"] = "new"
+                    }
+                    data["b"] = linkedSetOf<Any?>("base")
+                    data["b[1]"] = "end"
+                    return data
                 }
-                k5Data["b"] = linkedSetOf<Any?>("base")
-                k5Data["b[1]"] = "end"
-                val k5Start = System.nanoTime()
-                val k5Res = decode(k5Data, farOpts)
-                val k5ElapsedMs = (System.nanoTime() - k5Start) / 1_000_000L
+
+                fun k6Input(idx: Int): Map<String, Any?> {
+                    val data = linkedMapOf<String, Any?>()
+                    repeat(n) {
+                        val row = mutableListOf<Any?>("old", null)
+                        data["r$it"] = row
+                        data["r$it[$idx]"] = "new"
+                        data["b$it"] = linkedSetOf<Any?>("base")
+                        data["b$it[]"] = row
+                    }
+                    return data
+                }
+
+                for (input in listOf(::k5Input, ::k6Input)) {
+                    val near = input(1_000)
+                    val far = input(farIdx)
+                    repeat(3) { decode(near, farOpts) }
+
+                    val nearNanos = cpuNanos { decode(near, farOpts) }
+                    val farNanos = cpuNanos { decode(far, farOpts) }
+
+                    farNanos shouldBeLessThan 4 * nearNanos + 50_000_000L
+                }
+
+                val k5Res = decode(k5Input(farIdx), farOpts)
                 k5Res["r0"] shouldBe listOf("old", "new")
                 k5Res["b"] shouldBe setOf("base", "end")
-                (k5ElapsedMs < 2_000L) shouldBe true
 
-                val k6Data = linkedMapOf<String, Any?>()
-                repeat(n) {
-                    val row = mutableListOf<Any?>("old", null)
-                    k6Data["r$it"] = row
-                    k6Data["r$it[$farIdx]"] = "new"
-                    k6Data["b$it"] = linkedSetOf<Any?>("base")
-                    k6Data["b$it[]"] = row
-                }
-                val k6Start = System.nanoTime()
-                val k6Res = decode(k6Data, farOpts)
-                val k6ElapsedMs = (System.nanoTime() - k6Start) / 1_000_000L
+                val k6Res = decode(k6Input(farIdx), farOpts)
                 k6Res["r0"] shouldBe listOf("old", null, "new")
                 (k6Res["b0"] as Set<*>).toList() shouldBe listOf("base", "old", null, "new")
-                (k6ElapsedMs < 2_000L) shouldBe true
 
                 // Positional Map-in-Set merge also avoids scanning SparseList holes.
                 val mapRow = mutableListOf<Any?>(linkedMapOf("x" to "1"))
