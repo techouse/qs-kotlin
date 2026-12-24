@@ -86,6 +86,10 @@ internal object Utils {
         private val queue = ReferenceQueue<Any>()
         private val map = ConcurrentHashMap<Any, V>()
 
+        // Set before the first entry and never cleared. Most programs never make one, and then a
+        // lookup needs neither a key nor an identity hash.
+        @Volatile private var used = false
+
         private fun expungeStaleEntries() {
             while (true) {
                 val ref = queue.poll() ?: break
@@ -94,11 +98,13 @@ internal object Utils {
         }
 
         operator fun get(key: Any): V? {
+            if (!used) return null
             expungeStaleEntries()
             return map[LookupKey(key)]
         }
 
         operator fun set(key: Any, value: V) {
+            used = true
             expungeStaleEntries()
             val lookup = LookupKey(key)
             while (true) {
@@ -108,6 +114,7 @@ internal object Utils {
         }
 
         fun remove(key: Any): V? {
+            if (!used) return null
             expungeStaleEntries()
             return map.remove(LookupKey(key))
         }
@@ -456,6 +463,9 @@ internal object Utils {
         val budget: MergeBudget? = null,
     ) {
         private var iterableMaps: IdentityHashMap<Map<*, *>, Iterable<*>>? = null
+
+        // Shared by every copy of one decode, and empty between them.
+        val copyQueue by lazy(LazyThreadSafetyMode.NONE) { ArrayDeque<CopyTask>() }
 
         // A detached list shared with a Set member may have to keep its identity while
         // receiving indexed writes. Visit it at compaction even if only the Set reaches it.
@@ -877,7 +887,7 @@ internal object Utils {
         }
     }
 
-    private sealed interface CopyTask {
+    internal sealed interface CopyTask {
         /** [read] is what the one reading of [source] gave. */
         class MapTask(
             val source: Map<*, *>,
@@ -958,7 +968,7 @@ internal object Utils {
             return resolveReplacement(it, state)
         }
 
-        val queue = ArrayDeque<CopyTask>()
+        val queue = state.copyQueue
 
         fun scheduleContainer(value: Any?): Any? {
             if (value !is Map<*, *> && value !is List<*>) return value
@@ -1009,7 +1019,8 @@ internal object Utils {
                         unwalked?.note(v)
                         task.target[k] = scheduleContainer(v)
                     }
-                    copyMapMetadata(task.source, task.target, task.read.keys)
+                    val read = task.read.takeIf { it !== task.source }
+                    copyMapMetadata(task.source, task.target, read?.keys)
                 }
 
                 is CopyTask.ListTask -> {
@@ -1028,7 +1039,7 @@ internal object Utils {
     private fun copyMapMetadata(
         source: Map<*, *>,
         target: MutableMap<Any?, Any?>,
-        retainedKeys: Set<*> = source.keys,
+        retainedKeys: Set<*>? = null,
     ) {
         if (isOverflow(source)) {
             val maxIdx = getOverflowMaxIndex(source)!!
@@ -1043,7 +1054,7 @@ internal object Utils {
                     } else {
                         null
                     }
-                for (k in retainedKeys) {
+                for (k in retainedKeys ?: source.keys) {
                     if (k is String) {
                         val parsed = parseGeneratedIndex(k, maxDigits)
                         if (
