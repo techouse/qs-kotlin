@@ -156,7 +156,7 @@ internal fun runScalingBenchmark(args: List<String>) {
     val filter = args.getOrNull(2)
     println(
         "JVM ${System.getProperty("java.version")} ${System.getProperty("java.vm.name")}, " +
-            "median of $repetitions after warm-up",
+            "median of $repetitions after warm-up; (1 run) marks a size timed once, over 500 ms",
     )
     println("| workload | size | ms | ratio to size/4 |")
     println("|---|---:|---:|---:|")
@@ -167,11 +167,13 @@ internal fun runScalingBenchmark(args: List<String>) {
         val times = HashMap<Int, Double>()
         for (n in sizes.filter { it <= maxSize }) {
             val first = timeMs(1) { workload.run(n) }
-            val ms = if (first > 500.0) first else timeMs(repetitions) { workload.run(n) }
+            val once = first > 500.0
+            val ms = if (once) first else timeMs(repetitions) { workload.run(n) }
+            val note = if (once) " (1 run)" else ""
             times[n] = ms
             val ratio = times[n / 4]?.let { String.format(Locale.ROOT, "%.1f", ms / it) } ?: ""
             println(
-                String.format(Locale.ROOT, "| %s | %d | %.2f | %s |", workload.name, n, ms, ratio),
+                String.format(Locale.ROOT, "| %s | %d | %.2f%s | %s |", workload.name, n, ms, note, ratio),
             )
             if (ms > CAP_MS) {
                 println("| ↳ stopped: size $n took more than ${CAP_MS.toLong()} ms | | | |")
