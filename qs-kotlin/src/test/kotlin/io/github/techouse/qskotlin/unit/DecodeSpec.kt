@@ -1896,6 +1896,12 @@ class DecodeSpec :
             out["true"] shouldBe "b"
         }
 
+        it("decode: an empty key of Map input adds nothing") {
+            decode(mapOf("" to "1")) shouldBe emptyMap<String, Any?>()
+            decode(mapOf("" to "1", "a" to "2")) shouldBe mapOf("a" to "2")
+            decode(mapOf("" to listOf("1"), "[]" to "x")) shouldBe mapOf("0" to "x")
+        }
+
         it("returns empty map for null, empty string, and empty map inputs") {
             decode(null) shouldBe emptyMap()
             decode("") shouldBe emptyMap()
