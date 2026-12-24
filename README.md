@@ -781,9 +781,8 @@ QS.decode(
 // => {foo=baz, items=[a, b]}
 ```
 
-An `items[]=...` token combines with earlier values regardless of `duplicates`.
-A bare `items[]` token follows the configured duplicate policy. For example,
-`items[]=1&items[]` gives `{items=[""]}` with `Duplicates.LAST`.
+An `items[]` token combines with earlier values regardless of `duplicates`, with or without `=`. For example,
+`items[]=1&items[]` gives `{items=["1", ""]}` with every `Duplicates` value.
 
 Plain and `[]` values that share a key keep their input order: `a=1&a[]=2&a=3` gives `{a=[1, 2, 3]}`, as in Node
 `qs` `main` since commit `0ca5fa89`. Release `6.17.2` gives `[1, 3, 2]`.
