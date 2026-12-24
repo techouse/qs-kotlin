@@ -11,8 +11,10 @@ import java.nio.charset.StandardCharsets
 import java.time.LocalDateTime
 
 /**
- * Regression tests for the Node `qs` `6.17.2` stringify fixes. Expected values were produced by
- * running `qs@6.17.2` itself.
+ * Regression tests for the Node `qs` `6.17.2` stringify fixes. Expected values are what `qs@6.17.2`
+ * itself gives, except three with no Node counterpart: a `Format.WHATWG` output, a list nested in a
+ * comma list (written as its Kotlin text, README "Intentional JVM divergences") and a filter of
+ * `Long` indices.
  */
 class Node6172EncodeSpec :
     DescribeSpec({

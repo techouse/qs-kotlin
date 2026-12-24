@@ -17,7 +17,9 @@ import java.nio.charset.StandardCharsets
 /**
  * Behavior pinned against Node qs 6.17.2 plus explicitly approved post-6.17.2 upstream corrections
  * (such as 0ca5fa89 arrival-order folding) and documented Kotlin-native exceptions (`__proto__`
- * ordinary-key folding and single-pass lazy `Iterable` handling).
+ * ordinary-key folding, single-pass lazy `Iterable` handling and `Format.WHATWG`). One decoder case
+ * also differs from Node at 0ca5fa89: Node appends to the overflow map the decoder returned and
+ * gives the last value twice.
  */
 class Node6172UpstreamPinsSpec :
     DescribeSpec({
