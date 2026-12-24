@@ -427,6 +427,7 @@ internal object Decoder {
 
             if (pos == -1) {
                 value = if (options.strictNullHandling) null else ""
+                budget?.addInput(1)
             } else {
                 val rawValue = part.substring(pos + 1)
                 val currentListLength =
@@ -441,7 +442,11 @@ internal object Decoder {
                 val parsedValue = parseListValue(rawValue, options, currentListLength)
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
-                        options.decodeValue(v as String?, charset).also { budget?.note(it) }
+                        options.decodeValue(v as String?, charset).also {
+                            // Each value of the query is input, whatever it was decoded to.
+                            budget?.addInput(1)
+                            budget?.note(it)
+                        }
                     }
             }
             if (key.isEmpty()) continue

@@ -464,6 +464,17 @@ class DecodeMergeLimitSpec :
                 )
             }
 
+            it("raises the limit with the values of a query") {
+                val options = returning(emptyList<Any>()).copy(parameterLimit = 200_000)
+                val plain = repeat(110_000, "a=1")
+                val comma = "a=" + List(110_000) { "1" }.joinToString(",")
+
+                decode("x=L&y=L&$plain", options).size shouldBe 3
+                decode("x=L&y=L&$comma", options.copy(comma = true)).size shouldBe 3
+                // A parameter without `=` is a value too.
+                decode("x=L&y=L&" + repeat(110_000, "a"), options).size shouldBe 3
+            }
+
             it("raises the limit with the length of the top-level keys") {
                 val prefix = "k".repeat(1_000)
                 val shared = list(1_000)
