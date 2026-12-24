@@ -155,7 +155,12 @@ internal object Decoder {
     }
 
     private fun snapshotLazyIterable(value: Any?, budget: Utils.MergeBudget?): Any? {
-        if (value !is Iterable<*> || value is Collection<*>) return value
+        if (value !is Iterable<*>) return value
+        if (value is Collection<*>) {
+            // Spreading leaves only the members, so record those of a caller's own type here.
+            if (budget == null || !Utils.isUnwalked(value)) return value
+            return ArrayList(value).also { budget.noteMembers(value, it) }
+        }
         val items = ArrayList<Any?>()
         for (item in value) {
             items.add(item)
@@ -486,7 +491,7 @@ internal object Decoder {
                 value =
                     Utils.combine(
                         emptyList<Any?>(),
-                        value,
+                        snapshotLazyIterable(value, budget),
                         options.listLimit,
                         options.throwOnLimitExceeded,
                     )

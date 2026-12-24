@@ -282,7 +282,7 @@ internal object Utils {
         private var unmeasured: ArrayList<Any>? = null
         // Those it has taken, by identity.
         private var seen: MutableSet<Any>? = null
-        // Iterables that are not collections, whose items are only known once decode reads them.
+        // Iterables and collections that [measure] does not walk, once decode has read them.
         private var consumed: MutableSet<Any>? = null
         // Lists decode built itself for one key, counted as they were built: the copy a `[]`
         // segment makes of one is not counted again.
@@ -375,12 +375,22 @@ internal object Utils {
         /** Records the [items] decode read from [source], if it is a lazy iterable. */
         fun consume(source: Any?, items: Collection<*>) {
             if (source == null || !isLazyIterable(source)) return
+            if (firstRead(source)) inputSize += items.size else shared = true
+        }
+
+        /** Records the [items] decode read from [source], a collection that [isUnwalked]. */
+        fun noteMembers(source: Any, items: Collection<*>) {
+            // Folding both spellings of a key reads it again.
+            if (firstRead(source)) items.forEach(::note)
+        }
+
+        private fun firstRead(source: Any): Boolean {
             val consumed =
                 consumed
                     ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also {
                         consumed = it
                     }
-            if (consumed.add(source)) inputSize += items.size else shared = true
+            return consumed.add(source)
         }
 
         /** Counts reading, copying or scanning every entry of [value]; a value is one entry. */

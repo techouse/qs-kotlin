@@ -330,6 +330,37 @@ class DecodeMergeLimitSpec :
                 shouldThrow<IndexOutOfBoundsException> { decode(merged) }
             }
 
+            it("are noticed inside a caller's own collections that decode spreads into one list") {
+                val wide = (0 until 1_000).associate { "k$it" to "v" }
+                for (own in
+                    listOf<() -> Any>({ OwnList(listOf(wide)) }, { OwnSet(listOf(wide)) })) {
+                    val options =
+                        DecodeOptions(
+                            decoder = { value, _, kind ->
+                                if (kind != DecodeKind.KEY && value == "S") own() else value
+                            },
+                        )
+
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(repeat(12, "a=S") + "&" + repeat(12, "[a]=S"), options)
+                    }
+                }
+                // A list past the list limit becomes a map before anything is merged into it.
+                val shared = mapOf("k" to "v")
+                val comma =
+                    DecodeOptions(
+                        comma = true,
+                        decoder = { value, _, kind ->
+                            if (kind != DecodeKind.KEY && value == "S") {
+                                OwnList(List(21) { shared })
+                            } else {
+                                value
+                            }
+                        },
+                    )
+                shouldThrow<IndexOutOfBoundsException> { decode("a=S&[a]=S", comma) }
+            }
+
             it("allow for keys that hold an equals sign inside brackets") {
                 val name = "[=" + "k".repeat(200) + "]"
                 val query = (0 until 101).joinToString("&") { "p$it$name=L&p$it$name=x" }
