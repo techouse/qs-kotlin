@@ -173,7 +173,15 @@ internal fun runScalingBenchmark(args: List<String>) {
             times[n] = ms
             val ratio = times[n / 4]?.let { String.format(Locale.ROOT, "%.1f", ms / it) } ?: ""
             println(
-                String.format(Locale.ROOT, "| %s | %d | %.2f%s | %s |", workload.name, n, ms, note, ratio),
+                String.format(
+                    Locale.ROOT,
+                    "| %s | %d | %.2f%s | %s |",
+                    workload.name,
+                    n,
+                    ms,
+                    note,
+                    ratio,
+                ),
             )
             if (ms > CAP_MS) {
                 println("| ↳ stopped: size $n took more than ${CAP_MS.toLong()} ms | | | |")
