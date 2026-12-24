@@ -1728,6 +1728,9 @@ QS.encode(
       - `a[0]=p&a[2147483646]=x&a=L`, with a decoder that maps `L` to `["y"]` and `listLimit = Int.MAX_VALUE`: `["p", "x", "y"]` → `{"0": "p", "2147483646": "x", "2147483647": "y"}`. One index lower (`a[2147483645]`), both return `["p", "x", "y"]`.
       - `a[2147483645]=x&a=y&[a]=z`, `listLimit = 2_147_483_646`: `["x", "y", "z"]` → `{"2147483645": "x", "2147483646": "y", "2147483647": "z"}`.
     - **Rationale:** Kotlin never materialises or indexes a list past what the JVM can address. The overflow map keeps the result lossless and bounded instead of overflowing `Int` index arithmetic.
+  - `Undefined` is an internal marker that Kotlin code cannot name, but a custom decoder written in Java can return it (`Undefined.Companion.invoke()`). With a decoder that does so for the text `U`:
+    - The entry is left out: `a=U&b=1` gives `{"b": "1"}`, where Node `qs` keeps `a` with the value `undefined`.
+    - It still takes its list index while merging: with `listLimit = Int.MAX_VALUE`, `a=t&a[2147483646]=U` gives the overflow map `{"0": "t"}`, where Node `qs` gives `["t"]`.
   - `DecodeOptions(decodeDotInKeys = true, allowDots = false)` is rejected.
   - JavaScript prototype names such as `toString`, `constructor` and `__proto__` are ordinary keys.
   - A map, or a list nested in a list, inside a `ListFormat.COMMA` value is written as its Kotlin text (`{b=1}`, `[1, 2]`).
