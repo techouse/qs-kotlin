@@ -196,16 +196,16 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
   `decodeDotInKeys = true`.
 - Duplicate keys: `duplicates = Duplicates.COMBINE` keeps all values as a list;
   use `Duplicates.FIRST` or `Duplicates.LAST` to collapse plain duplicate keys.
-  An `items[]=...` token forces combination with earlier values. A bare
-  `items[]` token follows the configured duplicate policy.
+  An `items[]` token forces combination with earlier values, with or without
+  `=`.
 - Bracket lists: enabled by default; set `parseLists = false` to treat list
   syntax as map keys.
 - Empty list tokens such as `foo[]`: `allowEmptyLists = true`.
 - List limits: default `listLimit` is `20` and applies separately to each list,
   including nested lists and comma groups. Canonical numeric indices
   (`0..9_007_199_254_740_991`) greater than or equal to the limit become map
-  keys. Duplicate keys, mixed notation, and flat comma values contribute
-  cumulatively (`a[]=b,c&a[]=d` produces `[["b", "c"], "d"]`, whereas
+  keys. Duplicate keys, mixed notation, and flat comma values (`comma = true`)
+  contribute cumulatively (`a[]=b,c&a[]=d` produces `[["b", "c"], "d"]`, whereas
   `a=b,c&a=d` produces `["b", "c", "d"]`). Exact-limit results remain lists;
   soft overflow preserves every value in a numeric-keyed map, while
   `throwOnLimitExceeded = true` throws. Scalars and explicitly allowed empty
@@ -226,8 +226,8 @@ Use these options with `decode(query, DecodeOptions(...))` in Kotlin or
 - Legacy charset input: `charset = StandardCharsets.ISO_8859_1`; use
   `charsetSentinel = true` when a form may include `utf8=...` to signal the
   real charset.
-- HTML numeric entities: `interpretNumericEntities = true`, usually with
-  ISO-8859-1 or charset sentinel handling.
+- HTML numeric entities: `interpretNumericEntities = true`. It applies only when
+  ISO-8859-1 is in force, from `charset` or from the charset sentinel.
 - Untrusted input: keep `depth`, `parameterLimit`, and `listLimit` bounded; use
   `strictDepth = true` and `throwOnLimitExceeded = true` when callers need hard
   failures instead of soft limiting.
@@ -267,8 +267,8 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   `commaRoundTrip = true`.
 - Drop `null` items before comma-joining lists: `commaCompactNulls = true`.
 - Dot notation for nested maps: `allowDots = true`.
-- Literal dots in keys: `encodeDotInKeys = true`; set `allowDots = true` when
-  nested paths should use dot notation.
+- Literal dots in keys: `encodeDotInKeys = true`. It also turns on dot notation
+  for nested paths, unless `allowDots = false` is set.
   This includes primitive top-level values; filters see the preprocessed `%2E`
   prefix rather than the original dotted key.
   With `encode = false`, literal dots are still replaced when this flag is set.
@@ -280,20 +280,24 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
 - Disable percent encoding entirely for debugging or documented examples:
   `encode = false`.
 - Emit `null` without `=`: `strictNullHandling = true`.
-- Omit `null` keys: `skipNulls = true`.
+- Omit `null` values: `skipNulls = true`. This also omits empty strings, which
+  Node `qs` keeps.
 - Emit empty lists as `foo[]`: `allowEmptyLists = true` (encodes and formats the
   key prefix while leaving the trailing `[]` literal).
 - Bound encoding traversal: `EncodeOptions(depth = n)` in Kotlin or
   `EncodeOptions.builder().depth(n)` in Java. The default is `Int.MAX_VALUE`.
   Each top-level value starts at zero; each child visit adds one, including
-  REPEAT and COMMA list traversal. Over-depth values throw before their filter
-  runs; null children omitted by `skipNulls` are not visited.
-- Omit selected values: use `skipNulls = true` for `null` values, return `null`
-  from a `FunctionFilter`, or remove those entries before calling `encode`.
+  REPEAT and COMMA list traversal. Lists, sets and maps nested inside a comma
+  list are not counted. Over-depth values throw before their filter runs; null
+  children omitted by `skipNulls` are not visited.
+- Omit selected values: return an empty map from a `FunctionFilter`, or remove
+  those entries before calling `encode`. Returning `null` from a filter writes
+  `key=`; it omits the entry only with `skipNulls = true`.
 - Encoding format: `Format.RFC3986` (default, spaces as `%20`),
   `Format.RFC1738` (spaces as `+`, parentheses unencoded), or `Format.WHATWG`
   (matches `URLSearchParams` in UTF-8: spaces as `+`, `A-Za-z0-9-._*`
-  unencoded, `~` and parentheses percent-encoded).
+  unencoded, `~` and parentheses percent-encoded). With ISO-8859-1, every
+  format percent-encodes parentheses.
 - Legacy charset output: `charset = StandardCharsets.ISO_8859_1`; use
   `charsetSentinel = true` to prepend the `utf8=...` sentinel.
 - Custom behavior: use `encoder`, `dateSerializer`, `sort`, or `filter` when
@@ -458,7 +462,7 @@ Warn or adjust before giving code for these cases:
   the original detached values. Other iterable maps supply their own projection.
 - Built-in charset handling supports only `StandardCharsets.UTF_8` and
   `StandardCharsets.ISO_8859_1`; other encodings require a custom `encoder` or
-  `decoder`.
+  `decoder`. Leave `charset` at its default then: it rejects any other value.
 - `EncodeOptions.encoder` is ignored when `encode = false`.
 - Combining `encodeValuesOnly = true` and `encodeDotInKeys = true` leaves the
   preprocessed `%2E` literal in keys while values still use the configured encoder.
