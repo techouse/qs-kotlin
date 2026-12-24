@@ -369,8 +369,13 @@ internal object Decoder {
 
         // Keys whose list or overflow map was built by `combine` here, so later duplicates can
         // append to it.
-        val combinedKeys = HashSet<String>()
-        val trackLog = options.duplicates == Duplicates.COMBINE && options.parseLists
+        var combinedKeys: HashSet<String>? = null
+        // The log orders the values of a key that is sent both plain and with `[]`. The library's
+        // own decoder cannot write `[]` into a key unless the text holds it.
+        val trackLog =
+            options.duplicates == Duplicates.COMBINE &&
+                options.parseLists &&
+                (options.hasCustomDecoder || cleanStr.contains("[]"))
         val logKeys = if (trackLog) ArrayList<String>() else null
         val logValues = if (trackLog) ArrayList<Any?>() else null
         var lazyFirstLogIndex: HashMap<String, Int>? = null
@@ -498,7 +503,7 @@ internal object Decoder {
             }
             when {
                 existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
-                    val own = key in combinedKeys
+                    val own = combinedKeys?.contains(key) == true
                     var current = obj[key]
                     if (!own && current is Iterable<*> && current !is Collection<*>) {
                         current = snapshotLazyIterable(current, budget)
@@ -515,13 +520,17 @@ internal object Decoder {
                         }
                     }
                     obj[key] = combineDuplicateValue(current, incoming, own, options, budget)
-                    combinedKeys.add(key)
+                    (combinedKeys ?: HashSet<String>().also { combinedKeys = it }).add(key)
                 }
 
                 !existing || options.duplicates == Duplicates.LAST -> {
                     obj[key] = value
                     // A map just made of a comma group is decode's own: later values go into it.
-                    if (madeMap) combinedKeys.add(key) else combinedKeys.remove(key)
+                    if (madeMap) {
+                        (combinedKeys ?: HashSet<String>().also { combinedKeys = it }).add(key)
+                    } else {
+                        combinedKeys?.remove(key)
+                    }
                     if (logValues != null) {
                         if (value is Iterable<*> && value !is Collection<*>) {
                             (lazyFirstLogIndex

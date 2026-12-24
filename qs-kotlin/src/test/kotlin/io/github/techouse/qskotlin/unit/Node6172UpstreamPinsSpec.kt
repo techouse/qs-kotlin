@@ -60,6 +60,22 @@ class Node6172UpstreamPinsSpec :
                 decode("a[]=1&b=2&b[]=3", renaming) shouldBe mapOf("b" to listOf("1", "2", "3"))
             }
 
+            it("keeps the order when only percent-encoded text holds the []") {
+                decode("a=x&a%5B%5D=y&a=z") shouldBe mapOf("a" to listOf("x", "y", "z"))
+                decode("a=x&a%5b%5d=y&a=z") shouldBe mapOf("a" to listOf("x", "y", "z"))
+            }
+
+            it("keeps the order when only the decoder writes the []") {
+                val renaming =
+                    DecodeOptions(
+                        decoder = { token, charset, kind ->
+                            val decoded = Utils.decode(token, charset)
+                            if (kind == DecodeKind.KEY && decoded == "b") "a[]" else decoded
+                        },
+                    )
+                decode("a=1&b=2&a=3", renaming) shouldBe mapOf("a" to listOf("1", "2", "3"))
+            }
+
             it("still throws for another key under strictDepth") {
                 shouldThrow<IndexOutOfBoundsException> {
                     decode("a[]=x&a=y&b[c][d]=1", DecodeOptions(depth = 1, strictDepth = true))
