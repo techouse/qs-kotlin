@@ -634,14 +634,14 @@ internal object Decoder {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    val lazy = Utils.isLazyIterable(iterable)
+                                    val record = Utils.isUnwalked(iterable)
                                     iterable
                                         .map {
                                             Utils.resolveReplacement(
                                                 Utils.copyInputValue(
                                                     it,
                                                     copyState,
-                                                    fromLazy = lazy,
+                                                    record = record,
                                                 ),
                                                 copyState,
                                             )

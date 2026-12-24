@@ -161,6 +161,24 @@ class MergeBudgetInternalSpec :
         describe("the limit applies") {
             val list = List(1_000) { "v" }
 
+            it("past 100,000 entries, or ten times the input if that is more") {
+                for ((input, limit) in listOf(0 to 100_000, 20_000 to 200_000)) {
+                    val budget = counting()
+                    budget.addInput(input)
+
+                    budget.spend(List(limit) { "v" }) // no throw
+                    shouldThrow<IndexOutOfBoundsException> { budget.spend("v") }
+                }
+            }
+
+            it("to the values a sparse list holds, not to its holes") {
+                val budget = counting()
+
+                budget.spend(SparseList().apply { write(90_000, "v") })
+
+                budget.visited shouldBe 1
+            }
+
             it("only once something was met twice, also after the count passed it") {
                 val budget = Utils.MergeBudget()
                 budget.note(list)

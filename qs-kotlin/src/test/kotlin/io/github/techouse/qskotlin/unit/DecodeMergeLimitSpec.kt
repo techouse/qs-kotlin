@@ -214,6 +214,106 @@ class DecodeMergeLimitSpec :
                         },
                     )
                 decode("x=S&y=S&" + repeat(12, "file=B"), options) // no throw
+                decode((0 until 150).joinToString("&") { "p$it[]=S" }, options) // no throw
+            }
+
+            it("take back only what the folded key had counted") {
+                // `p` counts some 60,000 before `a` is folded and `q` 45,000 after it.
+                val before = (0 until 60).joinToString("&") { "p$it=L&p$it=x" }
+                val after = (0 until 45).joinToString("&") { "q$it[]y=L" }
+
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode("$before&a=L&a=L&a[]=1&$after", returning(list(1_000)))
+                }
+            }
+
+            it("do not count a list of exactly the list limit as scanned") {
+                val options = returning(list(1_000)).copy(listLimit = 1_000)
+                val members = (0 until 200).joinToString("&") { "a[0][k$it]=v" }
+
+                decode("x=L&y=L&a=L&$members", options) // no throw
+            }
+
+            it("count only the value a sparse list past the list limit takes") {
+                val empty = emptyMap<String, Any?>()
+                val lower = 0 until 990
+
+                // `a[999]` makes the list sparse; the plain value takes it past the limit.
+                val input =
+                    mapOf<String, Any>("a[999]" to "x", "a" to "y") +
+                        lower.associate { "a[$it]" to "v" } +
+                        mapOf("s" to empty, "t" to empty)
+                decode(input, DecodeOptions(listLimit = 1_000)) // no throw
+
+                val options = returning(empty).copy(listLimit = 1_000, parameterLimit = 2_000)
+                for (plain in listOf("a=y", "a[]=y")) {
+                    val query = "x=S&y=S&a[999]=x&$plain&" + lower.joinToString("&") { "a[$it]=v" }
+                    decode(query, options) // no throw
+                }
+            }
+
+            it("leave a container that can be read only once to decode") {
+                var read = false
+                val once =
+                    object : AbstractSet<String>() {
+                        override val size: Int = 2
+
+                        override fun iterator(): Iterator<String> =
+                            (if (read) emptyList() else listOf("1", "2")).iterator().also {
+                                read = true
+                            }
+                    }
+                val big = list(30_000)
+                val shared = list(1_000)
+                val options =
+                    DecodeOptions(
+                        decoder = { value, _, kind ->
+                            when {
+                                kind == DecodeKind.KEY -> value
+                                value == "B" -> big
+                                value == "L" -> shared
+                                value == "O" -> once
+                                else -> value
+                            }
+                        },
+                    )
+
+                // Enough to pass 100,000, and to stay within ten times the input.
+                val result = decode("o=O&b=B&" + repeat(110, "a=L"), options)
+
+                (result["o"] as Set<*>).toList() shouldBe listOf("1", "2")
+            }
+
+            it("are noticed among the values of a caller's own map input") {
+                val shared = list(1_000)
+
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(OwnMap((0 until 101).associate { "p$it[]" to shared }))
+                }
+            }
+
+            it("are noticed inside a caller's own lists and maps as decode copies them") {
+                val wide = (0 until 1_000).associate { "k$it" to "v" }
+                for (own in
+                    listOf<() -> Any>(
+                        { OwnList(listOf(wide)) },
+                        { OwnMap(mapOf("l" to wide)) },
+                    )) {
+                    val merged =
+                        (0 until 101).associate { "p$it" to own() } +
+                            (0 until 101).associate { "[p$it]" to own() }
+
+                    shouldThrow<IndexOutOfBoundsException> { decode(merged) }
+                }
+            }
+
+            it("are noticed inside a caller's own set as decode merges it") {
+                val wide = (0 until 1_000).associate { "k$it" to "v" }
+                val merged =
+                    (0 until 12).associate { "p$it" to OwnSet(listOf(wide)) } +
+                        (0 until 12).associate { "[p$it]" to OwnSet(listOf(wide)) }
+
+                shouldThrow<IndexOutOfBoundsException> { decode(merged) }
             }
 
             it("allow for keys that hold an equals sign inside brackets") {
@@ -302,9 +402,33 @@ class DecodeMergeLimitSpec :
                         ("q" to "v,".repeat(12_000))
 
                 decode(input, DecodeOptions(comma = true, listLimit = 100_000))
+                // Without `comma` the text is one value, whatever it holds.
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(input, DecodeOptions(listLimit = 100_000))
+                }
             }
         }
     })
+
+/** A caller's own containers, which decode may not read just to measure them. */
+private class OwnList(private val items: List<Any?>) : AbstractList<Any?>() {
+    override val size: Int
+        get() = items.size
+
+    override fun get(index: Int): Any? = items[index]
+}
+
+private class OwnMap(private val inner: Map<String, Any?>) : AbstractMap<String, Any?>() {
+    override val entries: Set<Map.Entry<String, Any?>>
+        get() = inner.entries
+}
+
+private class OwnSet(private val items: List<Any?>) : AbstractSet<Any?>() {
+    override val size: Int
+        get() = items.size
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+}
 
 private fun list(size: Int): List<String> = List(size) { "v$it" }
 

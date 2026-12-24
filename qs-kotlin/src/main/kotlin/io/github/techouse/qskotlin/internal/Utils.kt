@@ -251,6 +251,22 @@ internal object Utils {
     internal fun isLazyIterable(value: Any?): Boolean =
         value is Iterable<*> && value !is Collection<*> && value !is Map<*, *>
 
+    /**
+     * Whether [MergeBudget.measure] leaves the members of [value] unread. Reading a lazy iterable,
+     * or a container type of the caller's, runs the caller's code and may only be possible once, so
+     * decode records their members where it reads them itself.
+     */
+    internal fun isUnwalked(value: Any?): Boolean {
+        if (value !is Map<*, *> && value !is Iterable<*>) return false
+        if (isLazyIterable(value)) return true
+        val type = value.javaClass.name
+        return !type.startsWith("java.") &&
+            !type.startsWith("kotlin.") &&
+            !type.startsWith(OWN_PACKAGE)
+    }
+
+    private val OWN_PACKAGE: String = Utils::class.java.name.substringBeforeLast('.') + "."
+
     /** One decode may visit this many entries, or ten times its input if that is more. */
     private const val MIN_VISIT_LIMIT: Long = 100_000
     private const val VISIT_LIMIT_FACTOR: Long = 10
@@ -319,15 +335,17 @@ internal object Utils {
             }
             val pending = unmeasured ?: return
             while (pending.isNotEmpty()) {
-                val members =
-                    when (val container = pending.removeAt(pending.lastIndex)) {
-                        is Map<*, *> -> container.values
-                        is Collection<*> -> container
-                        // May be readable only once: see [consume].
-                        else -> continue
+                // A lazy iterable has no size here: see [consume].
+                when (val container = pending.removeAt(pending.lastIndex)) {
+                    is Map<*, *> -> {
+                        inputSize += container.size
+                        if (!isUnwalked(container)) container.values.forEach(::note)
                     }
-                inputSize += members.size
-                for (member in members) note(member)
+                    is Collection<*> -> {
+                        inputSize += container.size
+                        if (!isUnwalked(container)) container.forEach(::note)
+                    }
+                }
             }
         }
 
@@ -781,7 +799,9 @@ internal object Utils {
     ): List<Pair<String, Any?>> {
         val entries = ArrayList<Pair<String, Any?>>(input.size)
         val coercedKeys = HashSet<String>()
+        val unwalked = state.budget?.takeIf { isUnwalked(input) }
         for ((k, v) in input) {
+            unwalked?.note(v)
             val key = k.toString()
             entries.add(key to v)
             if (k !is String) coercedKeys.add(key)
@@ -811,16 +831,13 @@ internal object Utils {
         }
     }
 
-    /**
-     * [fromLazy] marks an item of a lazy iterable, which the [MergeBudget] cannot reach by walking
-     * the input.
-     */
+    /** [record] marks an item of a container that is [isUnwalked], for the [MergeBudget]. */
     internal fun copyInputValue(
         rootValue: Any?,
         state: CopyState,
-        fromLazy: Boolean = false,
+        record: Boolean = false,
     ): Any? {
-        if (fromLazy) state.budget?.note(rootValue)
+        if (record) state.budget?.note(rootValue)
         if (rootValue !is Map<*, *> && rootValue !is List<*>) return rootValue
         if (rootValue in state.copiedContainers) return resolveReplacement(rootValue, state)
         state.memo[rootValue]?.let {
@@ -872,14 +889,18 @@ internal object Utils {
         while (queue.isNotEmpty()) {
             when (val task = queue.removeFirst()) {
                 is CopyTask.MapTask -> {
+                    val unwalked = state.budget?.takeIf { isUnwalked(task.source) }
                     for ((k, v) in task.source) {
+                        unwalked?.note(v)
                         task.target[k] = scheduleContainer(v)
                     }
                     copyMapMetadata(task.source, task.target)
                 }
 
                 is CopyTask.ListTask -> {
+                    val unwalked = state.budget?.takeIf { isUnwalked(task.source) }
                     for (item in task.source) {
+                        unwalked?.note(item)
                         task.target.add(scheduleContainer(item))
                     }
                 }
@@ -2190,7 +2211,7 @@ internal object Utils {
         /** Copies an item of a non-list [from] so that merging does not write to the caller's. */
         fun unpackIfNeeded(value: Any?, fromNonListIterable: Boolean, from: Any?): Any? =
             if (copyState != null && fromNonListIterable)
-                copyInputValue(value, copyState, fromLazy = isLazyIterable(from))
+                copyInputValue(value, copyState, record = isUnwalked(from))
             else value
 
         fun writableTrackedMap(map: Map<*, *>): MutableMap<Any?, Any?> {
@@ -2370,9 +2391,12 @@ internal object Utils {
                                 }
 
                                 // List + Scalar (U21: count occupied elements, not Undefined holes)
+                                // The whole list is read to copy it, or to scan it for holes at
+                                // the limit. A sparse list knows how many values it holds.
                                 val readsTarget =
-                                    currentTarget.size >= options.listLimit ||
-                                        !(currentTarget is MutableList<*> && isOwned(currentTarget))
+                                    !(currentTarget is MutableList<*> && isOwned(currentTarget)) ||
+                                        (currentTarget.size >= options.listLimit &&
+                                            currentTarget !is SparseList)
                                 budget?.spend(if (readsTarget) currentTarget else currentSource)
                                 val merged: Any =
                                     if (
@@ -2383,6 +2407,8 @@ internal object Utils {
                                         if (options.throwOnLimitExceeded) {
                                             throw listLimitExceeded(options.listLimit)
                                         }
+                                        // The copy into a map, unless it was counted above.
+                                        if (!readsTarget) budget?.spend(currentTarget)
                                         val nextIndex = currentTarget.size.toLong()
                                         val overflow = made(listToOverflowMap(currentTarget))
                                         overflow[nextIndex.toString()] = currentSource
@@ -3390,12 +3416,15 @@ internal object Utils {
                     var targetList = frame.targetList!!
 
                     if (frame.listIndex >= frame.sourceListLength) {
-                        // The scan for the limit, or the copy into a set or map.
+                        // The scan for the limit, or the copy into a set or map. A sparse
+                        // list knows how many values it holds, so it is only read to copy it.
                         if (
                             !frame.countedTarget &&
                                 (frame.targetIsSet ||
-                                    targetList.size > frame.options.listLimit ||
-                                    frame.sawUndefined)
+                                    frame.sawUndefined ||
+                                    (targetList.size > frame.options.listLimit &&
+                                        (targetList !is SparseList ||
+                                            targetList.occupied > frame.options.listLimit)))
                         ) {
                             budget?.spend(targetList)
                         }
