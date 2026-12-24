@@ -256,18 +256,27 @@ internal object Utils {
     private const val VISIT_LIMIT_FACTOR: Long = 10
 
     /**
-     * Counts the entries one decode reads, copies or scans once its input holds a container in
-     * several places, and throws past the limit. Other input is never counted.
+     * Counts the entries one decode reads, copies or scans, and throws past the limit if its input
+     * holds a container in several places. The containers are walked, for their sizes and for
+     * repeats among their members, only once the count passes the limit.
      */
     internal class MergeBudget {
-        // Input containers the copy memo does not hold: decoder values, and sets and other
-        // iterables of map input.
+        // The containers of the input, by identity: map input, what the decoder returned, the
+        // items of lazy iterables, and what [measure] found inside them.
         private var seen: MutableSet<Any>? = null
+        // Those whose members [measure] has yet to walk.
+        private var unmeasured: ArrayList<Any>? = null
         // Iterables that are not collections, whose items are only known once decode reads them.
         private var consumed: MutableSet<Any>? = null
+        // Lists decode built itself for one key, counted as they were built: the copy a `[]`
+        // segment makes of one is not counted again.
+        private var built: MutableSet<Any>? = null
 
         var shared: Boolean = false
+        /** The entries of map input that `comma` splits: their items are input too. */
+        var commaInput: List<Pair<String, Any?>>? = null
         private var inputSize: Long = 0
+        private var limit: Long = MIN_VISIT_LIMIT
         var visited: Long = 0
             private set
 
@@ -276,40 +285,49 @@ internal object Utils {
             inputSize += entries
         }
 
-        fun isNoted(container: Any): Boolean = seen?.contains(container) == true
+        fun rememberBuilt(list: Any) {
+            val built =
+                built
+                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also {
+                        built = it
+                    }
+            built.add(list)
+        }
 
-        /** Records the containers [value] holds. [copied] has the ones the copy walk has met. */
-        fun note(value: Any?, copied: Map<Any, Any>? = null) {
+        fun isBuilt(value: Any?): Boolean = value != null && built?.contains(value) == true
+
+        /** Records a container of the input, as the caller or the decoder gave it. */
+        fun note(value: Any?) {
             if (value !is Map<*, *> && value !is Iterable<*>) return
             val seen =
                 seen
                     ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also { seen = it }
-            // Made only for a container that holds containers: most hold none.
-            var pending: ArrayList<Any>? = null
-            var container: Any = value
-            while (true) {
-                if (copied?.containsKey(container) == true || !seen.add(container)) {
-                    shared = true
-                } else {
-                    val members =
-                        when (container) {
-                            is Map<*, *> -> container.values
-                            is Collection<*> -> container
-                            // May be readable only once: see [consume].
-                            else -> null
-                        }
-                    if (members != null) {
-                        inputSize += members.size
-                        for (member in members) {
-                            if (member is Map<*, *> || member is Iterable<*>) {
-                                (pending ?: ArrayList<Any>().also { pending = it }).add(member)
-                            }
-                        }
-                    }
+            if (seen.add(value)) {
+                (unmeasured ?: ArrayList<Any>().also { unmeasured = it }).add(value)
+            } else {
+                shared = true
+            }
+        }
+
+        /** Adds the sizes of the recorded containers and of those inside them, noting repeats. */
+        fun measure() {
+            commaInput?.let { entries ->
+                commaInput = null
+                for ((_, value) in entries) {
+                    if (value is String) inputSize += value.count { it == ',' }
                 }
-                val next = pending
-                if (next.isNullOrEmpty()) return
-                container = next.removeAt(next.lastIndex)
+            }
+            val pending = unmeasured ?: return
+            while (pending.isNotEmpty()) {
+                val members =
+                    when (val container = pending.removeAt(pending.lastIndex)) {
+                        is Map<*, *> -> container.values
+                        is Collection<*> -> container
+                        // May be readable only once: see [consume].
+                        else -> continue
+                    }
+                inputSize += members.size
+                for (member in members) note(member)
             }
         }
 
@@ -326,7 +344,6 @@ internal object Utils {
 
         /** Counts reading, copying or scanning every entry of [value]; a value is one entry. */
         fun spend(value: Any?) {
-            if (!shared) return
             visited +=
                 when (value) {
                     is SparseList -> value.occupied
@@ -335,12 +352,22 @@ internal object Utils {
                     is Collection<*> -> value.size
                     else -> 1
                 }
-            val limit = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
-            if (visited > limit) {
+            if (visited > limit) check()
+        }
+
+        private fun check() {
+            measure()
+            limit = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
+            if (shared && visited > limit) {
                 throw IndexOutOfBoundsException(
                     "Merge limit exceeded. Only $limit entries may be visited when a container is used in several places.",
                 )
             }
+        }
+
+        /** Takes back what was counted for a result that decode then builds again. */
+        fun refund(entries: Long) {
+            visited -= entries
         }
 
         /** Counts what combining [value] with another reads: a map that is no list is one value. */
@@ -760,12 +787,10 @@ internal object Utils {
             if (k !is String) coercedKeys.add(key)
             state.budget?.addInput(key.length)
         }
-        state.budget?.addInput(entries.size)
+        state.budget?.note(input)
 
         if (coercedKeys.isEmpty()) {
-            entries.replaceAll { (key, value) ->
-                key to copyInputValue(value, state, isInput = true)
-            }
+            entries.replaceAll { (key, value) -> key to copyInputValue(value, state) }
             return entries
         }
 
@@ -778,47 +803,38 @@ internal object Utils {
         return buildList(entries.size) {
             for ((key, value) in entries) {
                 if (key !in coercedKeys) {
-                    add(key to copyInputValue(value, state, isInput = true))
+                    add(key to copyInputValue(value, state))
                 } else if (coercedValues.containsKey(key)) {
-                    add(key to copyInputValue(coercedValues.remove(key), state, isInput = true))
+                    add(key to copyInputValue(coercedValues.remove(key), state))
                 }
             }
         }
     }
 
     /**
-     * [isInput] marks containers the caller gave, in map input or as items of a lazy iterable: the
-     * [MergeBudget] then measures them and notices repeats.
+     * [fromLazy] marks an item of a lazy iterable, which the [MergeBudget] cannot reach by walking
+     * the input.
      */
-    internal fun copyInputValue(rootValue: Any?, state: CopyState, isInput: Boolean = false): Any? {
-        val budget = if (isInput) state.budget else null
-        if (rootValue !is Map<*, *> && rootValue !is List<*>) {
-            budget?.note(rootValue, state.memo)
-            return rootValue
-        }
+    internal fun copyInputValue(
+        rootValue: Any?,
+        state: CopyState,
+        fromLazy: Boolean = false,
+    ): Any? {
+        if (fromLazy) state.budget?.note(rootValue)
+        if (rootValue !is Map<*, *> && rootValue !is List<*>) return rootValue
         if (rootValue in state.copiedContainers) return resolveReplacement(rootValue, state)
         state.memo[rootValue]?.let {
-            budget?.shared = true
             return resolveReplacement(it, state)
         }
 
         val queue = ArrayDeque<CopyTask>()
 
         fun scheduleContainer(value: Any?): Any? {
-            if (value !is Map<*, *> && value !is List<*>) {
-                budget?.note(value, state.memo)
-                return value
-            }
+            if (value !is Map<*, *> && value !is List<*>) return value
             if (value is SingleSlotList || value is SparseList || value in state.copiedContainers)
                 return resolveReplacement(value, state)
             state.memo[value]?.let {
-                budget?.shared = true
                 return it
-            }
-            if (budget != null) {
-                if (budget.isNoted(value)) budget.shared = true
-                else
-                    budget.addInput(if (value is Map<*, *>) value.size else (value as List<*>).size)
             }
             return when (value) {
                 is Map<*, *> -> {
@@ -2174,7 +2190,7 @@ internal object Utils {
         /** Copies an item of a non-list [from] so that merging does not write to the caller's. */
         fun unpackIfNeeded(value: Any?, fromNonListIterable: Boolean, from: Any?): Any? =
             if (copyState != null && fromNonListIterable)
-                copyInputValue(value, copyState, isInput = isLazyIterable(from))
+                copyInputValue(value, copyState, fromLazy = isLazyIterable(from))
             else value
 
         fun writableTrackedMap(map: Map<*, *>): MutableMap<Any?, Any?> {

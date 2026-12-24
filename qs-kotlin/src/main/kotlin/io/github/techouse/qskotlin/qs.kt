@@ -79,18 +79,16 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         for (entry in tempObj.entries) {
             val value = entry.value
             if (value is Map<*, *> || value is List<*>) {
-                entry.setValue(Utils.copyInputValue(value, copyState))
+                val copy = Utils.copyInputValue(value, copyState)
+                if (copy != null && budget?.isBuilt(value) == true) budget.rememberBuilt(copy)
+                entry.setValue(copy)
             }
         }
     }
     val structuredEntries: List<Pair<String, Any?>>? =
         if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
     // The items `comma` splits a value of map input into are input too.
-    if (options.comma && budget?.shared == true) {
-        structuredEntries?.forEach { (_, value) ->
-            if (value is String) budget.addInput(value.count { it == ',' })
-        }
-    }
+    if (options.comma) budget?.commaInput = structuredEntries
 
     if (decodeFromString && tempObj?.isNotEmpty() == true) {
         val allowDots = options.getAllowDots

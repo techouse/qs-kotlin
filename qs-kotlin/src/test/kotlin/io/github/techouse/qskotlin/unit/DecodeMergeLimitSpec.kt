@@ -35,6 +35,11 @@ class DecodeMergeLimitSpec :
             it("are allowed below it") {
                 decode(repeat(50, "a=L"), returning(list(1_000))) // no throw
                 decode((0 until 50).joinToString("&") { "p$it=L&p$it=x" }, returning(list(1_000)))
+                // A comma group past the list limit is read once, not once more to append to it.
+                decode(
+                    (0 until 50).joinToString("&") { "p$it=L&p$it=x" },
+                    returning(list(1_000)).copy(comma = true),
+                )
                 decode(
                     (0 until 50).associate { "p$it[]" to list(1_000) },
                 )
@@ -69,6 +74,23 @@ class DecodeMergeLimitSpec :
 
                 (decode(repeat(300, "a=L"), options)["a"] as List<*>) shouldHaveSize 300_000
                 decode((0 until 300).associate { "p$it[]" to list(1_000) }).size shouldBe 300
+            }
+
+            it("are only looked for once the count passes the limit") {
+                var walks = 0
+                val set =
+                    object : AbstractSet<String>() {
+                        override val size: Int = 1
+
+                        override fun iterator(): Iterator<String> {
+                            walks++
+                            return listOf("v").iterator()
+                        }
+                    }
+
+                decode("a=S&b=S", returning(set))["a"] shouldBe set
+
+                walks shouldBe 0
             }
 
             it("are counted when merged with each other") {
@@ -131,6 +153,57 @@ class DecodeMergeLimitSpec :
                         returning(large).copy(comma = true),
                     )
                 }
+            }
+
+            it("do not count a list again that decode built for the key itself") {
+                val options = returning(list(1_000)).copy(listLimit = Int.MAX_VALUE)
+
+                for (key in listOf("a[]y", "a[][]y", "a[][][]y")) {
+                    val result = decode(repeat(50, "$key=L"), options)
+
+                    (result["a"] as List<*>) shouldHaveSize 50_000
+                }
+            }
+
+            it("count the entries of a repeated key once, also when folded") {
+                for (comma in listOf(true, false)) {
+                    val options = returning(list(1_000)).copy(comma = comma)
+                    for (after in listOf("", "&a[]=1")) {
+                        decode(repeat(95, "a=L") + after, options) // no throw
+                        shouldThrow<IndexOutOfBoundsException> {
+                            decode(repeat(102, "a=L") + after, options)
+                        }
+                    }
+                }
+            }
+
+            it("count a value that is not spread into a list as one entry") {
+                val map = (0 until 1_000).associate { "k$it" to "v" }
+                for (before in listOf("", "a=1&", "a[]=1&")) {
+                    for (part in listOf("a=S", "a[]=S")) {
+                        decode(before + repeat(150, part), returning(map)) // no throw
+                    }
+                }
+
+                val options =
+                    DecodeOptions(
+                        decoder = { value, _, kind ->
+                            when {
+                                kind == DecodeKind.KEY -> value
+                                value == "S" -> map
+                                value == "B" -> ByteArray(10_000)
+                                else -> value
+                            }
+                        },
+                    )
+                decode("x=S&y=S&" + repeat(12, "file=B"), options) // no throw
+            }
+
+            it("allow for keys that hold an equals sign inside brackets") {
+                val name = "[=" + "k".repeat(200) + "]"
+                val query = (0 until 101).joinToString("&") { "p$it$name=L&p$it$name=x" }
+
+                decode(query, returning(list(1_000))).size shouldBe 101
             }
         }
 

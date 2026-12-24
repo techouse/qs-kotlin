@@ -186,7 +186,9 @@ internal object Decoder {
         // Only a container built here is appended to in place: an overflow map
         // that the decoder returned may belong to the caller.
         val base = if (own) left else Utils.ownedCopyOfOverflow(left)
-        return Utils.combine(base, right, options.listLimit, options.throwOnLimitExceeded)
+        val combined = Utils.combine(base, right, options.listLimit, options.throwOnLimitExceeded)
+        if (combined is List<*>) budget?.rememberBuilt(combined)
+        return combined
     }
 
     /**
@@ -200,6 +202,7 @@ internal object Decoder {
         logValues: ArrayList<Any?>,
         options: DecodeOptions,
         budget: Utils.MergeBudget?,
+        countedFor: Map<String, Long>?,
     ) {
         val keys = ArrayList(obj.keys)
         val bases = ArrayList<String>()
@@ -289,6 +292,7 @@ internal object Decoder {
 
         for ((group, survivor) in firstByGroup) {
             val vals = valsByGroup[group]!!
+            budget?.refund((countedFor?.get(group) ?: 0L) + (countedFor?.get("$group[]") ?: 0L))
             var folded = vals[0]
             for (v in 1 until vals.size) {
                 // `vals[0]` can belong to a custom decoder, so only append in place after `v == 1`.
@@ -370,6 +374,9 @@ internal object Decoder {
         val logKeys = if (trackLog) ArrayList<String>() else null
         val logValues = if (trackLog) ArrayList<Any?>() else null
         var lazyFirstLogIndex: HashMap<String, Int>? = null
+        // What the values of each key counted while being read. Folding `a` with `a[]` builds both
+        // again from the log, so those counts are taken back first.
+        val countedFor = if (budget != null && trackLog) HashMap<String, Long>() else null
         var hasBracketKey = false
         var hasPair = false
 
@@ -456,9 +463,20 @@ internal object Decoder {
                 logValues.add(value)
             }
 
+            val countedBefore = budget?.visited ?: 0L
+            val existing = obj.containsKey(key)
+            // A group that joins an earlier value, or is dropped for it, needs no overflow map of
+            // its own: combining makes one. Making it first would read the list twice.
+            val joins =
+                existing &&
+                    !options.throwOnLimitExceeded &&
+                    (isEmptyBracketKey || options.duplicates != Duplicates.LAST)
+
             // Strict limits on a raw comma group were checked before splitting. What the decoder
             // returned, or the group wrapped by `[]=`, is checked here, as Node qs does.
-            if (options.comma && value is List<*> && value.size > options.listLimit) {
+            var madeMap = false
+            if (!joins && options.comma && value is List<*> && value.size > options.listLimit) {
+                madeMap = true
                 budget?.spend(value)
                 value =
                     Utils.combine(
@@ -469,7 +487,6 @@ internal object Decoder {
                     )
             }
 
-            val existing = obj.containsKey(key)
             if (!existing) budget?.addInput(key.length)
             if (logKeys != null && !existing && !hasPair) {
                 if (key.endsWith("[]")) {
@@ -503,7 +520,8 @@ internal object Decoder {
 
                 !existing || options.duplicates == Duplicates.LAST -> {
                     obj[key] = value
-                    combinedKeys.remove(key)
+                    // A map just made of a comma group is decode's own: later values go into it.
+                    if (madeMap) combinedKeys.add(key) else combinedKeys.remove(key)
                     if (logValues != null) {
                         if (value is Iterable<*> && value !is Collection<*>) {
                             (lazyFirstLogIndex
@@ -515,10 +533,14 @@ internal object Decoder {
                     }
                 }
             }
+
+            if (countedFor != null && budget != null && budget.visited > countedBefore) {
+                countedFor[key] = (countedFor[key] ?: 0L) + budget.visited - countedBefore
+            }
         }
 
         if (hasPair && logKeys != null && logValues != null) {
-            foldBracketSpellings(obj, logKeys, logValues, options, budget)
+            foldBracketSpellings(obj, logKeys, logValues, options, budget, countedFor)
         }
 
         return obj
@@ -564,6 +586,8 @@ internal object Decoder {
             if (valuesParsed) resolvedValue
             else parseListValue(resolvedValue, options, currentListLength)
         val budget = copyState?.budget
+        // What the last `[]` segment made.
+        var made: Any? = null
         // Object input splits a comma value here, so an oversized group becomes an overflow map
         // exactly as string input does.
         if (leaf !== resolvedValue && leaf is List<*> && leaf.size > options.listLimit) {
@@ -614,7 +638,11 @@ internal object Decoder {
                                     iterable
                                         .map {
                                             Utils.resolveReplacement(
-                                                Utils.copyInputValue(it, copyState, isInput = lazy),
+                                                Utils.copyInputValue(
+                                                    it,
+                                                    copyState,
+                                                    fromLazy = lazy,
+                                                ),
                                                 copyState,
                                             )
                                         }
@@ -622,13 +650,22 @@ internal object Decoder {
                                 } else {
                                     leaf
                                 }
-                            budget?.spendSpread(unpackedLeaf)
-                            Utils.combine(
-                                emptyList<Any?>(),
-                                unpackedLeaf,
-                                options.listLimit,
-                                options.throwOnLimitExceeded,
-                            )
+                            if (unpackedLeaf is List<*> && unpackedLeaf === made) {
+                                // Nothing else holds it: copying it again would change nothing.
+                                unpackedLeaf
+                            } else {
+                                // A list combined for this key was counted as it was built.
+                                if (budget?.isBuilt(unpackedLeaf) != true) {
+                                    budget?.spendSpread(unpackedLeaf)
+                                }
+                                Utils.combine(
+                                        emptyList<Any?>(),
+                                        unpackedLeaf,
+                                        options.listLimit,
+                                        options.throwOnLimitExceeded,
+                                    )
+                                    .also { made = it }
+                            }
                         }
                     }
             } else {

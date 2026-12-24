@@ -14,7 +14,7 @@ import java.util.TreeMap
 
 /**
  * Each step that reads, copies or scans a container adds its entries to the count. The counts are
- * pinned step by step: `shared` is preset, so every step is counted.
+ * pinned step by step, with `shared` preset.
  */
 class MergeBudgetInternalSpec :
     DescribeSpec({
@@ -337,6 +337,7 @@ private fun built(
 private fun copied(input: Map<String, Any?>): Boolean {
     val budget = Utils.MergeBudget()
     Utils.copyTopLevelInputEntries(input, Utils.CopyState(budget = budget))
+    budget.measure()
     return budget.shared
 }
 
@@ -347,6 +348,7 @@ private fun merging(target: Any, source: Any): Boolean {
     val (left, right) =
         Utils.copyTopLevelInputEntries(mapOf("a" to target, "b" to source), state).map { it.second }
     Utils.merge(left, right, DecodeOptions(), state)
+    budget.measure()
     return budget.shared
 }
 
@@ -355,6 +357,7 @@ private fun decodedValues(query: String, pool: Map<String, Any>): Boolean {
     val budget = Utils.MergeBudget()
     val decoder = ValueDecoder { value, _, _ -> pool[value] ?: value }
     Decoder.parseQueryStringValues(query, DecodeOptions(decoder = decoder), budget)
+    budget.measure()
     return budget.shared
 }
 
