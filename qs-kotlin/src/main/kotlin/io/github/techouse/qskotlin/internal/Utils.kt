@@ -368,6 +368,8 @@ internal object Utils {
                 is SparseList -> value.occupied
                 is SingleSlotList -> 1
                 is Map<*, *> -> value.size
+                // The size of a merged set compares its members; merging only reads the candidates.
+                is MergedSet -> value.mergeCandidates().size
                 is Collection<*> -> value.size
                 else -> 1
             }

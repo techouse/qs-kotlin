@@ -361,6 +361,29 @@ class DecodeMergeLimitSpec :
                 shouldThrow<IndexOutOfBoundsException> { decode("a=S&[a]=S", comma) }
             }
 
+            it("are counted without comparing the members of a merged set") {
+                fun reads(merges: Int): Int {
+                    var reads = 0
+                    val member =
+                        object : AbstractSet<String>() {
+                            override val size: Int = 1
+
+                            override fun iterator(): Iterator<String> {
+                                reads++
+                                return listOf("v").iterator()
+                            }
+                        }
+                    val input =
+                        mapOf<String, Any>("a" to linkedSetOf<Any>(member, "w")) +
+                            (0 until merges).associate { "a[$it]" to "x$it" }
+                    reads = 0
+                    decode(input, DecodeOptions(listLimit = 100))
+                    return reads
+                }
+
+                reads(50) shouldBe reads(2)
+            }
+
             it("allow for keys that hold an equals sign inside brackets") {
                 val name = "[=" + "k".repeat(200) + "]"
                 val query = (0 until 101).joinToString("&") { "p$it$name=L&p$it$name=x" }
