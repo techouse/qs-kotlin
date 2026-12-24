@@ -71,7 +71,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     // previous decodes. Give their merges the same ownership and cycle tracking as Map input.
     val copyState =
         if (tempObj == null || tempObj.values.any { it is Map<*, *> || it is Iterable<*> })
-            Utils.CopyState(budget = budget)
+            Utils.CopyState(budget = budget, decoderMaps = tempObj != null)
         else null
     if (decodeFromString && tempObj != null && options.hasCustomDecoder && copyState != null) {
         // Detach custom-decoder Maps and Lists together through one CopyState before either

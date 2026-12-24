@@ -461,6 +461,8 @@ internal object Utils {
         val copiedContainers: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap()),
         val widenedReplacements: IdentityHashMap<Any, Any> = IdentityHashMap(),
         val budget: MergeBudget? = null,
+        // The maps come from a decoder, which may hand over one that can be read only once.
+        val decoderMaps: Boolean = false,
     ) {
         private var iterableMaps: IdentityHashMap<Map<*, *>, Iterable<*>>? = null
 
@@ -979,7 +981,7 @@ internal object Utils {
             }
             return when (value) {
                 is Map<*, *> -> {
-                    val read = readOnce(value)
+                    val read = if (state.decoderMaps) readOnce(value) else value
                     val target =
                         createMergeTarget(
                             left = read,
