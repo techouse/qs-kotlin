@@ -3,6 +3,8 @@ package io.github.techouse.qskotlin.unit.internal
 import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.internal.Decoder
+import io.github.techouse.qskotlin.internal.SparseList
+import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.RegexDelimiter
 import io.github.techouse.qskotlin.models.StringDelimiter
@@ -234,6 +236,67 @@ class DecoderInternalSpec :
                     )
 
                 result.size shouldBe 2
+            }
+        }
+
+        describe("Decoder without a merge budget") {
+            fun parse(value: Any?, options: DecodeOptions, key: String = "a[]") =
+                (Decoder.parseKeys(key, value, options, valuesParsed = true) as Map<*, *>)["a"]
+
+            it("turns an oversized comma value of object input into an overflow map") {
+                val parsed =
+                    Decoder.parseKeys(
+                        givenKey = "a",
+                        value = "x,y,z",
+                        options = DecodeOptions(comma = true, listLimit = 1),
+                        valuesParsed = false,
+                    ) as Map<*, *>
+
+                parsed["a"] shouldBe mapOf("0" to "x", "1" to "y", "2" to "z")
+            }
+
+            it("turns a sparse list past the limit into an overflow map") {
+                val list =
+                    SparseList().apply {
+                        add("x")
+                        add("y")
+                    }
+
+                parse(list, DecodeOptions(listLimit = 1)) shouldBe mapOf("0" to "x", "1" to "y")
+            }
+
+            it("detaches a sparse conflict list") {
+                val list = SparseList(isConflict = true).apply { add("x") }
+
+                val parsed = parse(list, DecodeOptions())
+
+                parsed shouldBe listOf("x")
+                (parsed === list) shouldBe false
+            }
+
+            it("expands an iterable that is not a collection") {
+                val parsed =
+                    Decoder.parseKeys(
+                        givenKey = "a[]",
+                        value = Iterable { listOf("x").iterator() },
+                        options = DecodeOptions(),
+                        valuesParsed = true,
+                        copyState = Utils.CopyState(),
+                    ) as Map<*, *>
+
+                parsed["a"] shouldBe listOf("x")
+            }
+
+            it("snapshots repeated iterable values of a custom decoder") {
+                val options =
+                    DecodeOptions(
+                        decoder = { value, _, kind ->
+                            if (kind == DecodeKind.VALUE) Iterable { listOf(value).iterator() }
+                            else value
+                        },
+                    )
+
+                Decoder.parseQueryStringValues("a=1&a=2", options)["a"] shouldBe listOf("1", "2")
             }
         }
 
