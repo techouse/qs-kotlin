@@ -12,8 +12,8 @@ import java.math.BigDecimal
 /**
  * Floating-point values are written like JavaScript `String(x)`. The `Double` values and key texts
  * are what Node gives (`String(x)` and qs 6.17.2 `stringify`). JavaScript has no single-precision
- * number, so the `Float` values are the shortest digits that give back the same `Float`, laid out as
- * `String(x)` lays out digits. `BigDecimal` has no JavaScript counterpart.
+ * number, so the `Float` values are the shortest digits that give back the same `Float`, laid out
+ * as `String(x)` lays out digits. `BigDecimal` has no JavaScript counterpart.
  */
 class JsNumberSpec :
     DescribeSpec({
