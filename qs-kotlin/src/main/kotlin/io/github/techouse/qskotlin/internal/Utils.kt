@@ -252,18 +252,46 @@ internal object Utils {
         value is Iterable<*> && value !is Collection<*> && value !is Map<*, *>
 
     /**
-     * Whether [MergeBudget.measure] leaves the members of [value] unread. Reading a lazy iterable,
-     * or a container type of the caller's, runs the caller's code and may only be possible once, so
-     * decode records their members where it reads them itself.
+     * Whether [MergeBudget.measure] leaves the members of [value] unread. That is a lazy iterable,
+     * a container type of the caller's, or a view of the JDK or the Kotlin library, which may read
+     * one of those. Reading them runs the caller's code and may only be possible once, so decode
+     * records their members where it reads them itself.
      */
     internal fun isUnwalked(value: Any?): Boolean {
         if (value !is Map<*, *> && value !is Iterable<*>) return false
+        val cls = value.javaClass
+        // What decode builds and callers pass most: settled without reading the class name.
+        if (
+            cls === ArrayList::class.java ||
+                cls === LinkedHashMap::class.java ||
+                cls === LinkedHashSet::class.java
+        ) {
+            return false
+        }
         if (isLazyIterable(value)) return true
-        val type = value.javaClass.name
-        return !type.startsWith("java.") &&
-            !type.startsWith("kotlin.") &&
-            !type.startsWith(OWN_PACKAGE)
+        val type = cls.name
+        return VIEW_TYPES.any { type.startsWith(it) } ||
+            !type.startsWith("java.") &&
+                !type.startsWith("kotlin.") &&
+                !type.startsWith(OWN_PACKAGE)
     }
+
+    // Views read the container behind them, which may be the caller's own.
+    private val VIEW_TYPES =
+        listOf(
+            "java.util.Collections\$Unmodifiable",
+            "java.util.Collections\$Synchronized",
+            "java.util.Collections\$Checked",
+            "java.util.Collections\$AsLIFOQueue",
+            "java.util.AbstractList\$",
+            "java.util.AbstractMap\$",
+            "java.util.Reverse",
+            "kotlin.collections.AbstractList\$",
+            "kotlin.collections.AbstractMap\$",
+            "kotlin.collections.Reversed",
+            "kotlin.collections.MapWithDefault",
+            "kotlin.collections.MutableMapWithDefault",
+        )
 
     private val OWN_PACKAGE: String = Utils::class.java.name.substringBeforeLast('.') + "."
 

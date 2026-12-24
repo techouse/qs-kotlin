@@ -287,6 +287,23 @@ class DecodeMergeLimitSpec :
                 val result = decode("o=O&b=B&" + repeat(110, "a=L"), options)
 
                 (result["o"] as Set<*>).toList() shouldBe listOf("1", "2")
+
+                // Also behind a view of the JDK.
+                read = false
+                val view = Collections.unmodifiableSet(once)
+                val viewing =
+                    options.copy(
+                        decoder = { value, charset, kind ->
+                            if (kind != DecodeKind.KEY && value == "O") view
+                            else
+                                options.decodeValue(value, charset).takeIf {
+                                    kind != DecodeKind.KEY
+                                } ?: value
+                        },
+                    )
+                val viewed = decode("o=O&b=B&" + repeat(110, "a=L"), viewing)
+
+                (viewed["o"] as Set<*>).toList() shouldBe listOf("1", "2")
             }
 
             it("are noticed among the values of a caller's own map input") {
