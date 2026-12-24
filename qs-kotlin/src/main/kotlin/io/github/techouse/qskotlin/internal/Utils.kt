@@ -878,7 +878,12 @@ internal object Utils {
     }
 
     private sealed interface CopyTask {
-        class MapTask(val source: Map<*, *>, val target: MutableMap<Any?, Any?>) : CopyTask
+        /** [read] is what the one reading of [source] gave. */
+        class MapTask(
+            val source: Map<*, *>,
+            val read: Map<*, *>,
+            val target: MutableMap<Any?, Any?>,
+        ) : CopyTask
 
         class ListTask(val source: List<*>, val target: MutableList<Any?>) : CopyTask
     }
@@ -921,6 +926,25 @@ internal object Utils {
         }
     }
 
+    /**
+     * A map of the caller's may only be readable once, and choosing how to copy it reads it too: it
+     * is read once here, and copied from what that gave.
+     */
+    private fun readOnce(map: Map<*, *>): Map<*, *> {
+        // A sorted or identity map keeps its own key rules, and can be read again.
+        if (map is SortedMap<*, *> || map is IdentityHashMap<*, *> || !isUnwalked(map)) return map
+        // Equal keys stay apart, as the choice between key rules needs them.
+        val read = map.entries.map { java.util.AbstractMap.SimpleImmutableEntry(it.key, it.value) }
+        return object : AbstractMap<Any?, Any?>() {
+            override val entries: Set<Map.Entry<Any?, Any?>> =
+                object : AbstractSet<Map.Entry<Any?, Any?>>() {
+                    override val size: Int = read.size
+
+                    override fun iterator(): Iterator<Map.Entry<Any?, Any?>> = read.iterator()
+                }
+        }
+    }
+
     /** [record] marks an item of a container that is [isUnwalked], for the [MergeBudget]. */
     internal fun copyInputValue(
         rootValue: Any?,
@@ -945,9 +969,10 @@ internal object Utils {
             }
             return when (value) {
                 is Map<*, *> -> {
+                    val read = readOnce(value)
                     val target =
                         createMergeTarget(
-                            left = value,
+                            left = read,
                             right = null,
                             isOverflow = isOverflow(value),
                             isConflict = isConflict(value),
@@ -957,7 +982,7 @@ internal object Utils {
                     state.copiedContainers.add(target)
                     if (state.isMade(value)) state.widenedReplacements[value] = target
                     if (value is Iterable<*>) state.rememberIterableMap(target, value)
-                    queue.addLast(CopyTask.MapTask(value, target))
+                    queue.addLast(CopyTask.MapTask(value, read, target))
                     target
                 }
 
@@ -980,11 +1005,11 @@ internal object Utils {
             when (val task = queue.removeFirst()) {
                 is CopyTask.MapTask -> {
                     val unwalked = state.budget?.takeIf { isUnwalked(task.source) }
-                    for ((k, v) in task.source) {
+                    for ((k, v) in task.read) {
                         unwalked?.note(v)
                         task.target[k] = scheduleContainer(v)
                     }
-                    copyMapMetadata(task.source, task.target)
+                    copyMapMetadata(task.source, task.target, task.read.keys)
                 }
 
                 is CopyTask.ListTask -> {

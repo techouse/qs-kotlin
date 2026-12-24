@@ -1,6 +1,7 @@
 package io.github.techouse.qskotlin.unit
 
 import io.github.techouse.qskotlin.decode
+import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.core.spec.style.DescribeSpec
@@ -99,6 +100,28 @@ class CallerContainersSpec :
             }
         }
 
+        describe("a map a decoder returns that can be read only once") {
+            it("keeps what that reading gives, wherever the query puts it") {
+                val entries = mapOf("x" to "1", "y" to "2")
+                fun decoded(query: String): Map<String, Any?> {
+                    val once = ReadOnceMap(entries)
+                    return decode(
+                        query,
+                        DecodeOptions(
+                            decoder = { value, _, kind ->
+                                if (kind != DecodeKind.KEY && value == "O") once else value
+                            },
+                        ),
+                    )
+                }
+
+                decoded("o=O") shouldBe mapOf("o" to entries)
+                decoded("o[k]=O") shouldBe mapOf("o" to mapOf("k" to entries))
+                decoded("o=O&o=z") shouldBe mapOf("o" to listOf(entries, "z"))
+                decoded("o=O&p=O") shouldBe mapOf("o" to entries, "p" to entries)
+            }
+        }
+
         describe("an empty key inside nested maps") {
             it("combines like any other key") {
                 // {a: {'': 1}, '[a]': {'': 2}}: Node gives {"a":{"":[1,2]}}.
@@ -107,3 +130,16 @@ class CallerContainersSpec :
             }
         }
     })
+
+private class ReadOnceMap(private val data: Map<String, Any?>) : AbstractMap<String, Any?>() {
+    private var read = false
+
+    override val entries: Set<Map.Entry<String, Any?>> =
+        object : AbstractSet<Map.Entry<String, Any?>>() {
+            override val size: Int = data.size
+
+            override fun iterator(): Iterator<Map.Entry<String, Any?>> =
+                if (read) emptyList<Map.Entry<String, Any?>>().iterator()
+                else data.entries.iterator().also { read = true }
+        }
+}
