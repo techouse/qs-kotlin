@@ -3,6 +3,7 @@ package io.github.techouse.qskotlin.unit
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.models.DecodeOptions
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
@@ -112,6 +113,35 @@ class DecodeSharedContainerSpec :
 
                 second["b"] shouldBe mapOf("k" to "v")
                 shared shouldBe mapOf("k" to "v")
+            }
+        }
+
+        // The merge makes a map, and a later token merges into it through another place.
+        describe("a map that a merge made") {
+            val pool = mapOf("S" to mapOf("k" to "v"), "T" to listOf("v"))
+
+            fun options(listLimit: Int) =
+                DecodeOptions(
+                    comma = true,
+                    listLimit = listLimit,
+                    decoder = { value, _, kind ->
+                        pool[value].takeIf { kind != DecodeKind.KEY } ?: value
+                    },
+                )
+
+            it("stays one map in every place that holds it") {
+                val result = decode("a[]=S&a[0]=S&a=S&a[k]=T", options(0))
+
+                val a = result["a"] as Map<*, *>
+                val first = a["0"] as Map<*, *>
+                a["k"] shouldBeSameInstanceAs first["k"]
+                (first["k"] as Map<*, *>).values.toList() shouldBe listOf("v", "v", "v")
+            }
+
+            it("keeps all of its entries, so the merge limit is what ends a growing one") {
+                val query = "a=S,S&a[0][]=S,S,S&a[0][k]=y,S&a[1]=S,z,S&a[0]=S,y"
+
+                shouldThrow<IndexOutOfBoundsException> { decode(query, options(3)) }
             }
         }
 

@@ -366,6 +366,23 @@ internal object Utils {
         var mergedSetOwner: Any? = null
             private set
 
+        private var mergeMade: MutableSet<Any>? = null
+
+        /**
+         * Records a map a merge built. Other places may hold it, so a later copy has to take its
+         * place everywhere: the memo would otherwise hand back what the map held when copied.
+         */
+        fun rememberMade(map: Any) {
+            val made =
+                mergeMade
+                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also {
+                        mergeMade = it
+                    }
+            made.add(map)
+        }
+
+        fun isMade(map: Any): Boolean = mergeMade?.contains(map) == true
+
         fun rememberIterableMap(copy: Map<*, *>, iterable: Iterable<*>) {
             val maps =
                 iterableMaps ?: IdentityHashMap<Map<*, *>, Iterable<*>>().also { iterableMaps = it }
@@ -815,6 +832,7 @@ internal object Utils {
                         )
                     state.memo[value] = target
                     state.copiedContainers.add(target)
+                    if (state.isMade(value)) state.widenedReplacements[value] = target
                     if (value is Iterable<*>) state.rememberIterableMap(target, value)
                     queue.addLast(CopyTask.MapTask(value, target))
                     target
@@ -2141,6 +2159,12 @@ internal object Utils {
 
         val budget = copyState?.budget
 
+        /** Makes a map this merge built known to the copy state: see [CopyState.rememberMade]. */
+        fun <T> made(value: T): T {
+            if (value is Map<*, *>) copyState?.rememberMade(value)
+            return value
+        }
+
         /** Counts a source or target that may only be measured after decode has read it. */
         fun spendRead(source: Any?, items: Collection<*>) {
             budget?.consume(source, items)
@@ -2230,7 +2254,7 @@ internal object Utils {
                     }
 
                     val listLikeTarget =
-                        listLikeOverflowTarget(currentTarget, currentSource, copyState)
+                        made(listLikeOverflowTarget(currentTarget, currentSource, copyState))
                     if (listLikeTarget != null) {
                         budget?.spend(currentSource)
                         if (listLikeTarget !== currentTarget) budget?.spend(currentTarget)
@@ -2344,7 +2368,7 @@ internal object Utils {
                                             throw listLimitExceeded(options.listLimit)
                                         }
                                         val nextIndex = currentTarget.size.toLong()
-                                        val overflow = listToOverflowMap(currentTarget)
+                                        val overflow = made(listToOverflowMap(currentTarget))
                                         overflow[nextIndex.toString()] = currentSource
                                         overflow.maxIndex = nextIndex
                                         overflow
@@ -2506,7 +2530,8 @@ internal object Utils {
                                             copyState?.mergeSet(elements) ?: elements.toSet()
                                         }
 
-                                        else -> limitedPair(currentTarget, currentSource, options)
+                                        else ->
+                                            made(limitedPair(currentTarget, currentSource, options))
                                     }
                                 finishFrame(frame, merged)
                                 continue
@@ -2570,6 +2595,7 @@ internal object Utils {
                                                 )
                                                 .also {
                                                     copyMapMetadata(currentTarget, it)
+                                                    made(it)
                                                     owned?.add(it)
                                                 }
                                         }
@@ -2688,7 +2714,7 @@ internal object Utils {
                                             if (frame.options.throwOnLimitExceeded) {
                                                 throw listLimitExceeded(frame.options.listLimit)
                                             }
-                                            OverflowMap().apply {
+                                            made(OverflowMap()).apply {
                                                 this["0"] = currentTarget
                                                 this["1"] = currentSource
                                                 maxIndex = 1L
@@ -2710,11 +2736,13 @@ internal object Utils {
                                     ) {
                                         currentTarget as MutableMap<Any?, Any?>
                                     } else {
-                                        createMergeTarget(
-                                            left = currentTarget,
-                                            right = null,
-                                            isOverflow = false,
-                                            isConflict = false,
+                                        made(
+                                            createMergeTarget(
+                                                left = currentTarget,
+                                                right = null,
+                                                isOverflow = false,
+                                                isConflict = false,
+                                            ),
                                         )
                                     }
                                 val oldMutableTarget = mutableTarget
@@ -2723,7 +2751,7 @@ internal object Utils {
                                 if (isOpaqueObject(currentSource)) {
                                     finishFrame(
                                         frame,
-                                        limitedPair(currentTarget, currentSource, options),
+                                        made(limitedPair(currentTarget, currentSource, options)),
                                     )
                                     continue
                                 }
@@ -2772,7 +2800,7 @@ internal object Utils {
                                                                     options.listLimit,
                                                                 )
                                                             }
-                                                            OverflowMap().apply {
+                                                            made(OverflowMap()).apply {
                                                                 if (currentTarget !is Undefined) {
                                                                     this["0"] = currentTarget
                                                                 }
@@ -2807,7 +2835,7 @@ internal object Utils {
                                                                     options.listLimit,
                                                                 )
                                                             }
-                                                            OverflowMap().apply {
+                                                            made(OverflowMap()).apply {
                                                                 if (currentTarget !is Undefined) {
                                                                     this["0"] = currentTarget
                                                                 }
@@ -2857,7 +2885,7 @@ internal object Utils {
                                                 spendRead(currentSource, combined)
                                             }
                                             if (combined is List<*>) {
-                                                enforceListLimit(combined, options)
+                                                made(enforceListLimit(combined, options))
                                             } else {
                                                 combined
                                             }
@@ -2865,9 +2893,20 @@ internal object Utils {
 
                                         else ->
                                             if (currentTarget is Undefined) {
-                                                enforceListLimit(listOf(currentSource), options)
+                                                made(
+                                                    enforceListLimit(
+                                                        listOf(currentSource),
+                                                        options,
+                                                    ),
+                                                )
                                             } else {
-                                                limitedPair(currentTarget, currentSource, options)
+                                                made(
+                                                    limitedPair(
+                                                        currentTarget,
+                                                        currentSource,
+                                                        options,
+                                                    ),
+                                                )
                                             }
                                     }
                                 finishFrame(frame, merged)
@@ -2881,7 +2920,7 @@ internal object Utils {
                     if (currentTarget == null || currentTarget !is Map<*, *>) {
                         if (currentTarget is Iterable<*>) {
                             val wasConflict = isConflict(currentTarget)
-                            val indexed = LinkedHashMap<Any?, Any?>()
+                            val indexed = made(LinkedHashMap<Any?, Any?>())
                             var totalLen = 0
                             if (currentTarget is List<*>) {
                                 currentTarget.forEachDefined { i, value ->
@@ -2904,7 +2943,7 @@ internal object Utils {
                             )
                             frame.countedTarget = true
                             if (wasConflict) {
-                                val conflictObj = ConflictMap()
+                                val conflictObj = made(ConflictMap())
                                 conflictObj.putAll(indexed)
                                 conflictObj.maxIndex = (totalLen - 1).toLong()
                                 frame.target = conflictObj
@@ -2916,7 +2955,7 @@ internal object Utils {
 
                         if (isOverflow(currentSource)) {
                             budget?.spend(currentSource)
-                            val resultMap = shiftOverflowMap(currentTarget, currentSource)
+                            val resultMap = made(shiftOverflowMap(currentTarget, currentSource))
                             finishFrame(frame, resultMap)
                             continue
                         }
@@ -2948,7 +2987,7 @@ internal object Utils {
                             budget?.spend(null)
                             mutableTarget.add(currentSource)
                         }
-                        finishFrame(frame, enforceListLimit(mutableTarget, options))
+                        finishFrame(frame, made(enforceListLimit(mutableTarget, options)))
                         continue
                     }
 
@@ -3012,6 +3051,7 @@ internal object Utils {
                             )
                         }
                     if (!reusedInPlace) {
+                        made(mergeTarget)
                         owned?.add(mergeTarget)
                         if (targetIsCopied) {
                             recordWidened(currentTarget, mergeTarget, copyState)
@@ -3083,6 +3123,7 @@ internal object Utils {
                             widened[k] = v
                         }
                         copyMapMetadata(mergeTarget, widened)
+                        made(widened)
                         recordWidened(mergeTarget, widened, copyState)
                         onTargetWidened(mergeTarget, widened)
                         mergeTarget = widened
@@ -3211,6 +3252,7 @@ internal object Utils {
                             if (targetIsOverflow || (targetIsConflict && !sourceIsOverflow)) {
                                 copyMapMetadata(mergeTarget, widened)
                             }
+                            made(widened)
                             recordWidened(mergeTarget, widened, copyState)
                             onTargetWidened(mergeTarget, widened)
                             frame.mergeTarget = widened
@@ -3342,7 +3384,7 @@ internal object Utils {
                             budget?.spend(targetList)
                         }
                         if (!frame.options.parseLists && frame.sawUndefined) {
-                            val normalized = LinkedHashMap<String, Any?>()
+                            val normalized = made(LinkedHashMap<String, Any?>())
                             targetList.forEachDefined { i, v -> normalized[i.toString()] = v }
                             finishFrame(frame, normalized)
                             continue
@@ -3358,7 +3400,7 @@ internal object Utils {
                                 if (frame.options.throwOnLimitExceeded) {
                                     throw listLimitExceeded(frame.options.listLimit)
                                 }
-                                listToOverflowMap(targetList)
+                                made(listToOverflowMap(targetList))
                             } else {
                                 targetList
                             }
@@ -3391,7 +3433,7 @@ internal object Utils {
                             if (frame.options.throwOnLimitExceeded) {
                                 throw listLimitExceeded(frame.options.listLimit)
                             }
-                            val overflow = listToOverflowMap(targetList)
+                            val overflow = made(listToOverflowMap(targetList))
                             val nextIndex = targetList.size.toLong()
                             overflow[nextIndex.toString()] = item
                             overflow.maxIndex = nextIndex
