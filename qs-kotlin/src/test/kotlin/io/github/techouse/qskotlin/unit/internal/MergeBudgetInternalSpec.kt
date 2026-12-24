@@ -6,6 +6,7 @@ import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Decoder as ValueDecoder
 import io.github.techouse.qskotlin.models.IterableValuesMap
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import java.util.Collections
@@ -154,6 +155,21 @@ class MergeBudgetInternalSpec :
                     )
                 // Two searched, two read, one appended, then the two copied.
                 merged(sorted, source) shouldBe 7
+            }
+        }
+
+        describe("the limit applies") {
+            val list = List(1_000) { "v" }
+
+            it("only once something was met twice, also after the count passed it") {
+                val budget = Utils.MergeBudget()
+                budget.note(list)
+
+                repeat(200) { budget.spend(list) } // no throw
+                budget.visited shouldBe 200_000
+
+                budget.note(list)
+                shouldThrow<IndexOutOfBoundsException> { budget.spend(list) }
             }
         }
 

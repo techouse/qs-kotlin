@@ -159,9 +159,12 @@ class DecodeMergeLimitSpec :
                 val options = returning(list(1_000)).copy(listLimit = Int.MAX_VALUE)
 
                 for (key in listOf("a[]y", "a[][]y", "a[][][]y")) {
-                    val result = decode(repeat(50, "$key=L"), options)
+                    val result = decode(repeat(95, "$key=L"), options)
 
-                    (result["a"] as List<*>) shouldHaveSize 50_000
+                    (result["a"] as List<*>) shouldHaveSize 95_000
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(repeat(102, "$key=L"), options)
+                    }
                 }
             }
 
@@ -174,6 +177,20 @@ class DecodeMergeLimitSpec :
                             decode(repeat(102, "a=L") + after, options)
                         }
                     }
+                    // Both spellings are folded, so both counts are taken back. The decoder names
+                    // `K` as `a[]`, which spreads its list as the plain spelling does.
+                    val shared = list(1_000)
+                    val renaming =
+                        options.copy(
+                            decoder = { value, _, kind ->
+                                when {
+                                    kind == DecodeKind.KEY && value == "K" -> "a[]"
+                                    value == "L" -> shared
+                                    else -> value
+                                }
+                            },
+                        )
+                    decode(repeat(50, "a=L") + "&" + repeat(45, "K=L"), renaming)
                 }
             }
 
