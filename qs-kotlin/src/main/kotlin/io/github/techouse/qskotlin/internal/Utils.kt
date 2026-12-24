@@ -2320,14 +2320,12 @@ internal object Utils {
                         fun writableList(): MutableList<Any?> {
                             val list =
                                 when {
-                                    currentTarget is MutableList<*> &&
-                                        isOwned(currentTarget) ->
+                                    currentTarget is MutableList<*> && isOwned(currentTarget) ->
                                         currentTarget as MutableList<Any?>
                                     currentTarget is ConflictList ->
                                         ConflictList().apply { addAll(currentTarget) }
                                     // Copy what it holds, not the gap before a far index.
-                                    currentTarget is SparseList ->
-                                        currentTarget.cloneDetached()
+                                    currentTarget is SparseList -> currentTarget.cloneDetached()
                                     currentTarget is SingleSlotList ||
                                         currentSource is SingleSlotList ||
                                         currentSource is SparseList ->
@@ -2394,8 +2392,7 @@ internal object Utils {
                             // otherwise.
                             frame.sawUndefined =
                                 !options.parseLists &&
-                                    (hasUndefinedHoles(targetList) ||
-                                        hasUndefinedHoles(sourceList))
+                                    (hasUndefinedHoles(targetList) || hasUndefinedHoles(sourceList))
                             frame.phase = MergePhase.LIST_ITER
                             return
                         }
@@ -2442,8 +2439,7 @@ internal object Utils {
                                     setMergeCandidates(currentSource)
                                 else currentSource
                             val sourceItems =
-                                if (sourceValues is List<*>) sourceValues
-                                else sourceValues.toList()
+                                if (sourceValues is List<*>) sourceValues else sourceValues.toList()
                             spendRead(currentSource, sourceItems)
                             val targetItems =
                                 if (currentTarget is Set<*>) targetValues.toList() else null
@@ -2459,12 +2455,10 @@ internal object Utils {
                                         (hasUndefinedHoles(positionalTarget) ||
                                             hasUndefinedHoles(sourceItems))
                                 val targetEntries =
-                                    if (normalizeToMap && currentTarget is MergedSet)
-                                        currentTarget
+                                    if (normalizeToMap && currentTarget is MergedSet) currentTarget
                                     else positionalTarget
                                 val sourceEntries =
-                                    if (normalizeToMap && currentSource is MergedSet)
-                                        currentSource
+                                    if (normalizeToMap && currentSource is MergedSet) currentSource
                                     else sourceItems
                                 val targetList =
                                     targetEntries.mapTo(ArrayList()) {
@@ -2491,8 +2485,7 @@ internal object Utils {
                                 } else {
                                     frame.sourceListIndices = null
                                     frame.sourceListLength = sourceList.size
-                                    frame.listIndex =
-                                        (sourceList as? SingleSlotList)?.slot ?: 0
+                                    frame.listIndex = (sourceList as? SingleSlotList)?.slot ?: 0
                                 }
                                 frame.targetIsSet = currentTarget is Set<*>
                                 frame.countedTarget = true
@@ -2582,8 +2575,7 @@ internal object Utils {
                                     copyState?.mergeSet(elements) ?: elements.toSet()
                                 }
 
-                                else ->
-                                    made(limitedPair(currentTarget, currentSource, options))
+                                else -> made(limitedPair(currentTarget, currentSource, options))
                             }
                         finishFrame(frame, merged)
                         return
@@ -2599,8 +2591,7 @@ internal object Utils {
                                 definedKeys.add(i.toString())
                             }
                             val targetIsOverflow = isOverflow(currentTarget)
-                            val targetIsConflict =
-                                !targetIsOverflow && isConflict(currentTarget)
+                            val targetIsConflict = !targetIsOverflow && isConflict(currentTarget)
                             val keyCheckMap: Map<*, *>? =
                                 if (currentTarget is SortedMap<*, *>) {
                                     LinkedHashMap<String, Any?>(definedKeys.size).apply {
@@ -2690,15 +2681,13 @@ internal object Utils {
                         val copiesTarget =
                             when {
                                 isOverflow(currentTarget) ||
-                                    (frame.options.strictMerge &&
-                                        isConflict(currentTarget)) ->
+                                    (frame.options.strictMerge && isConflict(currentTarget)) ->
                                     copyState != null &&
                                         currentTarget !in copyState.copiedContainers
                                 // A conflict list refers to the map without reading it.
                                 frame.options.strictMerge -> false
                                 else ->
-                                    !(currentTarget is MutableMap<*, *> &&
-                                        isOwned(currentTarget))
+                                    !(currentTarget is MutableMap<*, *> && isOwned(currentTarget))
                             }
                         budget?.spend(if (copiesTarget) currentTarget else currentSource)
                         if (isOverflow(currentTarget)) {
@@ -2711,8 +2700,7 @@ internal object Utils {
                                 } else {
                                     null
                                 }
-                            val (next, nextStr) =
-                                nextFreeIndex(targetMap, curMax, exactKeys)
+                            val (next, nextStr) = nextFreeIndex(targetMap, curMax, exactKeys)
                             targetMap =
                                 putAppendEntry(
                                     target = targetMap,
@@ -2785,9 +2773,7 @@ internal object Utils {
 
                         @Suppress("UNCHECKED_CAST")
                         var mutableTarget: MutableMap<Any?, Any?> =
-                            if (
-                                currentTarget is MutableMap<*, *> && isOwned(currentTarget)
-                            ) {
+                            if (currentTarget is MutableMap<*, *> && isOwned(currentTarget)) {
                                 currentTarget as MutableMap<Any?, Any?>
                             } else {
                                 made(
@@ -2828,9 +2814,7 @@ internal object Utils {
                     }
 
                     else -> {
-                        if (
-                            currentSource !is Iterable<*> || currentSource is Collection<*>
-                        ) {
+                        if (currentSource !is Iterable<*> || currentSource is Collection<*>) {
                             budget?.spend(currentSource)
                         }
                         val merged =
@@ -2846,9 +2830,7 @@ internal object Utils {
                                                 val prefixLen = targetPrefix.size.toLong()
                                                 val shiftedIndex =
                                                     prefixLen + currentSource.slot.toLong()
-                                                if (
-                                                    shiftedIndex >= Int.MAX_VALUE.toLong()
-                                                ) {
+                                                if (shiftedIndex >= Int.MAX_VALUE.toLong()) {
                                                     if (options.throwOnLimitExceeded) {
                                                         throw listLimitExceeded(
                                                             options.listLimit,
@@ -2858,10 +2840,7 @@ internal object Utils {
                                                         if (currentTarget !is Undefined) {
                                                             this["0"] = currentTarget
                                                         }
-                                                        if (
-                                                            currentSource.element
-                                                                !is Undefined
-                                                        ) {
+                                                        if (currentSource.element !is Undefined) {
                                                             this[shiftedIndex.toString()] =
                                                                 currentSource.element
                                                         }
@@ -2933,8 +2912,7 @@ internal object Utils {
                                                 }
                                         }
                                     if (
-                                        currentSource !is Collection<*> &&
-                                            combined is Collection<*>
+                                        currentSource !is Collection<*> && combined is Collection<*>
                                     ) {
                                         spendRead(currentSource, combined)
                                     }
@@ -2992,8 +2970,7 @@ internal object Utils {
                     }
                     spendRead(
                         currentTarget,
-                        if (currentTarget is Collection<*>) currentTarget
-                        else indexed.values,
+                        if (currentTarget is Collection<*>) currentTarget else indexed.values,
                     )
                     frame.countedTarget = true
                     if (wasConflict) {
@@ -3018,9 +2995,7 @@ internal object Utils {
                 // appends later conflicts, so mark the pair like an object-first conflict.
                 val mutableTarget: MutableList<Any?> =
                     if (
-                        options.strictMerge &&
-                            sourceIterable == null &&
-                            currentTarget !is Undefined
+                        options.strictMerge && sourceIterable == null && currentTarget !is Undefined
                     ) {
                         ConflictList()
                     } else {
@@ -3075,8 +3050,7 @@ internal object Utils {
                 frame.countedTarget = true
             }
             budget?.spend(currentSource)
-            val targetIsCopied =
-                currentTarget === normalizedTarget && isOwned(currentTarget)
+            val targetIsCopied = currentTarget === normalizedTarget && isOwned(currentTarget)
             val keyPolicy =
                 mapKeyPolicy(
                     normalizedTarget,
