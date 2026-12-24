@@ -319,7 +319,9 @@ internal object Utils {
          */
         fun note(value: Any?) {
             if (value !is Map<*, *> && value !is Iterable<*>) return
-            (unmeasured ?: ArrayList<Any>().also { unmeasured = it }).add(value)
+            val pending = unmeasured ?: ArrayList<Any>().also { unmeasured = it }
+            // A decoder that returns one container every time is not listed for every value.
+            if (pending.lastOrNull() === value) shared = true else pending.add(value)
         }
 
         /** Adds the sizes of the recorded containers and of those inside them, noting repeats. */
