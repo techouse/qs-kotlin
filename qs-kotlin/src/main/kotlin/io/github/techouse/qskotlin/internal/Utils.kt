@@ -2000,14 +2000,11 @@ internal object Utils {
                                     setMergeCandidates(currentSource)
                                 else currentSource
                             val sourceItems =
-                                if (sourceValues is List<*>) sourceValues
-                                else sourceValues.toList()
+                                if (sourceValues is List<*>) sourceValues else sourceValues.toList()
                             val targetItems =
                                 if (currentTarget is Set<*>) targetValues.toList() else null
                             val positionalTarget =
-                                if (
-                                    sourceItems.all { it is Map<*, *> || it is Undefined }
-                                ) {
+                                if (sourceItems.all { it is Map<*, *> || it is Undefined }) {
                                     positionalMembers(targetItems ?: targetValues)
                                 } else {
                                     null
@@ -2018,12 +2015,10 @@ internal object Utils {
                                         (positionalTarget.any { it is Undefined } ||
                                             sourceItems.any { it is Undefined })
                                 val targetEntries =
-                                    if (normalizeToMap && currentTarget is MergedSet)
-                                        currentTarget
+                                    if (normalizeToMap && currentTarget is MergedSet) currentTarget
                                     else positionalTarget
                                 val sourceEntries =
-                                    if (normalizeToMap && currentSource is MergedSet)
-                                        currentSource
+                                    if (normalizeToMap && currentSource is MergedSet) currentSource
                                     else sourceItems
                                 val targetList =
                                     targetEntries.mapTo(ArrayList()) {
@@ -2109,8 +2104,7 @@ internal object Utils {
                                 }
                             }
                             val targetIsOverflow = isOverflow(currentTarget)
-                            val targetIsConflict =
-                                !targetIsOverflow && isConflict(currentTarget)
+                            val targetIsConflict = !targetIsOverflow && isConflict(currentTarget)
                             val keyCheckMap: Map<*, *>? =
                                 if (currentTarget is SortedMap<*, *>) {
                                     LinkedHashMap<String, Any?>(definedKeys.size).apply {
@@ -2120,8 +2114,7 @@ internal object Utils {
                                     null
                                 }
                             val targetIsCopied =
-                                copyState != null &&
-                                    currentTarget in copyState.copiedContainers
+                                copyState != null && currentTarget in copyState.copiedContainers
                             val keyPolicy = keyCheckMap?.let {
                                 mapKeyPolicy(
                                     currentTarget,
@@ -2199,8 +2192,7 @@ internal object Utils {
                                 } else {
                                     null
                                 }
-                            val (next, nextStr) =
-                                nextFreeIndex(targetMap, curMax, exactKeys)
+                            val (next, nextStr) = nextFreeIndex(targetMap, curMax, exactKeys)
                             targetMap =
                                 putAppendEntry(
                                     target = targetMap,
