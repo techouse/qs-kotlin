@@ -10,6 +10,7 @@ import io.github.techouse.qskotlin.internal.Encoder
 import io.github.techouse.qskotlin.internal.JsNumber
 import io.github.techouse.qskotlin.internal.SparseList
 import io.github.techouse.qskotlin.internal.Utils
+import io.github.techouse.qskotlin.internal.isPath
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
 import io.github.techouse.qskotlin.models.FunctionFilter
@@ -300,6 +301,8 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
 /**
  * Encode a [Map] or [Iterable] into a query string.
  *
+ * A [java.nio.file.Path] is one value, written as its text, although it is an [Iterable].
+ *
  * @param data [Any?] the data to encode
  * @param options [EncodeOptions] optional encoder settings
  * @return [String] the encoded query string
@@ -311,10 +314,11 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
 
     if (data == null) return ""
 
+    // A Path, although Iterable, is a single value like any other.
     var obj: Map<String, Any?> =
-        when (data) {
-            is Map<*, *> -> data.mapKeys { JsNumber.toJsString(it.key) }
-            is Iterable<*> ->
+        when {
+            data is Map<*, *> -> data.mapKeys { JsNumber.toJsString(it.key) }
+            data is Iterable<*> && !isPath(data) ->
                 buildMap {
                     var i = 0
                     for (v in data) put((i++).toString(), v)

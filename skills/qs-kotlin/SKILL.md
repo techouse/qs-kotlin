@@ -263,6 +263,7 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
 - Repeated keys: `listFormat = ListFormat.REPEAT`.
 - Comma-separated values: `listFormat = ListFormat.COMMA`. Each item is encoded
   separately and joined with a literal `,` (`a=b,c`; a comma inside an item is `%2C`).
+- A `java.nio.file.Path` is one value, written as its `toString()`.
 - Single-item comma lists that must round-trip as lists:
   `commaRoundTrip = true`.
 - Drop `null` items before comma-joining lists: `commaCompactNulls = true`.

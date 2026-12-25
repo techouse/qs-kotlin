@@ -606,6 +606,7 @@ internal object Encoder {
                     } else if (
                         context.isCommaGenerator &&
                             obj is Iterable<*> &&
+                            !isPath(obj) &&
                             (context.hasCustomEncoder || !isPlainText(obj))
                     ) {
                         obj = serializeJoinedList(obj, context.serializeDate)

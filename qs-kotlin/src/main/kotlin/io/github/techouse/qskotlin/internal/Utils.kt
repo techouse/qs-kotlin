@@ -3854,8 +3854,8 @@ internal object Utils {
         val charset = charset ?: StandardCharsets.UTF_8
         val format = format ?: Format.RFC3986
 
-        // These cannot be encoded
-        if (value is Iterable<*> || value is Map<*, *> || value is Undefined) {
+        // These cannot be encoded; a Path is written as its text
+        if ((value is Iterable<*> && !isPath(value)) || value is Map<*, *> || value is Undefined) {
             return ""
         }
 
@@ -4768,7 +4768,8 @@ internal object Utils {
             is Instant,
             is LocalDateTime -> true
             is URI -> if (skipNulls) value.toString().isNotEmpty() else true
-            is Iterable<*>,
+            // a Path is one value, although it iterates over its names
+            is Iterable<*> -> isPath(value)
             is Map<*, *>,
             is Undefined -> false
             null -> false
