@@ -206,7 +206,7 @@ data class EncodeOptions(
     // The default encoder uses Kotlin's collection text for a nested comma element.
     internal fun encodeCommaElement(value: Any?, charset: Charset?, format: Format?): String =
         if (encoder == null && (value is Iterable<*> || value is Map<*, *>)) {
-            getEncoder(Encoder.commaText(value), charset, format)
+            getEncoder(Encoder.commaText(value, charset ?: this.charset), charset, format)
         } else {
             getEncoder(value, charset, format)
         }

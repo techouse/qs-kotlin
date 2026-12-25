@@ -10,6 +10,7 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import java.nio.charset.StandardCharsets
 import java.nio.file.Path
 import java.time.LocalDateTime
 
@@ -111,6 +112,30 @@ class EncodeArrayAndPathSpec :
                 encode(mapOf("a" to listOf(mapOf("b" to intArrayOf(1)))), comma) shouldBe
                     "a={b=[1]}"
                 encode(mapOf("a" to listOf(setOf(intArrayOf(1)))), comma) shouldBe "a=[[1]]"
+            }
+
+            it("writes a ByteArray inside a comma list item as its text") {
+                val comma = plain(ListFormat.COMMA)
+                val bytes = "a b".toByteArray()
+
+                encode(mapOf("a" to listOf(listOf(bytes), "z")), comma) shouldBe "a=[a b],z"
+                encode(mapOf("a" to listOf(mapOf("b" to bytes))), comma) shouldBe "a={b=a b}"
+                encode(mapOf("a" to listOf(setOf(arrayOf(bytes)))), comma) shouldBe "a=[[a b]]"
+
+                // In the charset of the call, as for a ByteArray that is an item itself.
+                val latin = "\u00e9".toByteArray(StandardCharsets.ISO_8859_1)
+                for (encoded in listOf(true, false)) {
+                    val options =
+                        EncodeOptions(
+                            listFormat = ListFormat.COMMA,
+                            charset = StandardCharsets.ISO_8859_1,
+                            encode = encoded,
+                        )
+                    withClue("encode=$encoded") {
+                        encode(mapOf("a" to listOf(listOf(latin), latin)), options) shouldBe
+                            if (encoded) "a=%5B%E9%5D,%E9" else "a=[\u00e9],\u00e9"
+                    }
+                }
             }
 
             it("serializes the dates inside arrays and leaves the arrays as they were") {

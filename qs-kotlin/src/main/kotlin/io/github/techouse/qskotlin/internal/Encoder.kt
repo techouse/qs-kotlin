@@ -400,7 +400,7 @@ internal object Encoder {
 
     // Kotlin collection text for the default comma encoder. Keep the active path by identity
     // so shared children render at every occurrence and only back edges get a cycle marker.
-    internal fun commaText(value: Any?): String {
+    internal fun commaText(value: Any?, charset: Charset): String {
         if (value !is Collection<*> && value !is Map<*, *> && !isItemArray(value)) {
             return value.toString()
         }
@@ -410,7 +410,8 @@ internal object Encoder {
         fun appendItem(next: Any?) {
             val item = ArrayView.of(next) ?: next
             if (item !is Collection<*> && item !is Map<*, *>) {
-                text.append(item)
+                // A ByteArray is one value, written as its text here too.
+                text.append(if (item is ByteArray) Utils.bytesToString(item, charset) else item)
                 return
             }
             // An array is the same one whether it is met through a view or not.
@@ -754,7 +755,8 @@ internal object Encoder {
                                             el is ByteArray || el is ByteBuffer ->
                                                 Utils.bytesToString(el, context.charset) ?: ""
 
-                                            el is Collection<*> || el is Map<*, *> -> commaText(el)
+                                            el is Collection<*> || el is Map<*, *> ->
+                                                commaText(el, context.charset)
                                             else -> JsNumber.toJsString(el)
                                         }
                                     }
