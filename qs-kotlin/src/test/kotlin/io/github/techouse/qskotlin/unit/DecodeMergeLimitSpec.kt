@@ -388,6 +388,18 @@ class DecodeMergeLimitSpec :
                 shouldThrow<IndexOutOfBoundsException> { decode("a=S&[a]=S", comma) }
             }
 
+            it("are counted when the keys of a caller's identity map are scanned") {
+                // An identity map may hold a numeric key twice, so decode looks at every key.
+                val shared = java.util.IdentityHashMap<String, Any>()
+                repeat(1_000) { shared["k$it"] = "v" }
+                fun input(uses: Int) =
+                    (0 until uses).associate<Int, String, Any> { "p$it" to shared } +
+                        (0 until uses).associate { "p$it[0]" to "x" }
+
+                decode(input(50)) // no throw
+                shouldThrow<IndexOutOfBoundsException> { decode(input(150)) }
+            }
+
             it("are counted without comparing the members of a merged set") {
                 fun reads(merges: Int): Int {
                     var reads = 0

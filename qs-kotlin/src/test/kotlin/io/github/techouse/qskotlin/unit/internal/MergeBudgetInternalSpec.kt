@@ -143,9 +143,10 @@ class MergeBudgetInternalSpec :
 
                 Utils.merge(copy, Utils.copyInputValue(source, state), DecodeOptions(), state)
 
-                // The outer source key and target copy, the inner list and target search, then
+                // The outer source key and target copy, the inner list, target scan and search,
+                // then
                 // the outer target copied again.
-                budget.visited shouldBe 7
+                budget.visited shouldBe 8
             }
 
             it("a target copied again for a source key it cannot hold") {

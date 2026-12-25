@@ -2116,6 +2116,7 @@ internal object Utils {
         fun getLiveUniqueNumericKeys(map: Map<*, *>): HashMap<String, String?> =
             liveUniqueNumericKeys[map]
                 ?: HashMap<String, String?>().also { unique ->
+                    copyState?.budget?.spend(map)
                     for (k in map.keys) {
                         if (isNumericStartingString(k)) {
                             val s = k as String
