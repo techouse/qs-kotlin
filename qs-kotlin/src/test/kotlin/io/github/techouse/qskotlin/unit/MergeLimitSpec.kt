@@ -741,6 +741,31 @@ class MergeLimitSpec :
                 refused { decode(query(70), values) }
             }
 
+            it("counts every element of an identity set whose elements are all equal") {
+                val shared =
+                    java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                repeat(1_000) { shared.add(String(charArrayOf('v'))) }
+                shared.size shouldBe 1_000
+                // As the source joined to a text, a list and a set, and as the target of each.
+                val shapes =
+                    listOf<(Int) -> List<Pair<String, Any>>>(
+                        { listOf("p$it" to "a", "[p$it]" to shared) },
+                        { listOf("p$it" to listOf("a"), "[p$it]" to shared) },
+                        { listOf("p$it" to setOf("a"), "[p$it]" to shared) },
+                        { listOf("p$it" to shared, "[p$it]" to "a") },
+                        { listOf("p$it" to shared, "[p$it]" to listOf("a")) },
+                        { listOf("p$it" to shared, "[p$it]" to setOf("a")) },
+                    )
+
+                for (shape in shapes) {
+                    fun input(uses: Int) = (0 until uses).flatMap(shape).toMap()
+                    decode(input(80), DecodeOptions(listLimit = 1_000_000)) // no throw
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(input(120), DecodeOptions(listLimit = 1_000_000))
+                    }
+                }
+            }
+
             // Only counting would ask for it here: the collections are never read or merged.
             it("does not ask a caller's collection for its size only to count it") {
                 val own = SizeCounting(listOf("u", "v"))
