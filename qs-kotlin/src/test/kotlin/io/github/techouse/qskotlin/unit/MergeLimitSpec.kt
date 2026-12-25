@@ -1300,6 +1300,18 @@ class MergeLimitSpec :
                 refused { decode(input, options.copy(listLimit = 30_000)) }
             }
 
+            it("counts the keys of a map tried in the order of a sorted map merged into it") {
+                // The number cannot be ordered with the strings, so the map is kept as it is.
+                val left = map(10_000)
+                val right = TreeMap<Any?, Any?>().apply { put(0, "x") }
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 500) {
+                    input["p$i"] = left
+                    input["[p$i]"] = right
+                }
+                refused { decode(input) }
+            }
+
             it("does not compare or hash the members of a set to count") {
                 val member = Counted()
                 val set = linkedSetOf<Any?>(member)

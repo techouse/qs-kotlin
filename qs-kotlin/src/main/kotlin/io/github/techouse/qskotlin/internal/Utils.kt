@@ -2639,10 +2639,15 @@ internal object Utils {
                 if (!reusedInPlace) {
                     budget.copyOf(normalizedTarget, mergeTarget.values, mergeTarget)
                 } else if (
-                    !isStandardValueEqualityMap(normalizedTarget) &&
-                        normalizedTarget !is HybridIdentityMap &&
-                        !(normalizedTarget is IdentityHashMap<*, *> &&
-                            identityMapHasStringKey(normalizedTarget))
+                    // Choosing the key policy tries each of the target's keys in the order of a
+                    // sorted source.
+                    (currentSource is SortedMap<*, *> &&
+                        normalizedTarget !is IdentityHashMap<*, *> &&
+                        normalizedTarget !is HybridIdentityMap) ||
+                        (!isStandardValueEqualityMap(normalizedTarget) &&
+                            normalizedTarget !is HybridIdentityMap &&
+                            !(normalizedTarget is IdentityHashMap<*, *> &&
+                                identityMapHasStringKey(normalizedTarget)))
                 ) {
                     // Choosing the key policy read all keys.
                     budget.spend(normalizedTarget, normalizedTarget.size)
