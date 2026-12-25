@@ -2930,7 +2930,11 @@ internal object Utils {
                             continue
                         }
 
-                        if (budget != null && targetList.size > frame.options.listLimit) {
+                        if (
+                            budget != null &&
+                                !frame.targetIsSet &&
+                                targetList.size > frame.options.listLimit
+                        ) {
                             budget.spend(targetList, targetList.size)
                         }
                         val merged: Any =

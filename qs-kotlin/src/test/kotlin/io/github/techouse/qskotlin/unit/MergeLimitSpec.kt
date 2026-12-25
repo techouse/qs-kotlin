@@ -1350,6 +1350,55 @@ class MergeLimitSpec :
                 calls shouldBe 0
             }
 
+            it("does not run a comparator through a range view of a TreeSet") {
+                var armed = false
+                var calls = 0
+                val set =
+                    java.util.TreeSet<String> { a, b ->
+                        if (armed) {
+                            calls++
+                            throw UnsupportedOperationException("compare")
+                        }
+                        a.compareTo(b)
+                    }
+                set.add("a")
+                set.add("b")
+                set.add("c")
+                val views =
+                    listOf(
+                        set.subSet("a", true, "c", true),
+                        set.headSet("c", true),
+                        set.tailSet("a", true),
+                    )
+                armed = true
+                for ((n, view) in views.withIndex()) {
+                    withClue(n) {
+                        decode("a=V", cached("V" to view)).size shouldBe 1
+                        decode(linkedMapOf("a" to view)).size shouldBe 1
+                        refused {
+                            decode(
+                                "v=V&" + times(500) { "p$it=L&p$it=x" },
+                                cached("V" to view, "L" to list(5000)),
+                            )
+                        }
+                    }
+                }
+                calls shouldBe 0
+            }
+
+            it("does not count a list-limit scan when a positional merge produces a set") {
+                val maps =
+                    LinkedHashSet<Any?>().apply {
+                        for (i in 0 until 1000) add(linkedMapOf("k$i" to "v"))
+                    }
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 50) {
+                    input["p$i"] = maps
+                    input["p$i[0][z]"] = "x"
+                }
+                shouldNotThrowAny { decode(input) }
+            }
+
             it("merges a list that can only be iterated once") {
                 val items = listOf<Any?>("v1", "v2")
                 for ((query, expected) in
