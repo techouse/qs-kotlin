@@ -39,9 +39,8 @@ class EncoderInternalSpec :
                         addQueryPrefix = true,
                     )
 
-                result.shouldBeInstanceOf<String>()
-                result shouldBe "enc:?=enc:$data"
-                calls shouldBe listOf("?", data.toString())
+                result shouldBe listOf("enc:?[0]=enc:v1")
+                calls shouldBe listOf("?[0]", "v1")
             }
 
             it("encodes arrays using indices generator") {
@@ -58,8 +57,7 @@ class EncoderInternalSpec :
                         charset = StandardCharsets.UTF_8,
                     )
 
-                result.shouldBeInstanceOf<String>()
-                result.startsWith("arr=") shouldBe true
+                result shouldBe listOf("arr[0]=v0", "arr[1]=v1")
             }
 
             it("skips out-of-range array indices exposed by IterableFilter") {
@@ -76,8 +74,7 @@ class EncoderInternalSpec :
                         charset = StandardCharsets.UTF_8,
                     )
 
-                result.shouldBeInstanceOf<String>()
-                result.startsWith("arr=") shouldBe true
+                result shouldBe emptyList<Any?>()
             }
 
             it("handles unsupported object types by skipping values") {

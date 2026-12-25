@@ -4773,7 +4773,8 @@ internal object Utils {
             is Map<*, *>,
             is Undefined -> false
             null -> false
-            else -> true
+            // any other array is written item by item
+            else -> value is ByteArray || !value.javaClass.isArray
         }
 
     /**

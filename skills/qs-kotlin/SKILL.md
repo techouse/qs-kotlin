@@ -263,6 +263,8 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
 - Repeated keys: `listFormat = ListFormat.REPEAT`.
 - Comma-separated values: `listFormat = ListFormat.COMMA`. Each item is encoded
   separately and joined with a literal `,` (`a=b,c`; a comma inside an item is `%2C`).
+- Arrays (`Array<*>`, `IntArray` and the other primitive arrays) are written
+  like lists. A `ByteArray` is one value, its bytes decoded as text.
 - A `java.nio.file.Path` is one value, written as its `toString()`.
 - Single-item comma lists that must round-trip as lists:
   `commaRoundTrip = true`.
@@ -288,9 +290,9 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
 - Bound encoding traversal: `EncodeOptions(depth = n)` in Kotlin or
   `EncodeOptions.builder().depth(n)` in Java. The default is `Int.MAX_VALUE`.
   Each top-level value starts at zero; each child visit adds one, including
-  REPEAT and COMMA list traversal. Lists, sets and maps nested inside a comma
-  list are not counted. Over-depth values throw before their filter runs; null
-  children omitted by `skipNulls` are not visited.
+  REPEAT and COMMA list traversal. Lists, arrays, sets and maps nested inside
+  a comma list are not counted. Over-depth values throw before their filter
+  runs; null children omitted by `skipNulls` are not visited.
 - Omit selected values: return an empty map from a `FunctionFilter`, or remove
   those entries before calling `encode`. Returning `null` from a filter writes
   `key=`; it omits the entry only with `skipNulls = true`.

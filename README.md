@@ -1263,7 +1263,10 @@ decodes back as three items.
 Earlier releases encoded the joined value as a whole (`a=c%2Cd%2Ce`), which decoded back to the
 single string `c,d,e`.
 
-A `java.nio.file.Path` is one value, written as its `toString()`, although it is an `Iterable`.
+An array is written like a list of the same items, in every list format: `Array<*>`, `IntArray`, `LongArray`,
+`ShortArray`, `FloatArray`, `DoubleArray`, `BooleanArray` and `CharArray`. A custom `encoder` is given the items; an
+array that is itself an item of a comma list reaches it as a read-only `List`. A `ByteArray` is one value, decoded as
+text. A `java.nio.file.Path` is one value too, written as its `toString()`, although it is an `Iterable`.
 
 ### Nested maps
 
@@ -1295,7 +1298,7 @@ Limit encoding depth with `EncodeOptions.depth` (default: `Int.MAX_VALUE`,
 effectively unlimited). Each top-level value starts at depth zero; each visited
 child adds one. This counts list visits for every list format, including REPEAT
 and the joined COMMA value, even when no additional key segment is visible.
-Lists, sets and maps nested inside a comma list are not counted.
+Lists, arrays, sets and maps nested inside a comma list are not counted.
 Exceeding the bound throws `IndexOutOfBoundsException` before filtering that
 value. Null children omitted by `skipNulls` are not visited.
 
@@ -1759,9 +1762,9 @@ QS.encode(
     - It still takes its list index while merging: with `listLimit = Int.MAX_VALUE`, `a=t&a[2147483646]=U` gives the overflow map `{"0": "t"}`, where Node `qs` gives `["t"]`.
   - `DecodeOptions(decodeDotInKeys = true, allowDots = false)` is rejected.
   - JavaScript prototype names such as `toString`, `constructor` and `__proto__` are ordinary keys.
-  - A map, or a list nested in a list, inside a `ListFormat.COMMA` value is written as its Kotlin text (`{b=1}`, `[1, 2]`).
+  - A map, or a list or array nested in a list, inside a `ListFormat.COMMA` value is written as its Kotlin text (`{b=1}`, `[1, 2]`).
   - The same holds for a nested `Set` or other `Collection` that is not a `List`. A nested `Iterable` that is not a `Collection` is written as its `toString()` (`1..3` for a range, a class name and hash for most lazy ones). Dates inside a nested map, set or such iterable are not passed to `dateSerializer`.
-  - A list that contains itself is written in a `ListFormat.COMMA` value with `(this Collection)` where it repeats: a list of `"x"` and itself gives `a=x,[x, (this Collection)]` with `encode = false`, where Node `qs` writes `a=x,x,`. A custom `encoder` is given the list itself, or a copy with its dates serialized if it holds a date. The other list formats throw `IndexOutOfBoundsException`, as Node `qs` throws.
+  - A list that contains itself is written in a `ListFormat.COMMA` value with `(this Collection)` where it repeats: a list of `"x"` and itself gives `a=x,[x, (this Collection)]` with `encode = false`, where Node `qs` writes `a=x,x,`. A custom `encoder` is given the list itself, or a copy with its dates serialized if it holds a date (for an array, a read-only `List` of its items or such a copy). The other list formats throw `IndexOutOfBoundsException`, as Node `qs` throws.
   - A `Set` or other `Iterable` given as the value of a key is written like a list, except a `java.nio.file.Path`; Node `qs` writes nothing for a `Set` there. A `Sequence` or a Java `Stream` is not an `Iterable` and is written as its `toString()`.
   - Arbitrary custom `AbstractMap` subclasses without comparator/identity introspection normalize to `LinkedHashMap` during copy/merge (while `IdentityHashMap`, `SortedMap`/`TreeMap`, and colliding-key maps are preserved).
 - **Interop:** Exposes knobs similar to `qs` (filters, sorters, custom encoders/decoders) to make migrations straightforward.

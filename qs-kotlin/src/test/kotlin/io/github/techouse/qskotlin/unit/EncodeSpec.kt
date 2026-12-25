@@ -15,7 +15,6 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldMatch
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
@@ -2319,7 +2318,7 @@ class EncodeSpec :
                         mapOf("arr" to arr),
                         EncodeOptions(encode = false, listFormat = ListFormat.INDICES),
                     )
-                out shouldMatch Regex("""^arr=\Q[Ljava.lang.String;\E@.+""")
+                out shouldBe "arr[0]=x&arr[1]=y"
             }
 
             it("array branch with out-of-range index triggers valueUndefined skip") {
@@ -2333,7 +2332,7 @@ class EncodeSpec :
                             filter = IterableFilter(listOf("arr", 0, 5)),
                         ),
                     )
-                out shouldMatch Regex("""^arr=\Q[Ljava.lang.String;\E@.+""")
+                out shouldBe "arr[0]=x"
             }
         }
 

@@ -75,6 +75,10 @@ internal object Encoder {
      */
     private class CommaJoined(val text: String)
 
+    /** An array is unchanged when it comes back as itself or as its own view. */
+    private fun isUnchanged(serialized: Any?, item: Any?): Boolean =
+        serialized === item || (serialized is ArrayView && serialized.array === item)
+
     private open class JoinFrame(val source: List<*>) {
         var index = 0
         var copy: MutableList<Any?>? = null
@@ -84,7 +88,7 @@ internal object Encoder {
         open fun next(callbackEpoch: Int): Any? = source[index]
 
         open fun accept(serialized: Any?, callbackEpoch: Int) {
-            if (copy == null && serialized !== source[index]) {
+            if (copy == null && !isUnchanged(serialized, source[index])) {
                 copy = ArrayList<Any?>(source.size).apply { addAll(source.subList(0, index)) }
             }
             copy?.add(serialized)
@@ -132,7 +136,7 @@ internal object Encoder {
                             seekAndRead()
                         }
                     }
-                if (serialized !== expected) {
+                if (!isUnchanged(serialized, expected)) {
                     copy = ArrayList<Any?>(source.size).apply { addAll(source.subList(0, index)) }
                 }
             }
@@ -150,6 +154,7 @@ internal object Encoder {
             add(Collections.singletonList<Any?>(null).javaClass)
             add(Collections.emptyList<Any?>().javaClass)
             add(emptyList<Any?>().javaClass)
+            add(ArrayView::class.java)
             try {
                 listOf(
                         java.util.List.of<Any>(),
@@ -209,16 +214,28 @@ internal object Encoder {
         private var marks = LongArray(0)
         private var markTop = 0
 
+        // One view per array, so that the walk knows an array by identity like a list.
+        private var views: IdentityHashMap<Any, ArrayView>? = null
+
         fun serialize(value: Any?): Any? {
-            if (value !is List<*>) return leaf(value)
-            if (!isTrustedJvmList(value)) forget()
-            else if (lists?.get(value) == false || takenPlain(value)) return value
-            return walk(value)
+            val item = viewed(value)
+            if (item !is List<*>) return leaf(item)
+            if (!isTrustedJvmList(item)) forget()
+            else if (lists?.get(item) == false || takenPlain(item)) return item
+            return walk(item)
+        }
+
+        /** [value] itself, or its view if it is an array that is written like a list. */
+        private fun viewed(value: Any?): Any? {
+            if (!isItemArray(value)) return value
+            val cache = views ?: IdentityHashMap<Any, ArrayView>().also { views = it }
+            return cache.getOrPut(value!!) { ArrayView.of(value)!! }
         }
 
         /**
-         * Takes [list], of a trusted class, as finished if nothing in it is a list or a date. Such
-         * a list needs no frame: reading it runs no user code, and nothing in it can change.
+         * Takes [list], of a trusted class, as finished if nothing in it is a list, an array or a
+         * date. Such a list needs no frame: reading it runs no user code, and nothing in it can
+         * change.
          */
         private fun takenPlain(list: List<*>): Boolean {
             val own = list.size + 1
@@ -226,7 +243,11 @@ internal object Encoder {
             // A long list that is being joined, or was remembered, is not read again here.
             if (long && lists?.containsKey(list) == true) return false
             for (item in list) {
-                if (item is List<*> || item is LocalDateTime || item is Instant) return false
+                if (
+                    item is List<*> || item is LocalDateTime || item is Instant || isItemArray(item)
+                ) {
+                    return false
+                }
             }
             if (long && remembering && work > REMEMBER_AFTER) {
                 val remembered = lists ?: IdentityHashMap<Any, Boolean>().also { lists = it }
@@ -248,7 +269,7 @@ internal object Encoder {
                 // Read elements until one is a list to walk.
                 var child: List<*>? = null
                 while (child == null && frame.hasNext()) {
-                    val item = frame.next(callbackEpoch)
+                    val item = viewed(frame.next(callbackEpoch))
                     when {
                         item !is List<*> -> frame.accept(leaf(item), callbackEpoch)
                         isTrustedJvmList(item) && takenPlain(item) ->
@@ -380,22 +401,30 @@ internal object Encoder {
     // Kotlin collection text for the default comma encoder. Keep the active path by identity
     // so shared children render at every occurrence and only back edges get a cycle marker.
     internal fun commaText(value: Any?): String {
-        if (value !is Collection<*> && value !is Map<*, *>) return value.toString()
+        if (value !is Collection<*> && value !is Map<*, *> && !isItemArray(value)) {
+            return value.toString()
+        }
         val text = StringBuilder()
         val active = Collections.newSetFromMap(IdentityHashMap<Any, Boolean>())
         val stack = ArrayDeque<TextFrame>()
-        fun appendItem(item: Any?) {
+        fun appendItem(next: Any?) {
+            val item = ArrayView.of(next) ?: next
+            if (item !is Collection<*> && item !is Map<*, *>) {
+                text.append(item)
+                return
+            }
+            // An array is the same one whether it is met through a view or not.
+            val identity: Any = if (item is ArrayView) item.array else item
             when {
-                item !is Collection<*> && item !is Map<*, *> -> text.append(item)
-                !active.add(item) ->
+                !active.add(identity) ->
                     text.append(if (item is Map<*, *>) "(this Map)" else "(this Collection)")
                 item is Map<*, *> -> {
                     text.append('{')
-                    stack.add(TextFrame(item, item.entries.iterator()))
+                    stack.add(TextFrame(identity, item.entries.iterator()))
                 }
                 else -> {
                     text.append('[')
-                    stack.add(TextFrame(item, (item as Collection<*>).iterator()))
+                    stack.add(TextFrame(identity, (item as Collection<*>).iterator()))
                 }
             }
         }
@@ -601,6 +630,10 @@ internal object Encoder {
                         else -> Unit
                     }
 
+                    // From here on an array is a list; the filter above still saw the array.
+                    val array = ArrayView.of(obj)
+                    if (array != null) obj = array
+
                     if (obj is LocalDateTime) {
                         obj = context.serializeDate?.invoke(obj) ?: obj.toString()
                     } else if (
@@ -649,10 +682,10 @@ internal object Encoder {
                         obj = ""
                     }
 
-                    val trackObject = obj is Map<*, *> || obj is Array<*> || obj is Iterable<*>
+                    val trackObject = obj is Map<*, *> || obj is Iterable<*>
 
                     if (trackObject) {
-                        val objRef = obj
+                        val objRef = if (obj is ArrayView) obj.array else obj
                         if (seen.contains(objRef)) {
                             throw IndexOutOfBoundsException("Cyclic object value")
                         }
