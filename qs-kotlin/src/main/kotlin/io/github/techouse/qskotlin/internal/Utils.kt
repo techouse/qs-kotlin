@@ -274,7 +274,7 @@ internal object Utils {
 
         fun iterableMap(copy: Map<*, *>): Iterable<*>? =
             when (val original = iterableMaps?.get(copy)) {
-                is IterableValuesMap<*, *> -> copy.values
+                is IterableValuesMap<*, *> -> CopiedValues(copy)
                 else -> original
             }
 
@@ -283,6 +283,14 @@ internal object Utils {
             val owner = mergedSetOwner ?: Any().also { mergedSetOwner = it }
             return MergedSet(owner, elements, budget)
         }
+    }
+
+    /** The values of a map decode copied: they were counted and recorded with that map. */
+    private class CopiedValues(private val map: Map<*, *>) : AbstractCollection<Any?>() {
+        override val size: Int
+            get() = map.size
+
+        override fun iterator(): Iterator<Any?> = map.values.iterator()
     }
 
     private enum class CollectionShape {
@@ -767,6 +775,7 @@ internal object Utils {
                         task.target[k] = scheduleContainer(v)
                     }
                     unwalked?.countInput(task.source, entries)
+                    unwalked?.membersNoted(task.source)
                     copyMapMetadata(task.source, task.target)
                 }
 

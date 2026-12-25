@@ -6,6 +6,7 @@ import io.github.techouse.qskotlin.internal.MergeBudget
 import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Decoder
+import io.github.techouse.qskotlin.models.IterableValuesMap
 import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.assertions.throwables.shouldNotThrowAny
 import io.kotest.assertions.throwables.shouldThrow
@@ -139,6 +140,9 @@ private class MapReadAsList(private val inner: Map<String, Any?>) :
     Map<String, Any?> by inner, Iterable<Any?> {
     override fun iterator(): Iterator<Any?> = inner.values.iterator()
 }
+
+private class ValuesMap(inner: Map<String, Any?>) :
+    Map<String, Any?> by inner, IterableValuesMap<String, Any?>
 
 private class OwnMap(private val inner: Map<String, Any?>) : AbstractMap<String, Any?>() {
     override val entries: Set<Map.Entry<String, Any?>>
@@ -1397,6 +1401,40 @@ class MergeLimitSpec :
                     input["p$i[0][z]"] = "x"
                 }
                 shouldNotThrowAny { decode(input) }
+            }
+
+            it("takes the input further on in the query once") {
+                val key = "k".repeat(20_000)
+                val options =
+                    cached("L" to list(1_000)).copy(comma = true, parameterLimit = 100_000)
+                fun uses(from: Int, until: Int) =
+                    (from until until).joinToString("&") { "p$it=L&p$it=x" }
+
+                for (part in
+                    listOf("$key=1", times(20_000) { "x=1" }, "x=" + "1,".repeat(20_000))) {
+                    for (query in
+                        listOf(
+                            "$part&${uses(0, 350)}",
+                            "${uses(0, 120)}&$part&${uses(120, 350)}",
+                            "${uses(0, 350)}&$part",
+                        )) {
+                        refused { decode(query, options) }
+                    }
+                }
+                // A key counts once, also where one part with it is read and one is not.
+                refused { decode("$key=1&${uses(0, 350)}&$key=2", options) }
+            }
+
+            it("does not take what decode reads again for a repeated container") {
+                // Only a list with gaps is read at each merge here. No container is in two places.
+                val gaps = List<Any?>(20_000) { if (it < 900) "v$it" else Undefined() }
+                val entries = mapOf("k" to setOf("v"))
+                for (values in listOf(ValuesMap(entries), MapReadAsList(entries))) {
+                    val input =
+                        mapOf<String, Any>("i[]" to values, "a" to gaps) +
+                            (0 until 30).associate { "a[$it]" to "x" }
+                    shouldNotThrowAny { decode(input, DecodeOptions(listLimit = 1_000)) }
+                }
             }
 
             it("merges a list that can only be iterated once") {

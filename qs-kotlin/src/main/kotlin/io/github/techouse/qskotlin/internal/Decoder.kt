@@ -298,7 +298,7 @@ internal object Decoder {
             }
         }
 
-        budget?.unreadInput = null
+        budget?.endQuery()
         return obj
     }
 
@@ -309,9 +309,9 @@ internal object Decoder {
     }
 
     /**
-     * The input the parts from [from] on hold at least: the lengths of their distinct keys, as
-     * written, and one value for each, or one for each comma item. The part at [skipIndex] is the
-     * charset sentinel, which is no input.
+     * The input the parts from [from] on hold at least: the lengths of the keys that no earlier
+     * part has, as written, and one value for each part, or one for each comma item. The part at
+     * [skipIndex] is the charset sentinel, which is no input.
      */
     private fun inputSizeFrom(
         parts: List<String>,
@@ -321,12 +321,14 @@ internal object Decoder {
     ): Long {
         val keys = HashSet<String>()
         var size = 0L
-        for (i in from until parts.size) {
+        for (i in parts.indices) {
             if (i == skipIndex) continue
             val part = parts[i]
             val end = keyEnd(part)
             val key = if (end == -1) part else part.take(end)
-            if (keys.add(key)) size += key.length
+            val isNew = keys.add(key)
+            if (i < from) continue
+            if (isNew) size += key.length
             size++
             if (comma && end != -1) size += (end + 1 until part.length).count { part[it] == ',' }
         }

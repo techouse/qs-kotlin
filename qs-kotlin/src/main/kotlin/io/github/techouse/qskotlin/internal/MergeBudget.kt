@@ -134,12 +134,24 @@ internal class MergeBudget {
 
     private var shared = false
     private var inputSize: Long = 0
+    // The keys and values taken so far, and the least the whole query holds of them. They stay
+    // apart, so that what was asked for early is not added again when it is read.
+    private var textInput: Long = 0
+    private var leastTextInput: Long = 0
     private var limit: Long = MIN_VISIT_LIMIT
     private var visited: Long = 0
 
     /** Adds entries of the input as the caller or the decoder gave it, never of a copy. */
     fun addInput(entries: Int) {
-        inputSize += entries
+        textInput += entries
+    }
+
+    /** The whole query is read: what was asked for early is known exactly now. */
+    fun endQuery() {
+        unreadInput = null
+        if (leastTextInput == 0L) return
+        leastTextInput = 0
+        limit = MIN_VISIT_LIMIT
     }
 
     /** Counts one value of the query as input, whatever it was decoded to. */
@@ -204,6 +216,15 @@ internal class MergeBudget {
             readEntries[container] = entries
             inputSize += entries - before
         }
+    }
+
+    /**
+     * Records that the members of [source] are recorded: decode may read them again, as those of a
+     * map that is also iterable.
+     */
+    fun membersNoted(source: Any) {
+        val read = read ?: newIdentitySet().also { read = it }
+        read.add(source)
     }
 
     /** Records the [members] read from [source], if [measure] would not read them itself. */
@@ -417,9 +438,8 @@ internal class MergeBudget {
         limit = limitForInput()
         if (!shared || visited <= limit) return
         unreadInput?.let {
-            // Once: what is read later is added again, and a somewhat high limit does no harm.
             unreadInput = null
-            inputSize += it()
+            leastTextInput = textInput + it()
             limit = limitForInput()
             if (visited <= limit) return
         }
@@ -428,7 +448,11 @@ internal class MergeBudget {
         )
     }
 
-    private fun limitForInput(): Long = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
+    private fun limitForInput(): Long =
+        maxOf(
+            MIN_VISIT_LIMIT,
+            VISIT_LIMIT_FACTOR * (inputSize + maxOf(textInput, leastTextInput)),
+        )
 
     /** Adds the sizes of the recorded containers and of those inside them, noting repeats. */
     private fun measure() {
