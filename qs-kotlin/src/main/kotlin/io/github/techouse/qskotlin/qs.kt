@@ -82,9 +82,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         }
     }
     val copyState =
-        if (tempObj == null || holdsContainer)
-            Utils.CopyState(budget = budget, decoderMaps = tempObj != null)
-        else null
+        if (tempObj == null || holdsContainer) Utils.CopyState(budget = budget) else null
     if (decodeFromString && tempObj != null && options.hasCustomDecoder && copyState != null) {
         // Detach custom-decoder Maps and Lists together through one CopyState before either
         // compaction or merging, preserving aliases, cycles, metadata, and untouched Sets.

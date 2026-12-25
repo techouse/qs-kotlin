@@ -312,14 +312,14 @@ class MergeBudgetInternalSpec :
                 merging(sets(mapOf("y" to "1")), sets(mapOf("z" to "2"))) shouldBe false
             }
 
-            it("when an iterable is read a second time") {
-                val budget = Utils.MergeBudget()
+            it("when an iterable is in two places, not when it is read a second time") {
                 val iterable = Iterable { listOf("v").iterator() }
+                copied(mapOf("a" to iterable, "b" to iterable)) shouldBe true
 
+                val budget = Utils.MergeBudget()
+                budget.consume(iterable, 1)
                 budget.consume(iterable, 1)
                 budget.shared shouldBe false
-                budget.consume(iterable, 1)
-                budget.shared shouldBe true
             }
         }
 

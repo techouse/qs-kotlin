@@ -487,15 +487,16 @@ internal object Decoder {
             values.add(key, value, isEmptyBracketKey)
         }
 
-        budget?.unreadInput = null
+        budget?.endQuery()
         values.foldSpellings()
         return obj
     }
 
     /**
-     * The input the parts from [from] on hold at least: the lengths of their distinct keys, as
-     * written, and one value for each, or one for each comma item. The part at [skipIndex] is the
-     * charset sentinel, which is no input. [keyEndOf] splits a part where reading it would.
+     * The input the parts from [from] on hold at least: the lengths of the keys that no earlier
+     * part has, as written, and one value for each part, or one for each comma item. The part at
+     * [skipIndex] is the charset sentinel, which is no input. [keyEndOf] splits a part where
+     * reading it would.
      */
     private fun inputSizeFrom(
         parts: List<String>,
@@ -506,12 +507,14 @@ internal object Decoder {
     ): Long {
         val keys = HashSet<String>()
         var size = 0L
-        for (i in from until parts.size) {
+        for (i in parts.indices) {
             if (i == skipIndex) continue
             val part = parts[i]
             val end = keyEndOf(i)
             val key = if (end == -1) part else part.take(end)
-            if (keys.add(key)) size += key.length
+            val isNew = keys.add(key)
+            if (i < from) continue
+            if (isNew) size += key.length
             size++
             if (comma && end != -1) size += (end + 1 until part.length).count { part[it] == ',' }
         }
@@ -734,7 +737,7 @@ internal object Decoder {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    val record = Utils.isUnwalked(iterable)
+                                    val record = Utils.recordsMembers(iterable)
                                     // Not `map`, which asks a collection for its size.
                                     iterable
                                         .mapTo(ArrayList()) {

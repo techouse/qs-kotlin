@@ -3,6 +3,7 @@ package io.github.techouse.qskotlin.unit
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
+import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.IterableValuesMap
 import io.github.techouse.qskotlin.models.Undefined
@@ -33,6 +34,64 @@ class DecodeMergeLimitSpec :
                 shouldThrow<IndexOutOfBoundsException> { decode(input) }
                     .message
                     .shouldContain("Merge limit exceeded.")
+            }
+
+            it("count the members of a merged set once when a map joins it") {
+                val first = linkedSetOf<Any>(list(1_000))
+                val second = linkedSetOf<Any>(list(1_000).associateWith { it })
+                fun input(uses: Int) =
+                    (0 until uses)
+                        .flatMap { listOf("p$it" to first, "[p$it]" to second, "p$it[k]" to "x") }
+                        .toMap()
+
+                decode(input(45)) // no throw
+                shouldThrow<IndexOutOfBoundsException> { decode(input(55)) }
+            }
+
+            it("count what a set of one member reads of it when a map joins it") {
+                val empty = linkedSetOf<Any>()
+                for (member in listOf<Any>(LinkedHashSet(list(1_000)), list(1_000))) {
+                    fun input(uses: Int) =
+                        (0 until uses)
+                            .flatMap {
+                                listOf("p$it" to empty, "p$it[0]" to member, "p$it[k]" to "x")
+                            }
+                            .toMap()
+
+                    decode(input(90)) // no throw
+                    shouldThrow<IndexOutOfBoundsException> { decode(input(110)) }
+                }
+            }
+
+            it("count the keys read to append to a sorted overflow map") {
+                val sorted = java.util.TreeMap(list(1_000).associateWith { it })
+                fun input(uses: Int) =
+                    linkedMapOf<String, Any>("q" to sorted, "q[21]" to "x") +
+                        (0 until uses).associate { "p$it" to sorted } +
+                        (0 until uses).associate { "[p$it]" to "x" }
+
+                decode(input(80)) // no throw
+                shouldThrow<IndexOutOfBoundsException> { decode(input(120)) }
+            }
+
+            it("copy a map that can only be read once") {
+                for (entries in
+                    listOf(emptyMap(), mapOf("k" to "v"), mapOf("k" to "v", "l" to "w"))) {
+                    var reads = 0
+                    val once =
+                        object : AbstractMap<String, Any?>() {
+                            override val entries: Set<Map.Entry<String, Any?>> =
+                                object : AbstractSet<Map.Entry<String, Any?>>() {
+                                    override val size: Int = entries.size
+
+                                    override fun iterator(): Iterator<Map.Entry<String, Any?>> {
+                                        check(++reads == 1) { "read twice" }
+                                        return entries.entries.iterator()
+                                    }
+                                }
+                        }
+                    withClue(entries) { decode(mapOf("a" to once))["a"] shouldBe entries }
+                }
             }
 
             it("take the key as input before its comma list is split") {
@@ -845,6 +904,63 @@ class DecodeMergeLimitSpec :
                 shouldThrow<IndexOutOfBoundsException> {
                     decode("$long=1&$uses&$uses", options)
                 }
+            }
+
+            it("take the input further on in the query once") {
+                val shared = list(1_000)
+                val options = returning(shared).copy(parameterLimit = 1_000_000, comma = true)
+                fun uses(from: Int, until: Int) =
+                    (from until until).joinToString("&") { "p$it=L&p$it=x" }
+                val key = "k".repeat(20_000)
+                val encoded = "%6B".repeat(20_000)
+
+                for (part in listOf("$key=1", repeat(20_000, "x=1"), "x=" + "1,".repeat(20_000))) {
+                    for (query in
+                        listOf(
+                            "$part&" + uses(0, 250),
+                            uses(0, 120) + "&$part&" + uses(120, 250),
+                            uses(0, 250) + "&$part",
+                        )) {
+                        shouldThrow<IndexOutOfBoundsException> { decode(query, options) }
+                    }
+                }
+                // A key counts once, also where one part with it is read and one is not.
+                val around = uses(0, 250)
+                shouldThrow<IndexOutOfBoundsException> { decode("$key=1&$around&$key=2", options) }
+                // Once the query is read, a key counts as decoded.
+                val decoding =
+                    options.copy(
+                        decoder = { value, charset, kind ->
+                            if (kind != DecodeKind.KEY && value == "L") shared
+                            else Utils.decode(value, charset)
+                        },
+                    )
+                val merges = (0 until 200).joinToString("&") { "q$it=L&q$it[k]=x" }
+                for (query in
+                    listOf(
+                        "$encoded=1&${uses(0, 120)}&$merges",
+                        "${uses(0, 120)}&$encoded=1&$merges",
+                    )) {
+                    shouldThrow<IndexOutOfBoundsException> { decode(query, decoding) }
+                }
+            }
+
+            it("does not take what decode reads again for a repeated container") {
+                // Only a list with gaps is read at each merge here. No container is in two places.
+                val gaps = List<Any?>(20_000) { if (it < 900) "v$it" else Undefined() }
+                val values = ValuesMap(mapOf("k" to setOf("v")))
+                val input =
+                    mapOf<String, Any>("i[]" to values, "a" to gaps) +
+                        (0 until 30).associate { "a[$it]" to "x" }
+                decode(input, DecodeOptions(listLimit = 1_000)) // no throw
+
+                // A lazy value that stays one entry is read at each of these levels.
+                val maps = List(20_000) { mapOf("k" to it) } + "z"
+                val one = { listOf(mapOf("k" to "x")) }
+                val levels =
+                    linkedMapOf<String, Any>("a" to Iterable { maps.iterator() }, "[a]" to one())
+                for (level in 1..25) levels["a" + "[0]".repeat(level)] = one()
+                decode(levels, DecodeOptions(depth = 100)) // no throw
             }
 
             it("take the values of the query as input wherever they stand") {

@@ -259,6 +259,12 @@ internal object Utils {
         value is Iterable<*> && value !is Collection<*> && value !is Map<*, *>
 
     /**
+     * Whether the members of [value] are recorded where decode iterates over it. Those of a map
+     * that is also iterable are when it is copied, so taking them again would look like a repeat.
+     */
+    internal fun recordsMembers(value: Any?): Boolean = value !is Map<*, *> && isUnwalked(value)
+
+    /**
      * Whether [MergeBudget.measure] leaves [value] alone. That is every container but the plain
      * ones: reading it, or asking its size, may run the caller's code and may only be possible
      * once, so decode counts it and records its members where it reads it itself.
@@ -349,13 +355,17 @@ internal object Utils {
          */
         var unreadInput: (() -> Long)? = null
         private var inputSize: Long = 0
+        // The keys and values taken so far, and the least the whole query holds of them. They stay
+        // apart, so that what was asked for early is not added again when it is read.
+        private var textInput: Long = 0
+        private var leastTextInput: Long = 0
         private var limit: Long = MIN_VISIT_LIMIT
         var visited: Long = 0
             private set
 
         /** Adds entries of the input as the caller or the decoder gave it, never of a copy. */
         fun addInput(entries: Int) {
-            inputSize += entries
+            textInput += entries
         }
 
         fun rememberBuilt(list: Any) {
@@ -438,8 +448,6 @@ internal object Utils {
          */
         fun consume(source: Any?, count: Int) {
             if (source == null || !isUnwalked(source)) return
-            // Nothing else tells that a lazy iterable is in two places.
-            if (isLazyIterable(source) && !firstRead(source)) shared = true
             val readEntries = readEntries ?: IdentityHashMap<Any, Int>().also { readEntries = it }
             val before = readEntries[source] ?: 0
             if (count > before) {
@@ -496,9 +504,8 @@ internal object Utils {
             limit = limitForInput()
             if (!shared || visited <= limit) return
             unreadInput?.let {
-                // Once: what is read later is added again, and a somewhat high limit does no harm.
                 unreadInput = null
-                inputSize += it()
+                leastTextInput = textInput + it()
                 limit = limitForInput()
                 if (visited <= limit) return
             }
@@ -507,7 +514,19 @@ internal object Utils {
             )
         }
 
-        private fun limitForInput(): Long = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
+        /** The whole query is read: what was asked for early is known exactly now. */
+        fun endQuery() {
+            unreadInput = null
+            if (leastTextInput == 0L) return
+            leastTextInput = 0
+            limit = MIN_VISIT_LIMIT
+        }
+
+        private fun limitForInput(): Long =
+            maxOf(
+                MIN_VISIT_LIMIT,
+                VISIT_LIMIT_FACTOR * (inputSize + maxOf(textInput, leastTextInput)),
+            )
 
         /** Takes back what was counted for a result that decode then builds again. */
         fun refund(entries: Long) {
@@ -524,8 +543,6 @@ internal object Utils {
         val copiedContainers: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap()),
         val widenedReplacements: IdentityHashMap<Any, Any> = IdentityHashMap(),
         val budget: MergeBudget? = null,
-        // The maps come from a decoder, which may hand over one that can be read only once.
-        val decoderMaps: Boolean = false,
     ) {
         private var iterableMaps: IdentityHashMap<Map<*, *>, Iterable<*>>? = null
 
@@ -577,7 +594,7 @@ internal object Utils {
 
         fun iterableMap(copy: Map<*, *>): Iterable<*>? =
             when (val original = iterableMaps?.get(copy)) {
-                is IterableValuesMap<*, *> -> copy.values
+                is IterableValuesMap<*, *> -> CopiedValues(copy)
                 else -> original
             }
 
@@ -586,6 +603,14 @@ internal object Utils {
             val owner = mergedSetOwner ?: Any().also { mergedSetOwner = it }
             return MergedSet(owner, elements, budget)
         }
+    }
+
+    /** The values of a map decode copied: they were counted and recorded with that map. */
+    private class CopiedValues(private val map: Map<*, *>) : AbstractCollection<Any?>() {
+        override val size: Int
+            get() = map.size
+
+        override fun iterator(): Iterator<Any?> = map.values.iterator()
     }
 
     private enum class CollectionShape {
@@ -825,8 +850,11 @@ internal object Utils {
             }
             val graph = SetMemberGraph()
             return indexCandidates(SetContentHashes(budget)) {
-                graph.visit(it)
-                graph.reachesCycle(it)
+                val read = graph.visit(it)
+                val cyclic = graph.reachesCycle(it)
+                // Hashing a member counts what it holds. One that is not hashed was read here.
+                if (cyclic || candidates.size == 1) budget?.spendEntries(read)
+                cyclic
             }
         }
 
@@ -1049,7 +1077,7 @@ internal object Utils {
             }
             return when (value) {
                 is Map<*, *> -> {
-                    val read = if (state.decoderMaps) readOnce(value) else value
+                    val read = readOnce(value)
                     val target =
                         createMergeTarget(
                             left = read,
@@ -2222,6 +2250,14 @@ internal object Utils {
                     liveUniqueNumericKeys[map] = unique
                 }
 
+        /** The keys an appended index must avoid, or null if [nextFreeIndex] looks them up. */
+        fun exactKeysToAvoid(map: Map<*, *>): Set<String>? {
+            if (map is IdentityHashMap<*, *>) return getLiveUniqueNumericKeys(map).keys
+            // A sorted map is read for them each time.
+            if (map is SortedMap<*, *>) copyState?.budget?.spend(map)
+            return null
+        }
+
         fun recordWrittenKey(map: Map<*, *>, key: Any?) {
             if (key is String && map is IdentityHashMap<*, *>) {
                 identityMapsWithoutStringKeys.remove(map)
@@ -2446,7 +2482,7 @@ internal object Utils {
         /** Copies an item of a non-list [from] so that merging does not write to the caller's. */
         fun unpackIfNeeded(value: Any?, fromNonListIterable: Boolean, from: Any?): Any? =
             if (copyState != null && fromNonListIterable)
-                copyInputValue(value, copyState, record = isUnwalked(from))
+                copyInputValue(value, copyState, record = recordsMembers(from))
             else value
 
         fun writableTrackedMap(map: Map<*, *>): MutableMap<Any?, Any?> {
@@ -2520,7 +2556,9 @@ internal object Utils {
                         }
                     }
                     if (currentTarget is Collection<*> && hasKnownSize(currentTarget)) {
-                        spendRead(currentTarget, currentTarget)
+                        // Not asked for its size: a merged set hashes its members to tell it.
+                        budget?.consume(currentTarget, totalLen)
+                        budget?.spend(currentTarget)
                     } else {
                         spendReadEntries(currentTarget, totalLen)
                     }
@@ -3123,12 +3161,7 @@ internal object Utils {
                             var targetMap = writableTrackedMap(currentTarget)
                             val oldTargetMap = targetMap
                             val curMax = getOverflowMaxIndex(targetMap)!!
-                            val exactKeys =
-                                if (targetMap is IdentityHashMap<*, *>) {
-                                    getLiveUniqueNumericKeys(targetMap).keys
-                                } else {
-                                    null
-                                }
+                            val exactKeys = exactKeysToAvoid(targetMap)
                             val (next, nextStr) = nextFreeIndex(targetMap, curMax, exactKeys)
                             targetMap =
                                 putAppendEntry(
@@ -3151,12 +3184,7 @@ internal object Utils {
                             var targetMap = writableTrackedMap(currentTarget)
                             val oldTargetMap = targetMap
                             val curConflictMax = getConflictMaxIndex(targetMap)!!
-                            val exactKeys =
-                                if (targetMap is IdentityHashMap<*, *>) {
-                                    getLiveUniqueNumericKeys(targetMap).keys
-                                } else {
-                                    null
-                                }
+                            val exactKeys = exactKeysToAvoid(targetMap)
                             val (next, nextStr) =
                                 nextFreeIndex(targetMap, curConflictMax, exactKeys)
                             if (
@@ -4376,8 +4404,10 @@ internal object Utils {
                 else -> null
             }
 
-        fun visit(root: Any?) {
+        /** Walks what [root] holds and tells how many entries that read. */
+        fun visit(root: Any?): Int {
             val stack = ArrayDeque<SetMemberFrame>()
+            var read = 0
 
             fun enter(value: Any?) {
                 val node = resolveMember(value) ?: return
@@ -4395,6 +4425,7 @@ internal object Utils {
             while (stack.isNotEmpty()) {
                 val frame = stack.last()
                 if (frame.children.hasNext()) {
+                    read++
                     enter(frame.children.next())
                 } else {
                     stack.removeLast()
@@ -4410,6 +4441,7 @@ internal object Utils {
                     }
                 }
             }
+            return read
         }
     }
 
