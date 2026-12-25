@@ -963,7 +963,8 @@ throws (`a=B&a=x`).
 Separately from `listLimit`, decoding throws `IndexOutOfBoundsException` when merging repeated
 references to one container (returned by a custom decoder or held by a `Map` input) visits too many
 entries: more than 100,000, or ten times the size of the input if that is more. This applies whatever
-`throwOnLimitExceeded` says. Input without a repeated container is not affected.
+`throwOnLimitExceeded` says. Input without a repeated container is not affected. The input of a query counts wherever
+it stands, but a container that a custom decoder returns further on in the query cannot be in the size yet.
 
 > **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
 > delimiter over an earlier bare `=` when a bracket (literal or percent-encoded) opens before the first

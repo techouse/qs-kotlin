@@ -569,6 +569,41 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("take a long key of the query as input wherever it stands") {
+                val long = "k".repeat(20_000)
+                val uses = repeat(150, "a=L")
+                val options = returning(list(1_000)).copy(listLimit = 1_000_000)
+
+                for (query in listOf("$long=1&$uses", "$uses&$long=1", "$uses&$long")) {
+                    decode(query, options) // no throw
+                }
+                // Twice the same key counts once, read or not.
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode("$uses&$uses&$long=1&$long=2", options)
+                }
+                // Nor does what was already read count again: ten times this key is not enough.
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode("$long=1&$uses&$uses", options)
+                }
+            }
+
+            it("take the values of the query as input wherever they stand") {
+                val uses = repeat(150, "a=L")
+                val options =
+                    returning(list(1_000)).copy(listLimit = 1_000_000, parameterLimit = 1_000_000)
+
+                for (values in listOf(repeat(20_000, "x=1"), repeat(20_000, "x"))) {
+                    decode("$values&$uses", options) // no throw
+                    decode("$uses&$values", options)
+                }
+                val items = "x=" + "1,".repeat(20_000) + "1"
+                val comma = options.copy(comma = true)
+                decode("$items&$uses", comma) // no throw
+                decode("$uses&$items", comma)
+                // Without comma the same text is one value.
+                shouldThrow<IndexOutOfBoundsException> { decode("$uses&$items", options) }
+            }
+
             it("are counted without comparing the members of a merged set") {
                 fun reads(merges: Int): Int {
                     var reads = 0

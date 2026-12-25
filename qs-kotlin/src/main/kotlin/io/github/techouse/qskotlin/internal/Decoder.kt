@@ -411,9 +411,12 @@ internal object Decoder {
                 (options.hasCustomDecoder || cleanStr.contains("[]"))
         val values = QueryValues(options, budget, trackLog, parts.size)
         val obj = values.obj
+        var reading = 0
+        budget?.unreadInput = { inputSizeFrom(parts, reading, options.comma) }
 
         for (i in parts.indices) {
             if (i == skipIndex) continue
+            reading = i
 
             val part = parts[i]
 
@@ -477,8 +480,27 @@ internal object Decoder {
             values.add(key, value, isEmptyBracketKey)
         }
 
+        budget?.unreadInput = null
         values.foldSpellings()
         return obj
+    }
+
+    /**
+     * The input the parts from [from] on hold at least: the lengths of their distinct keys, as
+     * written, and one value for each, or one for each comma item.
+     */
+    private fun inputSizeFrom(parts: List<String>, from: Int, comma: Boolean): Long {
+        val keys = HashSet<String>()
+        var size = 0L
+        for (i in from until parts.size) {
+            val part = parts[i]
+            val end = part.indexOf('=')
+            val key = if (end == -1) part else part.take(end)
+            if (keys.add(key)) size += key.length
+            size++
+            if (comma && end != -1) size += (end + 1 until part.length).count { part[it] == ',' }
+        }
+        return size
     }
 
     /**

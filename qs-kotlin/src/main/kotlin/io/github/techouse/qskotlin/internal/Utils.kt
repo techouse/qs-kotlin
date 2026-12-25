@@ -326,6 +326,12 @@ internal object Utils {
         var shared: Boolean = false
         /** The entries of map input that `comma` splits: their items are input too. */
         var commaInput: List<Pair<String, Any?>>? = null
+        /**
+         * The input the query holds further on: the lengths of its keys and its values. It is asked
+         * for only when about to throw, so that the limit does not depend on where they stand in
+         * the query.
+         */
+        var unreadInput: (() -> Long)? = null
         private var inputSize: Long = 0
         private var limit: Long = MIN_VISIT_LIMIT
         var visited: Long = 0
@@ -445,13 +451,21 @@ internal object Utils {
 
         private fun check() {
             measure()
-            limit = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
-            if (shared && visited > limit) {
-                throw IndexOutOfBoundsException(
-                    "Merge limit exceeded. Only $limit entries may be visited when a container is used in several places.",
-                )
+            limit = limitForInput()
+            if (!shared || visited <= limit) return
+            unreadInput?.let {
+                // Once: what is read later is added again, and a somewhat high limit does no harm.
+                unreadInput = null
+                inputSize += it()
+                limit = limitForInput()
+                if (visited <= limit) return
             }
+            throw IndexOutOfBoundsException(
+                "Merge limit exceeded. Only $limit entries may be visited when a container is used in several places.",
+            )
         }
+
+        private fun limitForInput(): Long = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
 
         /** Takes back what was counted for a result that decode then builds again. */
         fun refund(entries: Long) {
