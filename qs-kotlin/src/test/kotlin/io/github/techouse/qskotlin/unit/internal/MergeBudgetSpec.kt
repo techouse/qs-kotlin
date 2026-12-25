@@ -46,6 +46,72 @@ class MergeBudgetSpec :
                 shouldNotThrowAny { budget.spend(Any(), 1_000_000) }
             }
 
+            it("leaves the members of a plain container to where the input is measured") {
+                val budget = MergeBudget()
+                val member = arrayListOf<Any?>("x")
+                val plain = arrayListOf<Any?>(member)
+
+                for (source in listOf(plain, null)) {
+                    budget.noteFrom(source, member)
+                    budget.noteMembers(source, listOf(member))
+                    budget.countInput(source, 1)
+                    budget.markRead(source)
+                }
+                budget.noteFirst(plain, plain)
+                budget.noteFrom(plain, member)
+
+                // Recorded by any of these, the member would look repeated.
+                shouldNotThrowAny { budget.spend(Any(), 1_000_000) }
+            }
+
+            it("does not record what a search read before all of it was read twice") {
+                val budget = MergeBudget()
+                val first = arrayListOf<Any?>("x")
+                val second = arrayListOf<Any?>("x")
+                val source = Items(listOf(first, second))
+
+                budget.noteFirst(source, listOf(first))
+                // A second search stops at the same place.
+                budget.noteFirst(source, listOf(first))
+                budget.noteMembers(source, listOf(first, second))
+                // All of it is known now.
+                budget.noteFirst(source, listOf(first))
+                shouldNotThrowAny { budget.spend(Any(), 1_000_000) }
+
+                budget.note(second)
+                shouldThrow<IndexOutOfBoundsException> { budget.spend(Any(), 1) }
+            }
+
+            it("takes one value of a map from its entries and from its iterator as one") {
+                val value = arrayListOf<Any?>("x")
+                val other = arrayListOf<Any?>("x")
+                val source = Items(listOf(value, other))
+                fun met(vararg yielded: Any): MergeBudget {
+                    val budget = MergeBudget()
+                    budget.note(value)
+                    budget.noteMapValue(source, value)
+                    yielded.forEach { budget.noteFrom(source, it) }
+                    return budget
+                }
+
+                shouldNotThrowAny { met(value, other).spend(Any(), 1_000_000) }
+                shouldThrow<IndexOutOfBoundsException> { met(value, value).spend(Any(), 1_000_000) }
+                shouldThrow<IndexOutOfBoundsException> { met(other, other).spend(Any(), 1_000_000) }
+            }
+
+            it("keeps what a container holds when decode takes it over as its own copy") {
+                val budget = MergeBudget()
+                val items = arrayListOf<Any?>("a", "b", "c")
+                budget.built(items, 1)
+
+                budget.copyOf(items, items, items)
+                budget.held(items, 3) shouldBe 1
+
+                val copy = ArrayList(items)
+                budget.copyOf(items, items, copy)
+                budget.held(copy, 3) shouldBe 1
+            }
+
             it("counts what joins a list taken over in place") {
                 val budget = MergeBudget()
                 val target = arrayListOf<Any?>()
