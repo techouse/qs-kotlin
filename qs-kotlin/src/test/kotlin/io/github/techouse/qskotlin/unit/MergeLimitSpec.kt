@@ -13,6 +13,7 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
+import io.kotest.matchers.types.shouldBeSameInstanceAs
 import java.util.IdentityHashMap
 import java.util.TreeMap
 
@@ -739,6 +740,31 @@ class MergeLimitSpec :
                 fun query(uses: Int) = times(uses) { "p$it=O&p$it=x" }
                 decode(query(40), values) // no throw
                 refused { decode(query(70), values) }
+            }
+
+            it("scans a map it copied for a String key once, not for every merge") {
+                var scans = 0
+                val target =
+                    object : IdentityHashMap<Any?, Any?>() {
+                        override val keys: MutableSet<Any?>
+                            get() = super.keys.also { scans++ }
+                    }
+                val key = "k"
+                target[Any()] = "v"
+                target[key] = "v"
+                val state = Utils.CopyState()
+                state.copiedContainers.add(target)
+                fun merge() {
+                    val source = IdentityHashMap<Any?, Any?>().apply { put(key, "x") }
+                    Utils.merge(target, source, DecodeOptions(), state) shouldBeSameInstanceAs
+                        target
+                }
+
+                merge()
+                scans = 0
+                merge()
+
+                scans shouldBe 0
             }
 
             it("counts every element of an identity set whose elements are all equal") {
