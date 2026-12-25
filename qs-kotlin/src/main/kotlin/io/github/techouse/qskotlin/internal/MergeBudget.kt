@@ -45,6 +45,18 @@ internal fun sizeOf(value: Any): Int =
     }
 
 /**
+ * [sizeOf] for what hashing or comparing [value] is about to read, where nothing else tells how
+ * much that is. A size that throws counts nothing: the reading does not ask it, so it must not fail
+ * here.
+ */
+internal fun askedSize(value: Any): Int =
+    try {
+        sizeOf(value)
+    } catch (_: RuntimeException) {
+        0
+    }
+
+/**
  * Whether [MergeBudget] leaves [value] alone until decode reads it itself. That is a lazy iterable,
  * a container type of the caller's, or a view of the JDK or the Kotlin library, which may read one
  * of those: reading them, or asking their size, runs the caller's code and may only be possible
@@ -335,12 +347,7 @@ internal class MergeBudget {
         fun enter(node: Any): Frame {
             // A cycle adds nothing: the container is being sized already.
             sizes[node] = 0
-            val size =
-                when (node) {
-                    is Map<*, *> -> node.size
-                    is Collection<*> -> node.size
-                    else -> 0
-                }
+            val size = askedSize(node)
             val children =
                 when {
                     isUnwalked(node) -> emptyList<Any?>()

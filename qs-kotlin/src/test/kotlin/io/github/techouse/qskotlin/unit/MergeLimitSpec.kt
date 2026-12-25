@@ -89,6 +89,18 @@ private class UnsizedList(private val items: List<Any?>) : AbstractList<Any?>() 
     override fun isEmpty(): Boolean = items.isEmpty()
 }
 
+// The same, and equal to nothing although it hashes like every other one of its kind.
+private class UnsizedAlike : AbstractSet<Any?>() {
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
+
+    override fun iterator(): Iterator<Any?> = emptyList<Any?>().iterator()
+
+    override fun hashCode(): Int = 1
+
+    override fun equals(other: Any?): Boolean = this === other
+}
+
 private class SizeCounting(private val items: List<Any?>) : AbstractCollection<Any?>() {
     var asked = 0
 
@@ -581,6 +593,18 @@ class MergeLimitSpec :
                 fun query(uses: Int) = times(uses) { "p$it=S&[p$it]=L" }
                 decode(query(30), values) // no throw
                 refused { decode(query(150), values) }
+            }
+
+            it("does not fail when a set member it hashes or compares cannot tell its size") {
+                shouldNotThrowAny {
+                    decode(mapOf("a" to linkedSetOf("x"), "a[0]" to UnsizedSet(listOf("u"))))
+                    decode(
+                        mapOf(
+                            "a" to linkedSetOf(UnsizedAlike()),
+                            "[a]" to linkedSetOf(UnsizedAlike()),
+                        ),
+                    )
+                }
             }
 
             // Only counting would ask for it here: the collections are never read or merged.

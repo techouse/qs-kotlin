@@ -376,7 +376,7 @@ internal object Utils {
             if (budget == null || (value !is Map<*, *> && value !is Collection<*>)) {
                 return value.hashCode()
             }
-            budget.spend(value, sizeOf(value))
+            budget.spend(value, askedSize(value))
             return value.hashCode().also { memo[value] = it }
         }
     }
@@ -385,7 +385,7 @@ internal object Utils {
         if (left === right) return true
         val shape = collectionShape(left)
         fun ownEquals(a: Any?, b: Any?): Boolean {
-            if (a is Map<*, *> || a is Collection<*>) budget?.spend(a, sizeOf(a))
+            if (a is Map<*, *> || a is Collection<*>) budget?.spend(a, askedSize(a))
             return a == b
         }
         if (shape == null || shape != collectionShape(right)) return ownEquals(left, right)
@@ -407,7 +407,7 @@ internal object Utils {
                 // Remember active comparisons in case the caller changes an indexed member.
                 // Cyclic members normally use identity keys.
                 previous[b] = true
-                if (a != null) budget?.spend(a, sizeOf(a))
+                if (a != null) budget?.spend(a, askedSize(a))
                 val equal =
                     when (kind) {
                         CollectionShape.MAP -> {

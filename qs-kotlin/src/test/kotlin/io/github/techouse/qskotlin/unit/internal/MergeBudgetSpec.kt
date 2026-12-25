@@ -58,6 +58,20 @@ class MergeBudgetSpec :
                 budget.held(target, target.size) shouldBe 10
             }
 
+            it("counts nothing for hashing a member whose size throws") {
+                val own =
+                    object : AbstractSet<Any?>() {
+                        override val size: Int
+                            get() = throw UnsupportedOperationException("size")
+
+                        override fun iterator(): Iterator<Any?> = emptyList<Any?>().iterator()
+
+                        override fun hashCode(): Int = 1
+                    }
+
+                shouldNotThrowAny { MergeBudget().spendHashing(listOf(own)) }
+            }
+
             it("takes as input the most that was read of a container of the caller's") {
                 val budget = MergeBudget()
                 val member = arrayListOf<Any?>("x")
