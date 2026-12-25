@@ -3822,6 +3822,22 @@ internal object Utils {
         return out.toString()
     }
 
+    /** Whether [encode] writes the code unit [c] as it is. */
+    private fun keptAsIs(c: Int, format: Format): Boolean =
+        when (c) {
+            0x2D, // -
+            0x2E, // .
+            0x5F, // _
+            in 0x30..0x39, // 0-9
+            in 0x41..0x5A, // A-Z
+            in 0x61..0x7A -> true // a-z
+            0x7E -> format != Format.WHATWG // ~
+            0x2A -> format == Format.WHATWG // *
+            0x28,
+            0x29 -> format == Format.RFC1738 // ( )
+            else -> false
+        }
+
     /**
      * Encodes a value into a URL-encoded string.
      *
@@ -3859,9 +3875,14 @@ internal object Utils {
             return encodeLatin1(str)
         }
 
-        val buffer = StringBuilder()
+        // Most strings need no escapes, and are returned as they are.
+        var kept = 0
+        while (kept < str.length && keptAsIs(str[kept].code, format)) kept++
+        if (kept == str.length) return str
 
-        var j = 0
+        val buffer = StringBuilder().append(str, 0, kept)
+
+        var j = kept
         while (j < str.length) {
             var end = minOf(j + SEGMENT_LIMIT, str.length)
             if (end < str.length) {
@@ -3878,42 +3899,10 @@ internal object Utils {
             while (i < segment.length) {
                 val c = segment[i].code
 
-                when (c) {
-                    0x2D, // -
-                    0x2E, // .
-                    0x5F, // _
-                    in 0x30..0x39, // 0-9
-                    in 0x41..0x5A, // A-Z
-                    in 0x61..0x7A -> { // a-z
-                        buffer.append(segment[i])
-                        i++
-                        continue
-                    }
-
-                    0x7E -> { // ~
-                        if (format != Format.WHATWG) {
-                            buffer.append(segment[i])
-                            i++
-                            continue
-                        }
-                    }
-
-                    0x2A -> { // *
-                        if (format == Format.WHATWG) {
-                            buffer.append(segment[i])
-                            i++
-                            continue
-                        }
-                    }
-
-                    0x28,
-                    0x29 -> { // ( )
-                        if (format == Format.RFC1738) {
-                            buffer.append(segment[i])
-                            i++
-                            continue
-                        }
-                    }
+                if (keptAsIs(c, format)) {
+                    buffer.append(segment[i])
+                    i++
+                    continue
                 }
 
                 when {

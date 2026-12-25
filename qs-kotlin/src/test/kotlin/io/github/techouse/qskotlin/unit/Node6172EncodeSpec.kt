@@ -129,6 +129,24 @@ class Node6172EncodeSpec :
             }
         }
 
+        describe("a string whose only escape depends on the format") {
+            it("is escaped by each format that asks for it") {
+                for ((format, kept, escaped) in
+                    listOf(
+                        Triple(Format.RFC3986, "a~", "a*("),
+                        Triple(Format.RFC1738, "a~(", "a*"),
+                        Triple(Format.WHATWG, "a*", "a~("),
+                    )) {
+                    val options = EncodeOptions(format = format)
+                    encode(mapOf("k" to kept), options) shouldBe "k=$kept"
+                    for (char in escaped.drop(1)) {
+                        encode(mapOf("k" to "a$char"), options) shouldBe
+                            "k=a%%%02X".format(char.code)
+                    }
+                }
+            }
+        }
+
         describe("dates in comma lists") {
             it("serializes a date in a nested list with serializeDate") {
                 val date = LocalDateTime.of(2020, 1, 2, 3, 4, 5)
