@@ -558,7 +558,8 @@ internal object Utils {
 
         // The entries of [root] and of the plain containers inside it, each as often as a hash
         // reads it. A container the caller defines hashes in its own way, and an identity map does
-        // not hash what is inside: they count their own entries only.
+        // not hash what is inside: they count their own entries only. Any other collection, such as
+        // a queue, is hashed by identity and not read.
         private fun deepEntries(root: Any): Long {
             class Frame(val node: Any, val children: Iterator<Any?>, var total: Long) {
                 // Far above any limit, and no overflow however often it is added.
@@ -571,15 +572,18 @@ internal object Utils {
             fun enter(node: Any): Frame {
                 // A cycle adds nothing: the container is being sized already.
                 sizes[node] = 0
+                val isRead = node is Map<*, *> || node is List<*> || node is Set<*>
                 val children =
                     when {
-                        isUnwalked(node) || node is IdentityHashMap<*, *> -> emptyList<Any?>()
+                        !isRead || isUnwalked(node) || node is IdentityHashMap<*, *> ->
+                            emptyList<Any?>()
                         // A key is hashed too. Most are strings.
                         node is Map<*, *> ->
                             node.keys.filter { it is Map<*, *> || it is Iterable<*> } + node.values
                         else -> node as Iterable<Any?>
                     }
-                return Frame(node, children.iterator(), askedEntries(node).toLong())
+                val size = if (isRead) askedEntries(node) else 0
+                return Frame(node, children.iterator(), size.toLong())
             }
 
             val stack = ArrayDeque<Frame>()
@@ -1114,6 +1118,7 @@ internal object Utils {
         val coercedKeys = HashSet<String>()
         val unwalked = state.budget?.takeIf { isUnwalked(input) }
         for ((k, v) in input) {
+            unwalked?.note(k)
             unwalked?.note(v)
             val key = k.toString()
             entries.add(key to v)
@@ -1239,8 +1244,12 @@ internal object Utils {
                             task.source !is IterableValuesMap<*, *>
                     var entries = 0
                     for ((k, v) in task.read) {
+                        unwalked?.note(k)
                         unwalked?.note(v)
-                        if (dualMap) unwalked.noteMapValue(task.source, v)
+                        if (dualMap) {
+                            unwalked.noteMapValue(task.source, k)
+                            unwalked.noteMapValue(task.source, v)
+                        }
                         entries++
                         task.target[k] = scheduleContainer(v)
                     }

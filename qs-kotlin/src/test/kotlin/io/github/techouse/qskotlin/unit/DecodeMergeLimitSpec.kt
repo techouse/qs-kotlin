@@ -131,8 +131,37 @@ class DecodeMergeLimitSpec :
 
                 decode(input(key, list(1))).size shouldBe 3 // no throw
                 shouldThrow<IndexOutOfBoundsException> { decode(input(key, key)) }
+                // The same inside maps of the caller's own type, also one that yields its keys.
+                class Own(key: Any?) : LinkedHashMap<Any?, Any?>(mapOf(key to "v"))
+                class Yielding(private val key: Any?) : AbstractMap<Any?, Any?>(), Iterable<Any?> {
+                    override val entries
+                        get() = mapOf(key to "v").entries
+
+                    override fun iterator(): Iterator<Any?> = listOf(key).iterator()
+                }
+                for (map in listOf<(Any?) -> Any?>({ Own(it) }, { Yielding(it) })) {
+                    decode(input("k", "l") + mapOf("x" to map(key))) // no throw
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(input("k", "l") + mapOf("x" to map(key), "y" to map(key)))
+                    }
+                }
+
                 val top = input("k", key) + mapOf(key to "v")
                 shouldThrow<IndexOutOfBoundsException> { decode(top) }
+            }
+
+            it("take a queue in a set as hashed without being read") {
+                val queue = java.util.ArrayDeque<Any?>(list(5_000))
+                for (member in listOf<Any>(queue, mapOf(queue to "v"), mapOf("k" to queue))) {
+                    // What holds the queue is new each time, so that it is hashed again.
+                    fun sorted() = java.util.TreeMap<String, Any?>(mapOf("a" to member))
+                    val input =
+                        (0 until 200)
+                            .flatMap { listOf("p$it" to setOf("x"), "[p$it]" to listOf(sorted())) }
+                            .toMap()
+
+                    decode(input).size shouldBe 200
+                }
             }
 
             it("count the keys read to append to a sorted overflow map") {
