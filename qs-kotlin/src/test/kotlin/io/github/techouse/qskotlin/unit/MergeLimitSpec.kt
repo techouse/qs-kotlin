@@ -1489,6 +1489,42 @@ class MergeLimitSpec :
                 refused { decode(levels, DecodeOptions(depth = 200)) }
             }
 
+            it("notices a repeated container behind the member that ends a search") {
+                // The search for maps stops at the first member, which must not hide the second.
+                val shared = list(5_000)
+                val sources =
+                    listOf<(List<Any?>) -> Any>(
+                        { Iterable { it.iterator() } },
+                        { java.util.concurrent.ConcurrentLinkedQueue(it) },
+                    )
+                for (source in sources) {
+                    fun input(value: () -> Any?) =
+                        LinkedHashMap<String, Any?>().apply {
+                            for (i in 0 until 500) {
+                                put("p$i", source(listOf("z", value())))
+                                put("[p$i]", listOf(mapOf("k" to "x")))
+                                put("p$i[0][y]", "x")
+                                put("p$i[0][1][k]", "x")
+                            }
+                        }
+                    refused { decode(input { shared }) }
+                    shouldNotThrowAny { decode(input { list(5_000) }) }
+                }
+            }
+
+            it("takes what a search read before it stopped as input") {
+                val members = List<Any?>(150_000) { Undefined() } + "z"
+                val small = list(10)
+                val input = LinkedHashMap<String, Any?>()
+                for (use in listOf("p", "q")) {
+                    input[use] = small
+                    input["$use[k]"] = "x"
+                }
+                input["a"] = Iterable { members.iterator() }
+                input["a[0][k]"] = "x"
+                shouldNotThrowAny { decode(input) }
+            }
+
             it("does not take what decode reads again for a repeated container") {
                 // Only a list with gaps is read at each merge here. No container is in two places.
                 val gaps = List<Any?>(20_000) { if (it < 900) "v$it" else Undefined() }

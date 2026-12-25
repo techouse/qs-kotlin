@@ -121,9 +121,11 @@ internal class MergeBudget {
     private var returned: MutableSet<Any>? = null
     // Unwalked containers whose members decode recorded where it read them.
     private var read: MutableSet<Any>? = null
-    // Container values already noted for a map that is also iterable (not IterableValuesMap), so
-    // reading the same value once from its iterator does not look repeated.
+    // Containers already noted that an unwalked source yields once more: the values of a map
+    // that is also iterable (not IterableValuesMap), and what a search that stopped early read.
     private var mapValues: IdentityHashMap<Any, IdentityHashMap<Any, Int>>? = null
+    // Unwalked containers that a search began to read, and stopped early.
+    private var searched: MutableSet<Any>? = null
     // The entries counted as input for each unwalked map or collection that decode read.
     private var readEntries: IdentityHashMap<Any, Int>? = null
     // The containers of the input by the copy decode made of each.
@@ -264,6 +266,18 @@ internal class MergeBudget {
         val read = read ?: newIdentitySet().also { read = it }
         // Reading a container again adds nothing.
         if (read.add(source)) members.forEach { noteIterated(source, it) }
+    }
+
+    /**
+     * Records the first [members] of [source], where a search stopped. The rest is recorded once
+     * all of it is read, which yields these again.
+     */
+    fun noteFirst(source: Any, members: Collection<*>) {
+        if (!isUnwalked(source) || read?.contains(source) == true) return
+        val searched = searched ?: newIdentitySet().also { searched = it }
+        if (!searched.add(source)) return
+        members.forEach { noteIterated(source, it) }
+        members.forEach { noteMapValue(source, it) }
     }
 
     /** The entries of the input that [container], of [size] entries, holds. */

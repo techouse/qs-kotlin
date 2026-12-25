@@ -1379,7 +1379,8 @@ internal object Utils {
         for (value in values) {
             if (value !is Map<*, *> && value !is Undefined) {
                 items.add(value)
-                budget?.spendRead(values, items)
+                budget?.noteFirst(values, items)
+                budget?.spend(values, items.size)
                 return null
             }
             items.add(value)
