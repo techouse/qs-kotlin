@@ -1,3 +1,7 @@
+## 2.0.2
+
+* [FIX] decoding throws `IndexOutOfBoundsException` when merging repeated references to one container visits too many entries (more than 100,000, or ten times the size of the input if that is more), whatever `throwOnLimitExceeded` says; input without a repeated container is not affected
+
 ## 2.0.1
 
 * [FIX] write `Double` and `Float` values like JavaScript `String(x)`, as Node `qs` does: `1e20` as `100000000000000000000`, `1e-6` as `0.000001`, `1e21` as `1e+21`, `1e-7` as `1e-7`, `2.0` as `2`, `-0.0` as `0`, and `NaN`/`Infinity` as in JavaScript; this applies to values, comma lists and keys, and no longer depends on the JDK's `Double.toString` (which is not always the shortest before JDK 19 or on Android)

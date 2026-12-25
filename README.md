@@ -953,6 +953,11 @@ preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsExcepti
 `allowEmptyLists = true`) remain valid even when `listLimit <= 0`. List parsing is disabled only
 when `parseLists = false`; the number of top-level parameters does not change it.
 
+Separately from `listLimit`, decoding throws `IndexOutOfBoundsException` when merging repeated
+references to one container (returned by a custom decoder or held by a `Map` input) visits too many
+entries: more than 100,000, or ten times the size of the input if that is more. This applies whatever
+`throwOnLimitExceeded` says. Input without a repeated container is not affected.
+
 > **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
 > delimiter over an earlier bare `=` so bracketed keys containing `=` remain addressable (for example,
 > `a=b[c]=d` decodes to `{"a=b": {"c": "d"}}`, `role=guest%5D=admin` to `{"role=guest]": "admin"}`).
