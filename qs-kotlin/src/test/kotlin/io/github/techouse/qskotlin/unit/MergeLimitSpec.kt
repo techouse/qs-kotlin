@@ -1259,6 +1259,32 @@ class MergeLimitSpec :
                 calls shouldBe 0
             }
 
+            it("merges a list that can only be iterated once") {
+                val items = listOf<Any?>("v1", "v2")
+                for ((query, expected) in
+                    listOf(
+                        "a[0]=x&a=L" to listOf("x", "v1", "v2"),
+                        "a=x&a=L" to listOf("x", "v1", "v2"),
+                        "a[1]=x&a=L" to listOf("v1", "x", "v2"),
+                        "a=L&a[0]=x" to listOf("v1", "v2", "x"),
+                    )) {
+                    var iterations = 0
+                    val once =
+                        object : AbstractList<Any?>() {
+                            override val size: Int
+                                get() = items.size
+
+                            override fun get(index: Int): Any? = items[index]
+
+                            override fun iterator(): Iterator<Any?> {
+                                check(++iterations == 1) { "iterated twice" }
+                                return items.iterator()
+                            }
+                        }
+                    withClue(query) { decode(query, cached("L" to once))["a"] shouldBe expected }
+                }
+            }
+
             it("does not compare or hash the members of a set to count") {
                 val member = Counted()
                 val set = linkedSetOf<Any?>(member)
