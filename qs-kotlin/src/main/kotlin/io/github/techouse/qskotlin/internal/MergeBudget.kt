@@ -181,12 +181,11 @@ internal class MergeBudget {
 
     /**
      * Counts [entries] that decode read from [container] as input, if [measure] would not count it:
-     * a map or collection of the caller's is not asked for its size. Reading it again adds nothing,
-     * but reading more of it does.
+     * a map or collection of the caller's is not asked for its size, and a lazy iterable has none.
+     * Reading it again adds nothing, but reading more of it does.
      */
     fun countInput(container: Any?, entries: Int) {
-        if (container !is Map<*, *> && container !is Collection<*>) return
-        if (!isUnwalked(container)) return
+        if (container == null || !isUnwalked(container)) return
         val readEntries = readEntries ?: IdentityHashMap<Any, Int>().also { readEntries = it }
         val before = readEntries[container] ?: 0
         if (entries > before) {

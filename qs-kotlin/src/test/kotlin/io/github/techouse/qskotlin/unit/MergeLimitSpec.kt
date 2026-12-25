@@ -816,6 +816,22 @@ class MergeLimitSpec :
             }
 
             // The limit is ten times the input, so the message tells how large the input was taken.
+            // Read once, its 200,000 entries are 200,000 of the input, so they may be visited.
+            it("takes what it reads of a lazy value as input") {
+                val texts = List(200_000) { "v$it" }
+                val lazy = Iterable { texts.iterator() }
+                val twice = listOf("t")
+                for (shape in
+                    listOf(
+                        mapOf("p" to "a", "[p]" to lazy),
+                        mapOf("p" to listOf("a"), "[p]" to lazy),
+                        mapOf("p" to lazy, "p[k]" to "a"),
+                    )) {
+                    decode(mapOf("x" to twice, "y" to twice) + shape) // no throw
+                }
+                decode("x=T&y=T&p=V&p=a", cached("T" to twice, "V" to lazy)) // no throw
+            }
+
             it("takes the caller's own containers to be as large as plain ones") {
                 val shared = list(1000)
                 val items = list(20_000)
