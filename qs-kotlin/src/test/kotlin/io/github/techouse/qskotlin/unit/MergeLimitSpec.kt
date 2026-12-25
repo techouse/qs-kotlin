@@ -185,6 +185,16 @@ class MergeLimitSpec :
                     "Merge limit exceeded. Only 100000 entries may be visited when a container is used in several places."
             }
 
+            it("counts the gaps of a list that a value turns into a map") {
+                val gaps: List<Any?> = List(10_000) { if (it < 20) "v$it" else Undefined() }
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 2_000) {
+                    input["p$i"] = gaps
+                    input["[p$i]"] = "x"
+                }
+                refused { decode(input) }
+            }
+
             it("returns at 100,000 entries and throws at one more") {
                 val query = times(99) { "a=L" } + "&a=M"
                 shouldNotThrowAny { decode(query, cached("L" to list(1000), "M" to list(1000))) }

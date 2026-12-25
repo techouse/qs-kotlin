@@ -300,7 +300,9 @@ internal class MergeBudget {
      */
     fun appended(target: List<*>, result: Any, listLimit: Int) {
         if (result !== target) {
-            copyOf(target, if (result is Map<*, *>) result.values else result as List<*>, result)
+            // A list turned into a map is read in full, gaps included.
+            if (result is Map<*, *>) copyOf(target, result.values, result, target.size)
+            else copyOf(target, result as List<*>, result)
         } else if (target.size > listLimit) {
             spend(target, target.size)
         }
