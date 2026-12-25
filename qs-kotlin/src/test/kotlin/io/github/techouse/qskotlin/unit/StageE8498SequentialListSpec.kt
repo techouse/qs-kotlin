@@ -678,6 +678,21 @@ class StageE8498SequentialListSpec :
                 }
             }
 
+            it("reads single selected indices of a LinkedList of any size") {
+                for (n in listOf(1, 16, 17, 10_000)) {
+                    val linked = LinkedList<Any?>().apply { repeat(n) { add("v$it") } }
+                    for (indices in listOf(listOf(0), listOf(n - 1), listOf(n - 1, 0, n / 2, n))) {
+                        val opts =
+                            EncodeOptions(
+                                encode = false,
+                                filter = IterableFilter(listOf<Any>("k") + indices),
+                            )
+                        encode(mapOf("k" to linked), opts) shouldBe
+                            encode(mapOf("k" to ArrayList<Any?>(linked)), opts)
+                    }
+                }
+            }
+
             it("preserves sparse IterableFilter index selection order on sequential lists") {
                 val backing =
                     LinkedList<Any?>().apply {

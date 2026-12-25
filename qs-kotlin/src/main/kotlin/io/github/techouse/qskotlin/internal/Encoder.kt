@@ -486,7 +486,10 @@ internal object Encoder {
      */
     private class LinkedListReader(private val source: LinkedList<*>) : AbstractList<Any?>() {
         private val block = maxOf(MIN_LINKED_LIST_BLOCK, sqrt(source.size.toDouble()).toInt())
-        private val iterators = arrayOfNulls<ListIterator<*>>(source.size / block + 1)
+        private val slotCount = source.size / block + 1
+        private var firstSlot = -1
+        private var firstIterator: ListIterator<*>? = null
+        private var iterators: Array<ListIterator<*>?>? = null
         private var changed = false
 
         override val size: Int
@@ -506,12 +509,35 @@ internal object Encoder {
         private fun read(index: Int): Any? {
             val slot = index / block
             // Past the size at the start: the list has grown.
-            if (slot >= iterators.size) return source[index]
-            val iterator =
-                iterators[slot] ?: source.listIterator(slot * block).also { iterators[slot] = it }
-            while (iterator.nextIndex() > index) iterator.previous()
-            while (iterator.nextIndex() < index) iterator.next()
+            if (slot >= slotCount) return source[index]
+            val iterator = iteratorFor(slot, index)
+            while (iterator.nextIndex() > index) {
+                val _ = iterator.previous()
+            }
+            while (iterator.nextIndex() < index) {
+                val _ = iterator.next()
+            }
             return iterator.next()
+        }
+
+        private fun iteratorFor(slot: Int, index: Int): ListIterator<*> {
+            val table = iterators
+            if (table != null) {
+                return table[slot] ?: source.listIterator(index).also { table[slot] = it }
+            }
+            val first = firstIterator
+            if (first == null) {
+                return source.listIterator(index).also {
+                    firstSlot = slot
+                    firstIterator = it
+                }
+            }
+            if (slot == firstSlot) return first
+            val created = arrayOfNulls<ListIterator<*>>(slotCount)
+            created[firstSlot] = first
+            iterators = created
+            firstIterator = null
+            return source.listIterator(index).also { created[slot] = it }
         }
     }
 
@@ -990,7 +1016,7 @@ internal object Encoder {
             return
         }
         if (context.filter is IterableFilter) {
-            frame.iterableList = LinkedListReader(list)
+            if (list.size > MIN_LINKED_LIST_BLOCK) frame.iterableList = LinkedListReader(list)
         } else if (context.sort == null) {
             frame.iterableList = LinkedListCursor(list)
         } else if (
@@ -1003,7 +1029,7 @@ internal object Encoder {
             // user callbacks are configured; dropped before descending into any non-inert child
             // that could run user code.
             frame.iterableList = list.toList()
-        } else {
+        } else if (list.size > MIN_LINKED_LIST_BLOCK) {
             frame.iterableList = LinkedListReader(list)
         }
     }
@@ -1020,7 +1046,9 @@ internal object Encoder {
                     !isStandardCharset(context.charset) ||
                     !isInertEncodeValue(value))
         ) {
-            frame.iterableList = LinkedListReader(frame.obj as LinkedList<*>)
+            val source = frame.obj as LinkedList<*>
+            frame.iterableList =
+                if (source.size > MIN_LINKED_LIST_BLOCK) LinkedListReader(source) else null
         }
     }
 
