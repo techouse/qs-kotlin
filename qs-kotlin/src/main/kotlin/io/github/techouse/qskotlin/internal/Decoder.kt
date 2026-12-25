@@ -374,10 +374,12 @@ internal object Decoder {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    iterable.map {
-                                        budget?.noteFrom(iterable, it)
-                                        Utils.copyInputValue(it, copyState)
-                                    }
+                                    iterable
+                                        .map {
+                                            budget?.noteFrom(iterable, it)
+                                            Utils.copyInputValue(it, copyState)
+                                        }
+                                        .also { budget?.countInput(iterable, it.size) }
                                 } else {
                                     leaf
                                 }

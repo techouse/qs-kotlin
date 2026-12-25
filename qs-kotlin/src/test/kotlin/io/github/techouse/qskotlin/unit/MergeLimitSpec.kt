@@ -65,6 +65,30 @@ private class OwnSet(private val items: List<Any?>) : AbstractSet<Any?>() {
     override fun equals(other: Any?): Boolean = this === other
 }
 
+// Reading it works, asking how large it is does not.
+private class UnsizedSet(private val items: List<Any?>) : AbstractSet<Any?>() {
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+
+    override fun hashCode(): Int = System.identityHashCode(this)
+
+    override fun equals(other: Any?): Boolean = this === other
+}
+
+private class SizeCounting(private val items: List<Any?>) : AbstractCollection<Any?>() {
+    var asked = 0
+
+    override val size: Int
+        get() {
+            asked++
+            return items.size
+        }
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+}
+
 private class Lazy(private val items: List<Any?>) : Iterable<Any?> {
     override fun iterator(): Iterator<Any?> = items.iterator()
 }
@@ -537,6 +561,111 @@ class MergeLimitSpec :
                 }
                 shouldNotThrowAny { decode(input(50)) }
                 refused { decode(input(150)) }
+            }
+
+            // Only counting would ask for it here: the collections are never read or merged.
+            it("does not ask a caller's collection for its size only to count it") {
+                val own = SizeCounting(listOf("u", "v"))
+                var asked = 0
+                // A view of the JDK over a map of the caller's own type.
+                val view =
+                    java.util.Collections.newSetFromMap(
+                        object : java.util.HashMap<Any?, Boolean>() {
+                            override val size: Int
+                                get() {
+                                    asked++
+                                    return super.size
+                                }
+                        },
+                    )
+                view.add("u")
+                val shared = list(1000)
+                val input = LinkedHashMap<String, Any?>()
+                input["big"] = list(20_000)
+                input["own"] = own
+                input["view"] = view
+                for (i in 0 until 101) {
+                    input["p$i"] = shared
+                    input["p$i[k]"] = "x"
+                }
+                asked = 0
+                decode(input)
+                own.asked shouldBe 0
+                asked shouldBe 0
+            }
+
+            it("walks below a set member without asking for a size") {
+                val member = OwnSet(listOf(UnsizedSet(listOf("v"))))
+                val input =
+                    linkedMapOf<String, Any?>(
+                        "a" to linkedSetOf<Any?>(member),
+                        "[a]" to "x",
+                        "a[k]" to "y",
+                    )
+                shouldNotThrowAny { decode(input) }
+            }
+
+            it("counts what the walk below a set member reads") {
+                val member = OwnSet(listOf(OwnSet(list(1000))))
+                fun input(uses: Int): Map<String, Any?> {
+                    val input = LinkedHashMap<String, Any?>()
+                    for (i in 0 until uses) {
+                        input["p$i"] = linkedSetOf<Any?>(member)
+                        input["[p$i]"] = "x"
+                        input["p$i[k]"] = "y"
+                    }
+                    return input
+                }
+                shouldNotThrowAny { decode(input(50)) }
+                refused { decode(input(150)) }
+            }
+
+            // 150 uses of a shared list of 1,000 are over the floor and need the larger input.
+            it("counts what it read of the caller's own collection as input") {
+                val shared = list(1000)
+                fun input(first: Any?): Map<String, Any?> {
+                    val input = LinkedHashMap<String, Any?>()
+                    input["big"] = first
+                    for (i in 0 until 150) {
+                        input["p$i"] = shared
+                        input["p$i[k]"] = "x"
+                    }
+                    return input
+                }
+                shouldNotThrowAny { decode(input(OwnList(list(40_000)))) }
+                shouldNotThrowAny { decode(input(OwnMap(map(40_000)))) }
+                refused { decode(input("x")) }
+            }
+
+            // The limit is ten times the input, so the message tells how large the input was taken.
+            it("takes the caller's own containers to be as large as plain ones") {
+                val shared = list(1000)
+                val items = list(20_000)
+                fun input(key: String, first: Any?): Map<String, Any?> {
+                    val input = LinkedHashMap<String, Any?>()
+                    input[key] = first
+                    for (i in 0 until 400) {
+                        input["p$i"] = shared
+                        input["p$i[k]"] = "x"
+                    }
+                    return input
+                }
+                fun message(input: Map<String, Any?>): String? =
+                    shouldThrow<IndexOutOfBoundsException> { decode(input) }.message
+
+                message(OwnMap(input("a", items))) shouldBe message(input("a", items))
+                message(input("a[]", OwnSet(items))) shouldBe
+                    message(input("a[]", LinkedHashSet(items)))
+            }
+
+            it("does not count a queue that is joined to a value as one entry") {
+                val queue = java.util.ArrayDeque<Any?>(list(20_000))
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 150) {
+                    input["p$i"] = queue
+                    input["[p$i]"] = "x"
+                }
+                shouldNotThrowAny { decode(input) }
             }
 
             it("notices a set that is met again inside new containers") {

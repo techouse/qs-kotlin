@@ -670,6 +670,7 @@ internal object Utils {
             budget?.addInput(key.length)
             unwalked?.note(v)
         }
+        unwalked?.countInput(input, entries.size)
         budget?.note(input)
 
         if (coercedKeys.isEmpty()) {
@@ -755,10 +756,13 @@ internal object Utils {
             when (val task = queue.removeFirst()) {
                 is CopyTask.MapTask -> {
                     val unwalked = state.budget?.takeIf { isUnwalked(task.source) }
+                    var entries = 0
                     for ((k, v) in task.source) {
+                        entries++
                         unwalked?.note(v)
                         task.target[k] = scheduleContainer(v)
                     }
+                    unwalked?.countInput(task.source, entries)
                     copyMapMetadata(task.source, task.target)
                 }
 
@@ -768,6 +772,7 @@ internal object Utils {
                         unwalked?.note(item)
                         task.target.add(scheduleContainer(item))
                     }
+                    unwalked?.countInput(task.source, task.target.size)
                 }
             }
         }
@@ -2202,13 +2207,15 @@ internal object Utils {
                         if (currentSource is List<*>) {
                             val definedIndices = ArrayList<Int>(currentSource.size)
                             val definedKeys = ArrayList<String>(currentSource.size)
+                            var read = 0
                             for (i in currentSource.indices) {
+                                read++
                                 if (currentSource[i] !is Undefined) {
                                     definedIndices.add(i)
                                     definedKeys.add(i.toString())
                                 }
                             }
-                            budget?.spend(currentSource, currentSource.size)
+                            budget?.spend(currentSource, read)
                             val targetIsOverflow = isOverflow(currentTarget)
                             val targetIsConflict = !targetIsOverflow && isConflict(currentTarget)
                             val keyCheckMap: Map<*, *>? =
@@ -3361,7 +3368,13 @@ internal object Utils {
         CYCLIC,
     }
 
-    private class SetMemberFrame(val node: Any, val children: Iterator<Any?>) {
+    private class SetMemberFrame(
+        val node: Any,
+        val children: Iterator<Any?>,
+        // A container of the caller's is counted by what the walk read of it.
+        val countsWhenRead: Boolean,
+    ) {
+        var read = 0
         var reachesCycle = false
     }
 
@@ -3425,12 +3438,16 @@ internal object Utils {
                 val node = resolveReplacement(value, copyState) ?: return
                 if (visits[node] == null) {
                     val children = children(node) ?: return
-                    budget?.spend(
-                        node,
-                        if (node is MergedSet) node.mergeCandidates().size else sizeOf(node),
-                    )
+                    // Only the walk reads here, so it does not ask a caller's type for its size.
+                    val countsWhenRead = budget != null && node !is MergedSet && isUnwalked(node)
+                    if (!countsWhenRead) {
+                        budget?.spend(
+                            node,
+                            if (node is MergedSet) node.mergeCandidates().size else sizeOf(node),
+                        )
+                    }
                     visits[node] = SetMemberVisit.ACTIVE
-                    stack.addLast(SetMemberFrame(node, children))
+                    stack.addLast(SetMemberFrame(node, children, countsWhenRead))
                 } else if (visits[node] != SetMemberVisit.ACYCLIC) {
                     visits[node] = SetMemberVisit.CYCLIC
                     stack.lastOrNull()?.reachesCycle = true
@@ -3441,10 +3458,15 @@ internal object Utils {
             while (stack.isNotEmpty()) {
                 val frame = stack.last()
                 if (frame.children.hasNext()) {
+                    frame.read++
                     enter(frame.children.next())
                 } else {
                     stack.removeLast()
                     val node = frame.node
+                    if (frame.countsWhenRead) {
+                        // A map yields its keys and its values.
+                        budget?.spend(node, if (node is Map<*, *>) frame.read / 2 else frame.read)
+                    }
                     if (frame.reachesCycle) {
                         visits[node] = SetMemberVisit.CYCLIC
                         stack.lastOrNull()?.reachesCycle = true
@@ -3660,7 +3682,9 @@ internal object Utils {
             // it.
             val read: Collection<Any?>? =
                 if (budget != null && b is Iterable<*>) {
-                    val kept = if (b is Collection<*> && !isUnwalked(b)) b else b.toList()
+                    val kept =
+                        if (b is Collection<*> && !isUnwalked(b)) b
+                        else ArrayList<Any?>().apply { for (item in b) add(item) }
                     kept.also { budget.spendRead(b, it) }
                 } else {
                     null

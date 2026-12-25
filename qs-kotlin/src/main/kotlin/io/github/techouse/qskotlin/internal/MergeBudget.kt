@@ -17,6 +17,8 @@ private val VIEW_TYPES =
         "java.util.Collections\$Synchronized",
         "java.util.Collections\$Checked",
         "java.util.Collections\$AsLIFOQueue",
+        "java.util.Collections\$SetFromMap",
+        "java.util.Collections\$SequencedSetFromMap",
         "java.util.AbstractList\$",
         "java.util.AbstractMap\$",
         "java.util.Reverse",
@@ -43,9 +45,10 @@ internal fun sizeOf(value: Any): Int =
     }
 
 /**
- * Whether [MergeBudget] leaves the members of [value] unread until decode reads them itself. That
- * is a lazy iterable, a container type of the caller's, or a view of the JDK or the Kotlin library,
- * which may read one of those: reading them runs the caller's code and may only be possible once.
+ * Whether [MergeBudget] leaves [value] alone until decode reads it itself. That is a lazy iterable,
+ * a container type of the caller's, or a view of the JDK or the Kotlin library, which may read one
+ * of those: reading them, or asking their size, runs the caller's code and may only be possible
+ * once.
  */
 internal fun isUnwalked(value: Any?): Boolean {
     if (value !is Map<*, *> && value !is Iterable<*>) return false
@@ -94,6 +97,8 @@ internal class MergeBudget {
     private var returned: MutableSet<Any>? = null
     // Unwalked containers whose members decode recorded where it read them.
     private var read: MutableSet<Any>? = null
+    // The entries counted as input for each unwalked map or collection that decode read.
+    private var readEntries: IdentityHashMap<Any, Int>? = null
     // The containers of the input by the copy decode made of each.
     private var originals: IdentityHashMap<Any, Any>? = null
     // How many entries of the input each container built by decode holds.
@@ -162,6 +167,22 @@ internal class MergeBudget {
         if (source != null && isUnwalked(source) && read?.contains(source) != true) note(member)
     }
 
+    /**
+     * Counts [entries] that decode read from [container] as input, if [measure] would not count it:
+     * a map or collection of the caller's is not asked for its size. Reading it again adds nothing,
+     * but reading more of it does.
+     */
+    fun countInput(container: Any?, entries: Int) {
+        if (container !is Map<*, *> && container !is Collection<*>) return
+        if (!isUnwalked(container)) return
+        val readEntries = readEntries ?: IdentityHashMap<Any, Int>().also { readEntries = it }
+        val before = readEntries[container] ?: 0
+        if (entries > before) {
+            readEntries[container] = entries
+            inputSize += entries - before
+        }
+    }
+
     /** Records the [members] read from [source], if [measure] would not read them itself. */
     fun noteMembers(source: Any?, members: Collection<*>) {
         if (source == null || !isUnwalked(source)) return
@@ -196,6 +217,7 @@ internal class MergeBudget {
 
     /** Counts one read, copy or scan of all [size] entries of [container]. */
     fun spend(container: Any?, size: Int) {
+        countInput(container, size)
         spend(held(container, size).toLong())
     }
 
@@ -210,6 +232,7 @@ internal class MergeBudget {
      */
     fun spendRead(source: Any, members: Collection<*>, read: Int = members.size): Int {
         noteMembers(source, members)
+        countInput(source, read)
         spend(held(source, read).toLong())
         return held(source, members.size)
     }
@@ -393,17 +416,17 @@ internal class MergeBudget {
     }
 
     private fun measure(container: Any) {
-        // A lazy iterable has no size here: its items are recorded where decode reads them.
-        inputSize +=
-            when (container) {
-                is Map<*, *> -> container.size
-                is Collection<*> -> container.size
-                else -> return
-            }
+        // One of these is counted, and its members recorded, where decode reads it.
         if (isUnwalked(container)) return
         when (container) {
-            is Map<*, *> -> container.values.forEach(::note)
-            is Collection<*> -> container.forEach(::note)
+            is Map<*, *> -> {
+                inputSize += container.size
+                container.values.forEach(::note)
+            }
+            is Collection<*> -> {
+                inputSize += container.size
+                container.forEach(::note)
+            }
         }
     }
 }

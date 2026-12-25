@@ -58,6 +58,28 @@ class MergeBudgetSpec :
                 budget.held(target, target.size) shouldBe 10
             }
 
+            it("takes as input the most that was read of a container of the caller's") {
+                val budget = MergeBudget()
+                val member = arrayListOf<Any?>("x")
+                budget.note(member)
+                budget.note(member)
+                val own =
+                    object : AbstractList<Any?>() {
+                        override val size: Int
+                            get() = 20_000
+
+                        override fun get(index: Int): Any = "v"
+                    }
+
+                budget.spend(own, 100)
+                budget.spend(own, 20_000)
+                budget.spend(own, 20_000)
+
+                // Ten times 20,000 and the one entry of the member, less the 40,100 counted above.
+                shouldNotThrowAny { budget.spend(Any(), 159_910) }
+                shouldThrow<IndexOutOfBoundsException> { budget.spend(Any(), 1) }
+            }
+
             it("throws once a container that was met twice is over the limit") {
                 val budget = MergeBudget()
                 val member = arrayListOf<Any?>("x")
