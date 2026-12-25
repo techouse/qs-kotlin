@@ -1370,14 +1370,20 @@ class MergeLimitSpec :
                 val values = list(200_000)
                 val deep = options.copy(depth = 100, listLimit = 10_000_000)
                 // A copy for each segment would take more than 80 MB.
-                val map =
-                    linkedMapOf<String, Any?>("a" + "[]".repeat(100) to values, "b" to values)
+                val map = linkedMapOf<String, Any?>("a" + "[]".repeat(100) to values, "b" to values)
                 (allocatedBy { decode(map, deep) } < 30_000_000) shouldBe true
                 // The list a repeated key is combined into is not copied either.
                 val withList = cached("L" to values, "k" to "a" + "[]".repeat(100), base = deep)
                 val query = "k=L&k=L"
                 (allocatedBy { decode(query, withList) } < 30_000_000) shouldBe true
                 (decode(query, withList)["a"] as List<*>).size shouldBe 400_000
+            }
+
+            it("wraps an empty list again for empty bracket segments under a negative list limit") {
+                // Each step from a list past the limit makes a map, which the next one wraps.
+                val negative = DecodeOptions(allowEmptyLists = true, listLimit = -1)
+                decode("a[][][]", negative) shouldBe
+                    mapOf("a" to mapOf("0" to emptyMap<String, Any?>()))
             }
 
             it("does not compare or hash the members of a set to count") {

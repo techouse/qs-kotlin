@@ -378,9 +378,12 @@ internal object Decoder {
                             mutableListOf<Any?>().also { budget?.built(it, 0) }
 
                         Utils.isOverflow(leaf) -> leaf
-                        // A list made for this key, by the last `[]` step or by combining a repeated
-                        // key, is nobody else's: another `[]` step takes it as it is.
-                        leaf != null && (leaf === made || budget?.isCombined(leaf) == true) -> leaf
+                        // A list made for this key, by the last `[]` step or by combining a
+                        // repeated key, is nobody else's: another `[]` step takes it as it is,
+                        // unless combining it would make it into a map.
+                        leaf is List<*> &&
+                            leaf.size <= options.listLimit &&
+                            (leaf === made || budget?.isCombined(leaf) == true) -> leaf
                         else -> {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
