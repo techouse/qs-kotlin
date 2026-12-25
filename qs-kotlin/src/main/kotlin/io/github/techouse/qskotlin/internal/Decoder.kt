@@ -189,11 +189,10 @@ internal object Decoder {
         }
 
         var reading = 0
-        budget?.unreadInput = { inputSizeFrom(parts, reading, options.comma) }
+        budget?.unreadInput = { inputSizeFrom(parts, reading, skipIndex, options.comma) }
 
         for (i in parts.indices) {
             if (i == skipIndex) continue
-            reading = i
 
             val part = parts[i]
             val pos = keyEnd(part)
@@ -236,7 +235,11 @@ internal object Decoder {
                     else budget.addValue(value)
                 }
             }
+            // This part is in the input size from here on, its key before anything is combined.
+            reading = i + 1
             if (key.isEmpty()) continue
+            val existing = obj.containsKey(key)
+            if (!existing) budget?.addInput(key.length)
 
             if (
                 !Utils.isFalsyPrimitiveForMerge(value) &&
@@ -272,8 +275,6 @@ internal object Decoder {
                 }
             }
 
-            val existing = obj.containsKey(key)
-            if (!existing) budget?.addInput(key.length)
             when {
                 existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
                     obj[key] =
@@ -309,12 +310,19 @@ internal object Decoder {
 
     /**
      * The input the parts from [from] on hold at least: the lengths of their distinct keys, as
-     * written, and one value for each, or one for each comma item.
+     * written, and one value for each, or one for each comma item. The part at [skipIndex] is the
+     * charset sentinel, which is no input.
      */
-    private fun inputSizeFrom(parts: List<String>, from: Int, comma: Boolean): Long {
+    private fun inputSizeFrom(
+        parts: List<String>,
+        from: Int,
+        skipIndex: Int,
+        comma: Boolean,
+    ): Long {
         val keys = HashSet<String>()
         var size = 0L
         for (i in from until parts.size) {
+            if (i == skipIndex) continue
             val part = parts[i]
             val end = keyEnd(part)
             val key = if (end == -1) part else part.take(end)

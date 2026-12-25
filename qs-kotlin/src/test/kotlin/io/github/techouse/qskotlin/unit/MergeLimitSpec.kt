@@ -195,6 +195,40 @@ class MergeLimitSpec :
                 refused { decode(input) }
             }
 
+            it("takes the key as input before its comma list is split") {
+                val values = list(1000)
+                val long = "k".repeat(20_000)
+                val query = times(100) { "a=L" } + "&bigk=" + List(25) { "x" }.joinToString(",")
+                val decoder = Decoder { value, _, kind ->
+                    when {
+                        kind?.name == "KEY" && value == "bigk" -> long
+                        kind?.name == "VALUE" && value == "L" -> values
+                        else -> value
+                    }
+                }
+                val comma = options.copy(comma = true, listLimit = 20, decoder = decoder)
+                shouldNotThrowAny { decode(query, comma) }
+            }
+
+            it("counts the values of the part being combined once") {
+                // With its 5,000 values counted twice the query would be let through.
+                val query = times(100) { "a=L" } + "&a=" + List(5_000) { "x" }.joinToString(",")
+                val comma = options.copy(comma = true, listLimit = 1_000_000)
+                refused { decode(query, cached("L" to list(1000), base = comma)) }
+            }
+
+            it("does not take the charset sentinel as input wherever it stands") {
+                val sentinel = "utf8=" + "1,".repeat(20_000) + "1"
+                val uses = times(150) { "a=L" }
+                val with =
+                    cached(
+                        "L" to list(1000),
+                        base = options.copy(charsetSentinel = true, comma = true),
+                    )
+                refused { decode("$sentinel&$uses", with) }
+                refused { decode("$uses&$sentinel", with) }
+            }
+
             it("returns at 100,000 entries and throws at one more") {
                 val query = times(99) { "a=L" } + "&a=M"
                 shouldNotThrowAny { decode(query, cached("L" to list(1000), "M" to list(1000))) }
