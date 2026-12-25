@@ -457,6 +457,41 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("are counted when a lazy target is read to merge by position") {
+                val maps = List(1_000) { mapOf("k" to it) }
+                val one = listOf(mapOf("k" to "x"))
+                fun input(target: Any, source: Any, uses: Int) =
+                    (0 until uses).associate<Int, String, Any> { "p$it" to target } +
+                        (0 until uses).associate { "[p$it]" to source }
+
+                for (source in listOf<Any>(one, LinkedHashSet(one))) {
+                    val lazy = Iterable { maps.iterator() }
+                    decode(input(lazy, source, 30)) // no throw
+                    shouldThrow<IndexOutOfBoundsException> { decode(input(lazy, source, 150)) }
+                }
+                // Read up to the text, although the target is then joined as one entry.
+                val mixed = maps + "v"
+                val lazy = Iterable { mixed.iterator() }
+                decode(input(lazy, one, 50)) // no throw
+                shouldThrow<IndexOutOfBoundsException> { decode(input(lazy, one, 150)) }
+            }
+
+            // Read once, its 200,000 entries are 200,000 of the input, so they may be visited.
+            it("take what is read of a lazy target as input") {
+                val twice = listOf("t")
+                for (tail in listOf(emptyList(), listOf("v"))) {
+                    val lazy = Iterable { (List(200_000) { mapOf("k" to it) } + tail).iterator() }
+                    decode(
+                        mapOf(
+                            "x" to twice,
+                            "y" to twice,
+                            "p" to lazy,
+                            "[p]" to listOf(mapOf("k" to "x")),
+                        ),
+                    ) // no throw
+                }
+            }
+
             it("are counted without comparing the members of a merged set") {
                 fun reads(merges: Int): Int {
                     var reads = 0

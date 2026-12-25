@@ -289,9 +289,9 @@ class MergeBudgetInternalSpec :
                 val budget = Utils.MergeBudget()
                 val iterable = Iterable { listOf("v").iterator() }
 
-                budget.consume(iterable, listOf("v"))
+                budget.consume(iterable, 1)
                 budget.shared shouldBe false
-                budget.consume(iterable, listOf("v"))
+                budget.consume(iterable, 1)
                 budget.shared shouldBe true
             }
         }

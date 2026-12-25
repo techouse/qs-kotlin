@@ -410,10 +410,10 @@ internal object Utils {
                 else -> 1
             }
 
-        /** Records the [items] decode read from [source], if it is a lazy iterable. */
-        fun consume(source: Any?, items: Collection<*>) {
+        /** Records the [count] entries decode read from [source], if it is a lazy iterable. */
+        fun consume(source: Any?, count: Int) {
             if (source == null || !isLazyIterable(source)) return
-            if (firstRead(source)) inputSize += items.size else shared = true
+            if (firstRead(source)) inputSize += count else shared = true
         }
 
         /** Records the [items] decode read from [source], a collection that [isUnwalked]. */
@@ -434,6 +434,12 @@ internal object Utils {
         /** Counts reading, copying or scanning every entry of [value]; a value is one entry. */
         fun spend(value: Any?) {
             visited += entries(value)
+            if (visited > limit) check()
+        }
+
+        /** Counts reading [count] entries that no container may hold: dropped ones too. */
+        fun spendEntries(count: Int) {
+            visited += count
             if (visited > limit) check()
         }
 
@@ -1623,19 +1629,25 @@ internal object Utils {
         return widened
     }
 
-    /** [budget], if given, counts each entry this reads of [values] when it is no list. */
+    /** [budget], if given, counts what this reads of [values] when it is no list. */
     private fun positionalMembers(values: Iterable<*>, budget: MergeBudget? = null): List<*>? {
         if (values is SingleSlotList) return values.takeIf { it.element is Map<*, *> }
         if (values is SparseList) return values.takeIf { it.allSlots { item -> item is Map<*, *> } }
         if (values is List<*>)
             return values.takeIf { it.all { item -> item is Map<*, *> || item is Undefined } }
         val items = ArrayList<Any?>()
+        var positional = true
         for (value in values) {
-            budget?.spend(null)
-            if (value !is Map<*, *> && value !is Undefined) return null
             items.add(value)
+            if (value !is Map<*, *> && value !is Undefined) {
+                positional = false
+                break
+            }
         }
-        return items
+        // What was read counts, the member that ended the search included.
+        budget?.consume(values, items.size)
+        budget?.spendEntries(items.size)
+        return if (positional) items else null
     }
 
     private fun hasUndefinedHoles(list: List<*>): Boolean =
@@ -2336,7 +2348,7 @@ internal object Utils {
 
         /** Counts a source or target that may only be measured after decode has read it. */
         fun spendRead(source: Any?, items: Collection<*>) {
-            budget?.consume(source, items)
+            budget?.consume(source, items.size)
             budget?.spend(items)
         }
 
@@ -2752,10 +2764,7 @@ internal object Utils {
                                 if (positionalMembers(sourceItems) != null) {
                                     positionalMembers(
                                         targetItems ?: targetValues,
-                                        budget.takeIf {
-                                            currentTarget !is Set<*> &&
-                                                currentTarget is Collection<*>
-                                        },
+                                        budget.takeIf { currentTarget !is Set<*> },
                                     )
                                 } else {
                                     null
@@ -2986,7 +2995,7 @@ internal object Utils {
                                 }
                             }
                             // The map is counted as a source, so these items are input.
-                            budget?.consume(currentSource, indexedSource.values)
+                            budget?.consume(currentSource, indexedSource.size)
                             frame.source = indexedSource
                             return
                         }

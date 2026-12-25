@@ -210,7 +210,7 @@ internal object Decoder {
         val items = copyByReading(value)
         // A map that is also iterable was noted whole, members included.
         if (budget != null && Utils.isLazyIterable(value)) {
-            budget.consume(value, items)
+            budget.consume(value, items.size)
             items.forEach { budget.note(it) }
         }
         return items
@@ -706,7 +706,7 @@ internal object Decoder {
                                                 copyState,
                                             )
                                         }
-                                        .also { budget?.consume(leaf, it) }
+                                        .also { budget?.consume(leaf, it.size) }
                                 } else {
                                     leaf
                                 }
