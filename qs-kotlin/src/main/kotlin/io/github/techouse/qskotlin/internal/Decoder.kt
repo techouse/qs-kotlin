@@ -428,8 +428,14 @@ internal object Decoder {
         val values = QueryValues(options, budget, trackLog, parts.size)
         val obj = values.obj
         var reading = 0
+        var inputSizes: LongArray? = null
         budget?.unreadInput = {
-            inputSizeFrom(parts, reading, skipIndex, options.comma, ::keyEndOf)
+            val sizes =
+                inputSizes
+                    ?: inputSizesFrom(parts, skipIndex, options.comma, ::keyEndOf).also {
+                        inputSizes = it
+                    }
+            sizes[reading]
         }
 
         for (i in parts.indices) {
@@ -492,32 +498,31 @@ internal object Decoder {
     }
 
     /**
-     * The input the parts from [from] on hold at least: the lengths of the keys that no earlier
+     * The input that the parts from each index on hold: the lengths of the keys that no earlier
      * part has, as written, and one value for each part, or one for each comma item. The part at
      * [skipIndex] is the charset sentinel, which is no input. [keyEndOf] splits a part where
      * reading it would.
      */
-    private fun inputSizeFrom(
+    private fun inputSizesFrom(
         parts: List<String>,
-        from: Int,
         skipIndex: Int,
         comma: Boolean,
         keyEndOf: (Int) -> Int,
-    ): Long {
+    ): LongArray {
         val keys = HashSet<String>()
-        var size = 0L
+        val sizes = LongArray(parts.size + 1)
         for (i in parts.indices) {
             if (i == skipIndex) continue
             val part = parts[i]
             val end = keyEndOf(i)
             val key = if (end == -1) part else part.take(end)
-            val isNew = keys.add(key)
-            if (i < from) continue
-            if (isNew) size += key.length
-            size++
+            var size = 1
+            if (keys.add(key)) size += key.length
             if (comma && end != -1) size += (end + 1 until part.length).count { part[it] == ',' }
+            sizes[i] = size.toLong()
         }
-        return size
+        for (i in parts.indices.reversed()) sizes[i] += sizes[i + 1]
+        return sizes
     }
 
     /**

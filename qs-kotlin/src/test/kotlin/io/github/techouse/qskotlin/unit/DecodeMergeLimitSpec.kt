@@ -1500,6 +1500,29 @@ class DecodeMergeLimitSpec :
                 decode("k=1&$uses&" + repeat(30_000, "a"), options).size shouldBe 1_102
             }
 
+            it("takes a key as decoded once it is read, however often the limit is met") {
+                // The limit is met first with only half of the query's own input read, and again
+                // once a key that was decoded to a long one is.
+                val long = "z".repeat(30_000)
+                val shared = list(1_000)
+                val options =
+                    DecodeOptions(
+                        parameterLimit = 100_000,
+                        decoder = { value, _, kind ->
+                            when {
+                                kind == DecodeKind.KEY && value == "k" -> long
+                                value == "L" -> shared
+                                else -> value
+                            }
+                        },
+                    )
+                fun query(uses: Int) =
+                    repeat(120, "a=L") + "&k=1&" + repeat(uses, "a=L") + "&" + repeat(30_000, "x=1")
+
+                decode(query(300), options) // no throw
+                shouldThrow<IndexOutOfBoundsException> { decode(query(700), options) }
+            }
+
             it("measures every kind of container that it counts") {
                 // Eight distinct containers of 20,000 items and one small repeated map: counted
                 // without being measured, they would pass 100,000 with nothing large repeating.

@@ -349,8 +349,8 @@ internal object Utils {
         var commaInput: List<Pair<String, Any?>>? = null
         /**
          * The input the query holds further on: the lengths of its keys and its values. It is asked
-         * for only when about to throw, so that the limit does not depend on where they stand in
-         * the query.
+         * for whenever about to throw, so that the limit does not depend on where they stand in the
+         * query.
          */
         var unreadInput: (() -> Long)? = null
         private var inputSize: Long = 0
@@ -611,7 +611,6 @@ internal object Utils {
             limit = limitForInput()
             if (!shared || visited <= limit) return
             unreadInput?.let {
-                unreadInput = null
                 leastTextInput = textInput + it()
                 limit = limitForInput()
                 if (visited <= limit) return
