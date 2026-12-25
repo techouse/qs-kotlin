@@ -4,7 +4,9 @@ import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
@@ -492,6 +494,81 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("take the entries that are read and dropped as input too") {
+                val twice = listOf("t")
+                val holes = Iterable { List(200_000) { Undefined() }.iterator() }
+                val shapes =
+                    listOf<Map<String, Any>>(
+                        mapOf("p" to mapOf("k" to "v"), "[p]" to holes),
+                        mapOf("p" to "x", "[p]" to holes),
+                        mapOf("p" to holes, "p[k]" to "x"),
+                    )
+
+                for ((index, shape) in shapes.withIndex()) {
+                    withClue(index) {
+                        decode(mapOf("x" to twice, "y" to twice) + shape) // no throw
+                    }
+                }
+            }
+
+            it("count the entries that are read and dropped") {
+                val holes = List(1_000) { Undefined() }
+                val containers =
+                    listOf<() -> Any>(
+                        { Iterable { holes.iterator() } },
+                        { UnsizedSet(holes) },
+                        { UnsizedCollection(holes) },
+                    )
+                val shapes =
+                    listOf<(Int, Any) -> Map<String, Any>>(
+                        // into a map, into a value, and as the target of a map
+                        { i, own -> mapOf("p$i" to mapOf("k" to "v"), "[p$i]" to own) },
+                        { i, own -> mapOf("p$i" to "x", "[p$i]" to own) },
+                        { i, own -> mapOf("p$i" to own, "p$i[k]" to "x") },
+                    )
+
+                for (container in containers) {
+                    for ((index, shape) in shapes.withIndex()) {
+                        val own = container()
+                        fun input(uses: Int) =
+                            (0 until uses).map { shape(it, own) }.reduce { all, one -> all + one }
+
+                        withClue("$index ${own.javaClass.simpleName}") {
+                            decode(input(30)) // no throw
+                            shouldThrow<IndexOutOfBoundsException> { decode(input(150)) }
+                        }
+                    }
+                }
+            }
+
+            it("count what a set drops when a value joins it") {
+                val own = UnsizedSet(List(1_000) { Undefined() })
+                fun input(uses: Int) =
+                    (0 until uses).associate<Int, String, Any> { "p$it" to own } +
+                        (0 until uses).associate { "[p$it]" to "x" }
+
+                decode(input(30)) // no throw
+                shouldThrow<IndexOutOfBoundsException> { decode(input(150)) }
+            }
+
+            it("count what a map that can be read as a list drops") {
+                val map = MapReadAsList((0 until 1_000).associate { "k$it" to Undefined() })
+                val shapes =
+                    listOf<(Int) -> Map<String, Any>>(
+                        { i -> mapOf("p$i" to "x", "[p$i]" to map) },
+                        { i -> mapOf("p$i" to map, "p$i[k]" to "x") },
+                    )
+
+                for ((index, shape) in shapes.withIndex()) {
+                    fun input(uses: Int) =
+                        (0 until uses).map(shape).reduce { all, one -> all + one }
+
+                    withClue(index) {
+                        shouldThrow<IndexOutOfBoundsException> { decode(input(150)) }
+                    }
+                }
+            }
+
             it("are counted without comparing the members of a merged set") {
                 fun reads(merges: Int): Int {
                     var reads = 0
@@ -808,6 +885,12 @@ private class UnsizedCollection(private val items: List<Any?>) : AbstractCollect
         get() = throw UnsupportedOperationException("size")
 
     override fun iterator(): Iterator<Any?> = items.iterator()
+}
+
+// A map that decode can also read as a list of its values.
+private class MapReadAsList(private val inner: Map<String, Any?>) :
+    Map<String, Any?> by inner, Iterable<Any?> {
+    override fun iterator(): Iterator<Any?> = inner.values.iterator()
 }
 
 private fun list(size: Int): List<String> = List(size) { "v$it" }

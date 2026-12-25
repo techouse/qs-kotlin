@@ -2346,6 +2346,12 @@ internal object Utils {
             return value
         }
 
+        /** Counts the [read] entries of [source], some of which decode may have dropped. */
+        fun spendReadEntries(source: Any?, read: Int) {
+            budget?.consume(source, read)
+            budget?.spendEntries(read)
+        }
+
         /** Counts a source or target that may only be measured after decode has read it. */
         fun spendRead(source: Any?, items: Collection<*>) {
             budget?.consume(source, items.size)
@@ -2435,12 +2441,11 @@ internal object Utils {
                             totalLen++
                         }
                     }
-                    spendRead(
-                        currentTarget,
-                        if (currentTarget is Collection<*> && hasKnownSize(currentTarget))
-                            currentTarget
-                        else indexed.values,
-                    )
+                    if (currentTarget is Collection<*> && hasKnownSize(currentTarget)) {
+                        spendRead(currentTarget, currentTarget)
+                    } else {
+                        spendReadEntries(currentTarget, totalLen)
+                    }
                     frame.countedTarget = true
                     if (wasConflict) {
                         val conflictObj = made(ConflictMap())
@@ -2475,11 +2480,15 @@ internal object Utils {
                 }
                 if (sourceIterable != null) {
                     val fromNonList = sourceIterable !is List<*>
+                    var read = 0
                     val items =
                         sourceIterable
-                            .filterNot { it is Undefined }
+                            .filterNot {
+                                read++
+                                it is Undefined
+                            }
                             .map { unpackIfNeeded(it, fromNonList, sourceIterable) }
-                    spendRead(sourceIterable, items)
+                    spendReadEntries(sourceIterable, read)
                     mutableTarget.addAll(items)
                 } else {
                     budget?.spend(null)
@@ -2498,7 +2507,9 @@ internal object Utils {
             val normalizedTarget: Map<Any?, Any?> =
                 if (targetIterable != null && sourceIterable == null) {
                     val map = LinkedHashMap<Any?, Any?>()
+                    var read = 0
                     targetIterable.forEachIndexed { index, v ->
+                        read++
                         if (v !is Undefined) {
                             map[index.toString()] =
                                 unpackIfNeeded(
@@ -2508,6 +2519,7 @@ internal object Utils {
                                 )
                         }
                     }
+                    budget?.spendEntries(read - map.size)
                     map
                 } else {
                     currentTarget as Map<Any?, Any?>
@@ -2882,9 +2894,13 @@ internal object Utils {
                         val merged =
                             when (currentTarget) {
                                 is Set<*> -> {
+                                    var read = 0
                                     val base =
                                         targetValues
-                                            .filterNot { it is Undefined }
+                                            .filterNot {
+                                                read++
+                                                it is Undefined
+                                            }
                                             .map {
                                                 unpackIfNeeded(
                                                     it,
@@ -2892,7 +2908,7 @@ internal object Utils {
                                                     currentTarget,
                                                 )
                                             }
-                                    if (countsTargetRead) budget?.spend(base)
+                                    if (countsTargetRead) budget?.spendEntries(read)
                                     val elements = base + currentSource
                                     copyState?.mergeSet(elements) ?: elements.toSet()
                                 }
@@ -2988,14 +3004,18 @@ internal object Utils {
                         }
                         if (currentSource is Iterable<*>) {
                             val indexedSource = linkedMapOf<String, Any?>()
+                            var read = 0
                             currentSource.forEachIndexed { index, item ->
+                                read++
                                 if (item !is Undefined) {
                                     indexedSource[index.toString()] =
                                         unpackIfNeeded(item, true, currentSource)
                                 }
                             }
-                            // The map is counted as a source, so these items are input.
-                            budget?.consume(currentSource, indexedSource.size)
+                            // The map is counted as a source, so these items are input. What
+                            // was dropped on the way is counted here.
+                            budget?.consume(currentSource, read)
+                            budget?.spendEntries(read - indexedSource.size)
                             frame.source = indexedSource
                             return
                         }
@@ -3140,6 +3160,8 @@ internal object Utils {
                             currentSource is Iterable<*> &&
                                 !(currentSource is Collection<*> && hasKnownSize(currentSource))
                         if (!countsSourceRead) budget?.spend(currentSource)
+                        // Stays 0 unless the branch below that drops holes runs.
+                        var read = 0
                         val merged =
                             when (currentSource) {
                                 is Iterable<*> -> {
@@ -3222,7 +3244,10 @@ internal object Utils {
                                                 if (fromNonList) {
                                                     targetPrefix +
                                                         currentSource
-                                                            .filterNot { it is Undefined }
+                                                            .filterNot {
+                                                                read++
+                                                                it is Undefined
+                                                            }
                                                             .map {
                                                                 unpackIfNeeded(
                                                                     it,
@@ -3234,8 +3259,9 @@ internal object Utils {
                                                     targetPrefix + currentSource
                                                 }
                                         }
-                                    if (countsSourceRead && combined is Collection<*>) {
-                                        spendRead(currentSource, combined)
+                                    // A source that is no list is always filtered above.
+                                    if (countsSourceRead) {
+                                        spendReadEntries(currentSource, read + targetPrefix.size)
                                     }
                                     if (combined is List<*>) {
                                         made(enforceListLimit(combined, options))
