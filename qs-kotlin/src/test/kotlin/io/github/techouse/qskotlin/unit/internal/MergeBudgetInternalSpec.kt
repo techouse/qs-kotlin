@@ -9,6 +9,7 @@ import io.github.techouse.qskotlin.models.IterableValuesMap
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeSameInstanceAs
 import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.TreeMap
@@ -101,6 +102,31 @@ class MergeBudgetInternalSpec :
                 merged(overflow("a"), listOf("x", "y", "z")) shouldBe 3
                 merged(overflow("a"), listOf("x", "y", "z"), tracked = false) shouldBe 4
                 merged(listOf("a", "b"), overflow("v", "w", "x", "y", "z")) shouldBe 7
+            }
+
+            it("scans a map it copied for a String key once, not for every merge") {
+                var scans = 0
+                val target =
+                    object : IdentityHashMap<Any?, Any?>() {
+                        override val keys: MutableSet<Any?>
+                            get() = super.keys.also { scans++ }
+                    }
+                val key = "k"
+                target[Any()] = "v"
+                target[key] = "v"
+                val state = Utils.CopyState()
+                state.copiedContainers.add(target)
+                fun merge() {
+                    val source = IdentityHashMap<Any?, Any?>().apply { put(key, "x") }
+                    Utils.merge(target, source, DecodeOptions(), state) shouldBeSameInstanceAs
+                        target
+                }
+
+                merge()
+                scans = 0
+                merge()
+
+                scans shouldBe 0
             }
 
             it("a list a value becomes the head of") {

@@ -514,6 +514,10 @@ internal object Utils {
         var mergedSetOwner: Any? = null
             private set
 
+        // Identity maps this decode made that hold a String key.
+        val withStringKey: MutableSet<Any> by
+            lazy(LazyThreadSafetyMode.NONE) { Collections.newSetFromMap(IdentityHashMap()) }
+
         private var mergeMade: MutableSet<Any>? = null
 
         /**
@@ -2131,9 +2135,14 @@ internal object Utils {
         fun identityMapHasStringKey(map: IdentityHashMap<*, *>): Boolean {
             if (map in identityMapsWithStringKeys) return true
             if (map in identityMapsWithoutStringKeys) return false
-            val hasStr = map.keys.any { it is String }
+            // For a map this decode made the answer outlasts this call: every merge would scan it
+            // again, and nothing takes its String keys away while merging.
+            val state = copyState?.takeIf { isOwned(map) }
+            val hasStr =
+                state?.withStringKey?.contains(map) == true || map.keys.any { it is String }
             if (hasStr) {
                 identityMapsWithStringKeys.add(map)
+                state?.withStringKey?.add(map)
             } else {
                 identityMapsWithoutStringKeys.add(map)
             }
