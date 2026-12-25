@@ -717,8 +717,9 @@ internal object Decoder {
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
                                     val record = Utils.isUnwalked(iterable)
+                                    // Not `map`, which asks a collection for its size.
                                     iterable
-                                        .map {
+                                        .mapTo(ArrayList()) {
                                             Utils.resolveReplacement(
                                                 Utils.copyInputValue(
                                                     it,

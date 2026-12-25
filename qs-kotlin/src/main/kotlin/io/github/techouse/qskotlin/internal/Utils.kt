@@ -443,6 +443,20 @@ internal object Utils {
             if (visited > limit) check()
         }
 
+        /**
+         * Counts hashing or comparing [value]. Its own code does the reading then, so only its size
+         * tells how much that is, and one that throws counts nothing.
+         */
+        fun spendHashed(value: Any?) {
+            visited +=
+                try {
+                    entries(value)
+                } catch (_: RuntimeException) {
+                    0
+                }
+            if (visited > limit) check()
+        }
+
         /** Counts reading [count] entries that no container may hold: dropped ones too. */
         fun spendEntries(count: Int) {
             visited += count
@@ -638,7 +652,7 @@ internal object Utils {
         /** The hash of a value itself; one that is a container reads its members for it. */
         private fun ownHash(value: Any): Int {
             if (value !is Map<*, *> && value !is Collection<*>) return value.hashCode()
-            budget?.spend(value)
+            budget?.spendHashed(value)
             return value.hashCode().also { memo[value] = it }
         }
     }
@@ -647,7 +661,7 @@ internal object Utils {
         if (left === right) return true
         val shape = collectionShape(left)
         fun ownEquals(a: Any?, b: Any?): Boolean {
-            if (a is Map<*, *> || a is Collection<*>) budget?.spend(a)
+            if (a is Map<*, *> || a is Collection<*>) budget?.spendHashed(a)
             return a == b
         }
         if (shape == null || shape != collectionShape(right)) return ownEquals(left, right)
@@ -1021,7 +1035,12 @@ internal object Utils {
 
                 is List<*> -> {
                     val target: MutableList<Any?> =
-                        if (value is ConflictList) ConflictList() else ArrayList(value.size)
+                        when {
+                            value is ConflictList -> ConflictList()
+                            // A list of the caller's own type need not tell its size.
+                            isUnwalked(value) -> ArrayList()
+                            else -> ArrayList(value.size)
+                        }
                     state.memo[value] = target
                     state.copiedContainers.add(target)
                     queue.addLast(CopyTask.ListTask(value, target))
@@ -1119,18 +1138,21 @@ internal object Utils {
     }
 
     private fun mapHasEqualDistinctStringKeys(map: Map<*, *>): Boolean {
-        if (map.size < 2 || isStandardValueEqualityMap(map) || map is HybridIdentityMap) {
+        if (isStandardValueEqualityMap(map) || map is HybridIdentityMap || hasOneKeyAtMost(map)) {
             return false
         }
         return hasEqualDistinctStringKeys(map.keys)
     }
 
     private fun mapHasEqualDistinctKeys(map: Map<*, *>): Boolean {
-        if (map.size < 2 || isStandardValueEqualityMap(map)) {
+        if (isStandardValueEqualityMap(map) || hasOneKeyAtMost(map)) {
             return false
         }
         return hasEqualDistinctKeys(map.keys)
     }
+
+    // A shortcut only: a map of the caller's own type is not asked for its size.
+    private fun hasOneKeyAtMost(map: Map<*, *>): Boolean = !isUnwalked(map) && map.size < 2
 
     private fun hasEqualDistinctStringKeys(keys: Iterable<Any?>): Boolean {
         val seen = HashSet<String>()

@@ -421,6 +421,33 @@ class DecodeMergeLimitSpec :
                 decode("a=L&a=x", options)["a"] shouldBe listOf("v0", "v1", "v2", "x")
             }
 
+            it("do not need the size of a caller's list to copy it") {
+                decode(mapOf("a" to UnsizedList(listOf("u", "v")))) shouldBe
+                    mapOf("a" to listOf("u", "v"))
+            }
+
+            it("do not need the size of a caller's map to look for keys that are equal") {
+                val twice = listOf("t")
+                val own = UnsizedSortedMap(mapOf("p" to "1"))
+
+                decode(mapOf("x" to twice, "y" to twice, "a" to own, "[a]" to "x")) // no throw
+            }
+
+            it("do not fail when a set member they hash or compare cannot tell its size") {
+                decode(mapOf("a" to setOf("x"), "a[0]" to UnsizedSet(listOf("u")))) // no throw
+                decode(
+                    mapOf(
+                        "a" to linkedSetOf(UnsizedAlike()),
+                        "[a]" to linkedSetOf(UnsizedAlike()),
+                    ),
+                ) // no throw
+            }
+
+            it("do not need the size of a caller's own collection under a [] key") {
+                decode(mapOf("a[]" to UnsizedCollection(listOf("u", "v")))) shouldBe
+                    mapOf("a" to listOf("u", "v"))
+            }
+
             it("are counted by what decode reads of a caller's own collection") {
                 val shapes =
                     listOf<(Int, Any) -> Map<String, Any>>(
@@ -920,6 +947,36 @@ private class UnsizedCollection(private val items: List<Any?>) : AbstractCollect
         get() = throw UnsupportedOperationException("size")
 
     override fun iterator(): Iterator<Any?> = items.iterator()
+}
+
+private class UnsizedList(private val items: List<Any?>) : AbstractList<Any?>() {
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
+
+    override fun get(index: Int): Any? = items[index]
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+}
+
+private class UnsizedSortedMap(entries: Map<String, Any?>) : java.util.TreeMap<String, Any?>() {
+    init {
+        for ((key, value) in entries) put(key, value)
+    }
+
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
+}
+
+// Equal to nothing but itself, although it hashes like every other one of its kind.
+private class UnsizedAlike : AbstractSet<Any?>() {
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
+
+    override fun iterator(): Iterator<Any?> = emptyList<Any?>().iterator()
+
+    override fun hashCode(): Int = 1
+
+    override fun equals(other: Any?): Boolean = this === other
 }
 
 // A map that decode can also read as a list of its values.
