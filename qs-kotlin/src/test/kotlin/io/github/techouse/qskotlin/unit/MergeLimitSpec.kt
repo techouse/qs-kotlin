@@ -1278,6 +1278,19 @@ class MergeLimitSpec :
                 decode(query, options.copy(decoder = decoder)).size shouldBe 1_102
             }
 
+            it("does not ask a caller's list under empty bracket segments for its size") {
+                val list =
+                    object : ArrayList<Any?>() {
+                        override val size: Int
+                            get() = throw UnsupportedOperationException("size")
+                    }
+                list.add("x")
+
+                // The key is decoded, so the value is not wrapped in a list of its own first.
+                val decoder = cached("L" to list, "k" to "a[]")
+                (decode("k=L", decoder)["a"] as List<*>).size shouldBe 1
+            }
+
             it("does not ask a caller's container for its size through a view of it") {
                 var calls = 0
                 val tree =

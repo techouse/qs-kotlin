@@ -381,9 +381,11 @@ internal object Decoder {
                         // A list made for this key, by the last `[]` step or by combining a
                         // repeated key, is nobody else's: another `[]` step takes it as it is,
                         // unless combining it would make it into a map.
-                        leaf is List<*> &&
-                            leaf.size <= options.listLimit &&
-                            (leaf === made || budget?.isCombined(leaf) == true) -> leaf
+                        // Only such a list, made here, is asked for its size.
+                        leaf != null &&
+                            (leaf === made || budget?.isCombined(leaf) == true) &&
+                            leaf is List<*> &&
+                            leaf.size <= options.listLimit -> leaf
                         else -> {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
