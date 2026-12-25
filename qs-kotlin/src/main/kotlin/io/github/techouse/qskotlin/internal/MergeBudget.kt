@@ -10,24 +10,38 @@ private const val VISIT_LIMIT_FACTOR: Long = 10
 
 private val OWN_PACKAGE: String = MergeBudget::class.java.name.substringBeforeLast('.') + "."
 
-// Views read the container behind them, which may be the caller's own.
-private val VIEW_TYPES =
-    listOf(
-        "java.util.Collections\$Unmodifiable",
-        "java.util.Collections\$Synchronized",
-        "java.util.Collections\$Checked",
-        "java.util.Collections\$AsLIFOQueue",
-        "java.util.Collections\$SetFromMap",
-        "java.util.Collections\$SequencedSetFromMap",
-        "java.util.AbstractList\$",
-        "java.util.AbstractMap\$",
-        "java.util.Reverse",
-        "kotlin.collections.AbstractList\$",
-        "kotlin.collections.AbstractMap\$",
-        "kotlin.collections.Reversed",
-        "kotlin.collections.MapWithDefault",
-        "kotlin.collections.MutableMapWithDefault",
+// The classes that [MergeBudget] walks: the plain containers of the JDK and of the Kotlin library,
+// which hold their entries themselves. Everything else may read a container of the caller's: a type
+// of theirs, and every view, whichever class it has.
+private val PLAIN_TYPES: Set<Class<*>> =
+    setOf(
+        ArrayList::class.java,
+        java.util.LinkedList::class.java,
+        java.util.ArrayDeque::class.java,
+        ArrayDeque::class.java,
+        HashSet::class.java,
+        LinkedHashSet::class.java,
+        java.util.TreeSet::class.java,
+        HashMap::class.java,
+        LinkedHashMap::class.java,
+        java.util.TreeMap::class.java,
+        IdentityHashMap::class.java,
+        java.util.concurrent.ConcurrentHashMap::class.java,
+        java.util.Arrays.asList(Unit).javaClass,
+        Collections.emptyList<Any?>().javaClass,
+        Collections.emptySet<Any?>().javaClass,
+        Collections.emptyMap<Any?, Any?>().javaClass,
+        Collections.singletonList(Unit).javaClass,
+        Collections.singleton(Unit).javaClass,
+        Collections.singletonMap(Unit, Unit).javaClass,
+        emptyList<Any?>().javaClass,
+        emptySet<Any?>().javaClass,
+        emptyMap<Any?, Any?>().javaClass,
     )
+
+// Plain containers too, by name: `List.of` and `buildList` have no class that can be named here.
+private val PLAIN_NAMES =
+    listOf("java.util.ImmutableCollections\$", "kotlin.collections.builders.")
 
 // What a `[]` key wraps its value in.
 private val SINGLE_ITEM_LIST: Class<*> = Collections.singletonList(Unit).javaClass
@@ -57,10 +71,9 @@ internal fun askedSize(value: Any): Int =
     }
 
 /**
- * Whether [MergeBudget] leaves [value] alone until decode reads it itself. That is a lazy iterable,
- * a container type of the caller's, or a view of the JDK or the Kotlin library, which may read one
- * of those: reading them, or asking their size, runs the caller's code and may only be possible
- * once.
+ * Whether [MergeBudget] leaves [value] alone until decode reads it itself. That is every container
+ * but the plain ones: reading it, or asking its size, may run the caller's code and may only be
+ * possible once.
  */
 internal fun isUnwalked(value: Any?): Boolean {
     if (value !is Map<*, *> && value !is Iterable<*>) return false
@@ -74,9 +87,9 @@ internal fun isUnwalked(value: Any?): Boolean {
         return false
     }
     if (value !is Collection<*> && value !is Map<*, *>) return true
+    if (cls in PLAIN_TYPES) return false
     val type = cls.name
-    return VIEW_TYPES.any { type.startsWith(it) } ||
-        !type.startsWith("java.") && !type.startsWith("kotlin.") && !type.startsWith(OWN_PACKAGE)
+    return !type.startsWith(OWN_PACKAGE) && PLAIN_NAMES.none { type.startsWith(it) }
 }
 
 /**

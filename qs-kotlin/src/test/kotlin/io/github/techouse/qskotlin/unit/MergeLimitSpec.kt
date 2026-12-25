@@ -1224,6 +1224,41 @@ class MergeLimitSpec :
                 decode(query, options.copy(decoder = decoder)).size shouldBe 1_102
             }
 
+            it("does not ask a caller's container for its size through a view of it") {
+                var calls = 0
+                val tree =
+                    object : TreeMap<String, Any?>() {
+                        override val size: Int
+                            get() {
+                                calls++
+                                throw UnsupportedOperationException("size")
+                            }
+                    }
+                tree["k"] = "v"
+                val views =
+                    listOf(
+                        tree.values,
+                        tree.keys,
+                        tree.entries,
+                        tree.navigableKeySet(),
+                        tree.descendingMap().values,
+                    )
+                for ((n, view) in views.withIndex()) {
+                    withClue(n) {
+                        decode("a=V", cached("V" to view)).size shouldBe 1
+                        decode(linkedMapOf("a" to view)).size shouldBe 1
+                        // Also where the limit is passed, and the input is measured for it.
+                        refused {
+                            decode(
+                                "v=V&" + times(500) { "p$it=L&p$it=x" },
+                                cached("V" to view, "L" to list(5000)),
+                            )
+                        }
+                    }
+                }
+                calls shouldBe 0
+            }
+
             it("does not compare or hash the members of a set to count") {
                 val member = Counted()
                 val set = linkedSetOf<Any?>(member)
