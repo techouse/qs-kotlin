@@ -99,6 +99,27 @@ class DecodeMergeLimitSpec :
                 shouldThrow<IndexOutOfBoundsException> { decode(input(1) { listOf(nested) }) }
             }
 
+            it("take a container that is the key of a map as input") {
+                fun sorted(key: Any?) =
+                    java.util.TreeMap<String, Any?>(mapOf("a" to mapOf(key to "v")))
+                // What holds the key is new each time, so that it is hashed again.
+                fun input(uses: Int, key: () -> Any?) =
+                    mapOf("x" to list(1).let { listOf(it, it) }) +
+                        (0 until uses)
+                            .flatMap {
+                                listOf("p$it" to setOf("x"), "[p$it]" to listOf(sorted(key())))
+                            }
+                            .toMap()
+
+                decode(input(2) { list(60_000) }).size shouldBe 3
+
+                // One that is the key of several maps is in several places, and is input once.
+                val shared = list(5_000)
+                fun repeated(uses: Int) = input(uses) { shared } - "x"
+                decode(repeated(5)) // no throw
+                shouldThrow<IndexOutOfBoundsException> { decode(repeated(100)) }
+            }
+
             it("count the keys read to append to a sorted overflow map") {
                 val sorted = java.util.TreeMap(list(1_000).associateWith { it })
                 fun input(uses: Int) =

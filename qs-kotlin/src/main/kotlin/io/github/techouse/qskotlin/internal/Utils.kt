@@ -422,7 +422,11 @@ internal object Utils {
             if (isUnwalked(container)) return
             inputSize += entries(container)
             when (container) {
-                is Map<*, *> -> container.values.forEach(::note)
+                is Map<*, *> -> {
+                    // Hashing a member of a set reads its keys as well.
+                    container.keys.forEach(::note)
+                    container.values.forEach(::note)
+                }
                 is List<*> -> container.forEachDefined { _, member -> note(member) }
                 is Collection<*> -> container.forEach(::note)
             }
