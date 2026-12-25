@@ -351,6 +351,18 @@ internal object Encoder {
         }
     }
 
+    /**
+     * Whether [values] is a list holding only strings and nulls: there is nothing to serialize in
+     * it, and with the library's own encoder reading it again runs no user code.
+     */
+    private fun isPlainText(values: Iterable<*>): Boolean {
+        if (values !is List<*> || !isTrustedJvmList(values)) return false
+        for (value in values) {
+            if (value != null && value !is String) return false
+        }
+        return true
+    }
+
     /** The remembered lists live only as long as this call, also when it throws. */
     private fun serializeJoinedList(
         values: Iterable<*>,
@@ -591,7 +603,11 @@ internal object Encoder {
 
                     if (obj is LocalDateTime) {
                         obj = context.serializeDate?.invoke(obj) ?: obj.toString()
-                    } else if (context.isCommaGenerator && obj is Iterable<*>) {
+                    } else if (
+                        context.isCommaGenerator &&
+                            obj is Iterable<*> &&
+                            (context.hasCustomEncoder || !isPlainText(obj))
+                    ) {
                         obj = serializeJoinedList(obj, context.serializeDate)
                     }
 
@@ -690,23 +706,24 @@ internal object Encoder {
 
                                 frame.effectiveCommaLength = filtered.size
 
-                                val joinSource = filtered.map { el ->
-                                    when {
-                                        el == null || el is Undefined -> ""
-                                        context.encoder != null ->
-                                            context.encoder.invoke(
-                                                el,
-                                                context.charset,
-                                                context.format,
-                                            )
+                                val joined =
+                                    filtered.joinToString(",") { el ->
+                                        when {
+                                            el == null || el is Undefined -> ""
+                                            context.encoder != null ->
+                                                context.encoder.invoke(
+                                                    el,
+                                                    context.charset,
+                                                    context.format,
+                                                )
 
-                                        el is ByteArray || el is ByteBuffer ->
-                                            Utils.bytesToString(el, context.charset) ?: ""
+                                            el is ByteArray || el is ByteBuffer ->
+                                                Utils.bytesToString(el, context.charset) ?: ""
 
-                                        el is Collection<*> || el is Map<*, *> -> commaText(el)
-                                        else -> JsNumber.toJsString(el)
+                                            el is Collection<*> || el is Map<*, *> -> commaText(el)
+                                            else -> JsNumber.toJsString(el)
+                                        }
                                     }
-                                }
 
                                 val first = filtered.firstOrNull()
                                 val commaValue: Any? =
@@ -716,7 +733,7 @@ internal object Encoder {
                                         filtered.size == 1 &&
                                             (first == null || first is Undefined) -> null
 
-                                        else -> CommaJoined(joinSource.joinToString(","))
+                                        else -> CommaJoined(joined)
                                     }
                                 listOf(mapOf("value" to commaValue))
                             }

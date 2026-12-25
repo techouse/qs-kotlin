@@ -129,6 +129,51 @@ class Node6172EncodeSpec :
             }
         }
 
+        describe("a comma list that caller code can change while it is encoded") {
+            it("is copied before a custom encoder sees its items") {
+                val items = mutableListOf<Any?>("a", "b")
+                val options =
+                    comma.copy(
+                        encoder = { value, _, _ ->
+                            items.clear()
+                            value.toString()
+                        },
+                    )
+
+                encode(mapOf("k" to items), options) shouldBe "k=a,b"
+            }
+
+            it("is copied before an item turns itself into text") {
+                val items = mutableListOf<Any?>()
+                val item =
+                    object {
+                        override fun toString(): String {
+                            items.clear()
+                            return "a"
+                        }
+                    }
+                items.addAll(listOf(item, "b"))
+
+                encode(mapOf("k" to items), comma) shouldBe "k=a,b"
+            }
+
+            it("is read once when its class is the caller's own") {
+                var reads = 0
+                val items =
+                    object : AbstractList<Any?>() {
+                        override val size = 2
+
+                        override fun get(index: Int): Any? {
+                            reads++
+                            return "v$index"
+                        }
+                    }
+
+                encode(mapOf("k" to items), comma) shouldBe "k=v0,v1"
+                reads shouldBe 2
+            }
+        }
+
         describe("a string whose only escape depends on the format") {
             it("is escaped by each format that asks for it") {
                 for ((format, kept, escaped) in
