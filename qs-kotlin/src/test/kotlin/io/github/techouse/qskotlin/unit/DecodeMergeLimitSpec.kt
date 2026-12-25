@@ -86,6 +86,84 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("merge a list that can only be iterated once") {
+                val items = listOf<Any?>("v1", "v2")
+                for ((query, expected) in
+                    listOf(
+                        "a[0]=x&a=L" to listOf("x", "v1", "v2"),
+                        "a=x&a=L" to listOf("x", "v1", "v2"),
+                        "a[1]=x&a=L" to listOf("v1", "x", "v2"),
+                        "a=L&a[0]=x" to listOf("v1", "v2", "x"),
+                    )) {
+                    var iterations = 0
+                    val once =
+                        object : AbstractList<Any?>() {
+                            override val size: Int
+                                get() = items.size
+
+                            override fun get(index: Int): Any? = items[index]
+
+                            override fun iterator(): Iterator<Any?> {
+                                check(++iterations == 1) { "iterated twice" }
+                                return items.iterator()
+                            }
+                        }
+                    withClue(query) { decode(query, returning(once))["a"] shouldBe expected }
+                }
+            }
+
+            it("do not count a list in full where the search for holes stops early") {
+                val empty = mutableListOf<Any?>()
+                val sparse = MutableList<Any?>(20_000) { if (it == 0) Undefined() else "v$it" }
+                val input = LinkedHashMap<String, Any?>()
+                input["x"] = empty
+                input["y"] = empty
+                input["a"] = sparse
+                for (i in 1..12) input["a[$i]"] = "u$i"
+
+                decode(input, DecodeOptions(listLimit = 30_000)).size shouldBe 3
+            }
+
+            it("count the gaps of a list that a value turns into a map") {
+                val gaps: List<Any?> = List(10_000) { if (it < 20) "v$it" else Undefined() }
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 2_000) {
+                    input["p$i"] = gaps
+                    input["[p$i]"] = "x"
+                }
+
+                shouldThrow<IndexOutOfBoundsException> { decode(input) }
+                    .message
+                    .shouldContain("Merge limit exceeded.")
+            }
+
+            it("copy a list once for a run of empty bracket segments") {
+                val values = list(200_000)
+                val deep = DecodeOptions(depth = 100, listLimit = 10_000_000)
+                val map = linkedMapOf<String, Any?>("a" + "[]".repeat(100) to values, "b" to values)
+                val withList =
+                    deep.copy(
+                        decoder = { value, _, _ ->
+                            when (value) {
+                                "k" -> "a" + "[]".repeat(100)
+                                "L" -> values
+                                else -> value
+                            }
+                        }
+                    )
+                val bean =
+                    java.lang.management.ManagementFactory.getThreadMXBean()
+                        as com.sun.management.ThreadMXBean
+                @Suppress("DEPRECATION") val thread = Thread.currentThread().id
+
+                // A copy for each segment would take more than 80 MB.
+                for (decode in listOf({ decode(map, deep) }, { decode("k=L&k=L", withList) })) {
+                    val before = bean.getThreadAllocatedBytes(thread)
+                    decode()
+                    (bean.getThreadAllocatedBytes(thread) - before < 30_000_000) shouldBe true
+                }
+            }
+
             it("throw past the limit, whatever throwOnLimitExceeded says") {
                 for (strict in listOf(false, true)) {
                     val list = list(1_000)
