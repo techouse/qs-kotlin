@@ -14,6 +14,7 @@ import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
 import io.github.techouse.qskotlin.models.FunctionFilter
 import io.github.techouse.qskotlin.models.IterableFilter
+import io.github.techouse.qskotlin.models.Undefined
 import io.github.techouse.qskotlin.models.ValueEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Collections
@@ -69,8 +70,17 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         if (input is String) Decoder.parseQueryStringValues(input, options, budget) else null
     // Callback values can be borrowed containers, including cyclic graphs and results of
     // previous decodes. Give their merges the same ownership and cycle tracking as Map input.
+    var holdsContainer = false
+    var holdsUndefined = false
+    if (tempObj != null) {
+        for (value in tempObj.values) {
+            if (value is String) continue
+            if (value is Map<*, *> || value is Iterable<*>) holdsContainer = true
+            else if (value is Undefined) holdsUndefined = true
+        }
+    }
     val copyState =
-        if (tempObj == null || tempObj.values.any { it is Map<*, *> || it is Iterable<*> })
+        if (tempObj == null || holdsContainer)
             Utils.CopyState(budget = budget, decoderMaps = tempObj != null)
         else null
     if (decodeFromString && tempObj != null && options.hasCustomDecoder && copyState != null) {
@@ -94,7 +104,9 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
         val allowDots = options.getAllowDots
         val hasAnyStructuredSyntax = tempObj.keys.any { key -> hasStructuredSyntax(key, allowDots) }
         if (!hasAnyStructuredSyntax) {
-            return Utils.compact(tempObj, options.allowSparseLists, copyState)
+            // Compaction removes `Undefined` and rewrites containers; a map with neither is done.
+            return if (copyState == null && !holdsUndefined) tempObj
+            else Utils.compact(tempObj, options.allowSparseLists, copyState)
         }
     }
 

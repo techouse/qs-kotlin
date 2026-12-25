@@ -253,6 +253,17 @@ class Node6172BorrowedValuesSpec :
                 }
             }
 
+            it("drops a flat key whose decoded value is Undefined") {
+                val options =
+                    DecodeOptions(
+                        decoder = { token, _, kind ->
+                            if (kind == DecodeKind.VALUE && token == "u") Undefined() else token
+                        },
+                    )
+
+                decode("a=u&b=k", options) shouldBe mapOf("b" to "k")
+            }
+
             it("preserves sibling maps when one decoder result is unmodifiable") {
                 val kept = mutableListOf<Any?>(Undefined(), "keep")
                 val holder = linkedMapOf<String, Any?>("list" to kept)
