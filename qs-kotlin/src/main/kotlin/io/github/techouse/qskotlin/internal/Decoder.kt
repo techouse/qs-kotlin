@@ -412,11 +412,10 @@ internal object Decoder {
         val values = QueryValues(options, budget, trackLog, parts.size)
         val obj = values.obj
         var reading = 0
-        budget?.unreadInput = { inputSizeFrom(parts, reading, options.comma) }
+        budget?.unreadInput = { inputSizeFrom(parts, reading, skipIndex, options.comma) }
 
         for (i in parts.indices) {
             if (i == skipIndex) continue
-            reading = i
 
             val part = parts[i]
 
@@ -467,6 +466,8 @@ internal object Decoder {
                         decodeQueryValue(parsedValue as String?, options, charset, budget)
                     }
             }
+            // This part is in the input size from here on, so it is not taken again as unread.
+            reading = i + 1
             if (key.isEmpty()) continue
 
             if (options.interpretNumericEntities && charset == StandardCharsets.ISO_8859_1) {
@@ -487,12 +488,19 @@ internal object Decoder {
 
     /**
      * The input the parts from [from] on hold at least: the lengths of their distinct keys, as
-     * written, and one value for each, or one for each comma item.
+     * written, and one value for each, or one for each comma item. The part at [skipIndex] is the
+     * charset sentinel, which is no input.
      */
-    private fun inputSizeFrom(parts: List<String>, from: Int, comma: Boolean): Long {
+    private fun inputSizeFrom(
+        parts: List<String>,
+        from: Int,
+        skipIndex: Int,
+        comma: Boolean,
+    ): Long {
         val keys = HashSet<String>()
         var size = 0L
         for (i in from until parts.size) {
+            if (i == skipIndex) continue
             val part = parts[i]
             val end = part.indexOf('=')
             val key = if (end == -1) part else part.take(end)
@@ -540,6 +548,8 @@ internal object Decoder {
 
             val countedBefore = budget?.visited ?: 0L
             val existing = obj.containsKey(key)
+            // Before anything is combined: the key is input as soon as its part is read.
+            if (!existing) budget?.addInput(key.length)
             // A group that joins an earlier value, or is dropped for it, needs no overflow map of
             // its own: combining makes one. Making it first would read the list twice.
             val joins =
@@ -564,7 +574,6 @@ internal object Decoder {
                     )
             }
 
-            if (!existing) budget?.addInput(key.length)
             if (logKeys != null && !existing && !hasPair) {
                 if (key.endsWith("[]")) {
                     hasBracketKey = true

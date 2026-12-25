@@ -35,6 +35,47 @@ class DecodeMergeLimitSpec :
                     .shouldContain("Merge limit exceeded.")
             }
 
+            it("take the key as input before its comma list is split") {
+                val values = list(1_000)
+                val long = "k".repeat(20_000)
+                val query = repeat(100, "a=L") + "&bigk=" + List(25) { "x" }.joinToString(",")
+                val options =
+                    DecodeOptions(
+                        comma = true,
+                        decoder = { value, _, kind ->
+                            when {
+                                kind == DecodeKind.KEY && value == "bigk" -> long
+                                kind != DecodeKind.KEY && value == "L" -> values
+                                else -> value
+                            }
+                        },
+                    )
+
+                decode(query, options).size shouldBe 2
+            }
+
+            it("count the values of the part being combined once") {
+                // With its 5,000 values counted twice the query would be let through.
+                val query = repeat(100, "a=L") + "&a=" + List(5_000) { "x" }.joinToString(",")
+                val options = returning(list(1_000)).copy(comma = true, listLimit = 1_000_000)
+
+                shouldThrow<IndexOutOfBoundsException> { decode(query, options) }
+                    .message
+                    .shouldContain("Merge limit exceeded.")
+            }
+
+            it("do not take the charset sentinel as input wherever it stands") {
+                val sentinel = "utf8=" + "1,".repeat(20_000) + "1"
+                val uses = repeat(150, "a=L")
+                val options = returning(list(1_000)).copy(charsetSentinel = true, comma = true)
+
+                for (query in listOf("$sentinel&$uses", "$uses&$sentinel")) {
+                    shouldThrow<IndexOutOfBoundsException> { decode(query, options) }
+                        .message
+                        .shouldContain("Merge limit exceeded.")
+                }
+            }
+
             it("throw past the limit, whatever throwOnLimitExceeded says") {
                 for (strict in listOf(false, true)) {
                     val list = list(1_000)
