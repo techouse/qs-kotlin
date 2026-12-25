@@ -743,7 +743,12 @@ internal object Utils {
                     state.memo[value] = target
                     state.copiedContainers.add(target)
                     state.budget?.detached(target, value)
-                    if (value is Iterable<*>) state.rememberIterableMap(target, value)
+                    if (value is Iterable<*>) {
+                        state.rememberIterableMap(target, value)
+                        // A non-IterableValuesMap iterator is not walked here, so it may hold
+                        // repeated containers.
+                        if (value !is IterableValuesMap<*, *>) state.budget?.mayShare = true
+                    }
                     queue.addLast(CopyTask.MapTask(value, target))
                     target
                 }
@@ -768,14 +773,18 @@ internal object Utils {
             when (val task = queue.removeFirst()) {
                 is CopyTask.MapTask -> {
                     val unwalked = state.budget?.takeIf { isUnwalked(task.source) }
+                    val dualMap =
+                        unwalked != null &&
+                            task.source is Iterable<*> &&
+                            task.source !is IterableValuesMap<*, *>
                     var entries = 0
                     for ((k, v) in task.source) {
                         entries++
                         unwalked?.note(v)
+                        if (dualMap) unwalked.noteMapValue(task.source, v)
                         task.target[k] = scheduleContainer(v)
                     }
                     unwalked?.countInput(task.source, entries)
-                    unwalked?.membersNoted(task.source)
                     copyMapMetadata(task.source, task.target)
                 }
 
@@ -1369,7 +1378,8 @@ internal object Utils {
         val items = ArrayList<Any?>()
         for (value in values) {
             if (value !is Map<*, *> && value !is Undefined) {
-                budget?.spend(values, items.size + 1)
+                items.add(value)
+                budget?.spendRead(values, items)
                 return null
             }
             items.add(value)

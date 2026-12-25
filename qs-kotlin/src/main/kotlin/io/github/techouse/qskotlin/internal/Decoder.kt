@@ -397,7 +397,10 @@ internal object Decoder {
                                             budget?.noteFrom(iterable, it)
                                             Utils.copyInputValue(it, copyState)
                                         }
-                                        .also { budget?.countInput(iterable, it.size) }
+                                        .also {
+                                            budget?.markRead(iterable)
+                                            budget?.countInput(iterable, it.size)
+                                        }
                                 } else {
                                     leaf
                                 }

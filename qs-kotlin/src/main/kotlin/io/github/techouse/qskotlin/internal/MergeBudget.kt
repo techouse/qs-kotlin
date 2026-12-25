@@ -121,6 +121,9 @@ internal class MergeBudget {
     private var returned: MutableSet<Any>? = null
     // Unwalked containers whose members decode recorded where it read them.
     private var read: MutableSet<Any>? = null
+    // Container values already noted for a map that is also iterable (not IterableValuesMap), so
+    // reading the same value once from its iterator does not look repeated.
+    private var mapValues: IdentityHashMap<Any, IdentityHashMap<Any, Int>>? = null
     // The entries counted as input for each unwalked map or collection that decode read.
     private var readEntries: IdentityHashMap<Any, Int>? = null
     // The containers of the input by the copy decode made of each.
@@ -152,6 +155,7 @@ internal class MergeBudget {
         if (leastTextInput == 0L) return
         leastTextInput = 0
         limit = MIN_VISIT_LIMIT
+        if (visited > limit) check()
     }
 
     /** Counts one value of the query as input, whatever it was decoded to. */
@@ -200,7 +204,16 @@ internal class MergeBudget {
 
     /** Records [member], read from [source], if [measure] would not read it itself. */
     fun noteFrom(source: Any?, member: Any?) {
-        if (source != null && isUnwalked(source) && read?.contains(source) != true) note(member)
+        if (source != null && isUnwalked(source) && read?.contains(source) != true) {
+            noteIterated(source, member)
+        }
+    }
+
+    /** Marks [source] as read so iterating it again does not record its members a second time. */
+    fun markRead(source: Any?) {
+        if (source == null || !isUnwalked(source)) return
+        val read = read ?: newIdentitySet().also { read = it }
+        read.add(source)
     }
 
     /**
@@ -219,12 +232,30 @@ internal class MergeBudget {
     }
 
     /**
-     * Records that the members of [source] are recorded: decode may read them again, as those of a
-     * map that is also iterable.
+     * Records that [value] was noted with the map entries of [source] (a map that is also iterable
+     * without being an [io.github.techouse.qskotlin.models.IterableValuesMap]), so yielding the
+     * same container once from its iterator does not look repeated.
      */
-    fun membersNoted(source: Any) {
-        val read = read ?: newIdentitySet().also { read = it }
-        read.add(source)
+    fun noteMapValue(source: Any, value: Any?) {
+        if (!isContainer(value)) return
+        val byMap =
+            mapValues ?: IdentityHashMap<Any, IdentityHashMap<Any, Int>>().also { mapValues = it }
+        val counts = byMap.getOrPut(source) { IdentityHashMap() }
+        counts[value!!] = (counts[value] ?: 0) + 1
+    }
+
+    private fun noteIterated(source: Any, member: Any?) {
+        if (!isContainer(member)) return
+        val target = originals?.get(member!!) ?: member!!
+        val counts = mapValues?.get(source)
+        if (counts != null) {
+            val left = counts[target] ?: 0
+            if (left > 0) {
+                counts[target] = left - 1
+                return
+            }
+        }
+        note(target)
     }
 
     /** Records the [members] read from [source], if [measure] would not read them itself. */
@@ -232,7 +263,7 @@ internal class MergeBudget {
         if (source == null || !isUnwalked(source)) return
         val read = read ?: newIdentitySet().also { read = it }
         // Reading a container again adds nothing.
-        if (read.add(source)) members.forEach { note(originals?.get(it) ?: it) }
+        if (read.add(source)) members.forEach { noteIterated(source, it) }
     }
 
     /** The entries of the input that [container], of [size] entries, holds. */

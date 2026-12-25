@@ -1,6 +1,7 @@
 package io.github.techouse.qskotlin.unit
 
 import io.github.techouse.qskotlin.decode
+import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.internal.MergeBudget
 import io.github.techouse.qskotlin.internal.Utils
@@ -1423,6 +1424,69 @@ class MergeLimitSpec :
                 }
                 // A key counts once, also where one part with it is read and one is not.
                 refused { decode("$key=1&${uses(0, 350)}&$key=2", options) }
+
+                // Once the query is read, an encoded key counts as decoded, also on flat queries.
+                val encoded = "%6B".repeat(20_000)
+                val decoding =
+                    options.copy(
+                        decoder =
+                            Decoder { value, charset, kind ->
+                                if (kind != DecodeKind.KEY && value == "L") list(1_000)
+                                else Utils.decode(value, charset)
+                            },
+                    )
+                val shared = list(1_000)
+                val decodingShared =
+                    options.copy(
+                        decoder =
+                            Decoder { value, charset, kind ->
+                                if (kind != DecodeKind.KEY && value == "L") shared
+                                else Utils.decode(value, charset)
+                            },
+                    )
+                for (query in
+                    listOf(
+                        "$encoded=1&${uses(0, 400)}",
+                        "${uses(0, 120)}&$encoded=1&${uses(120, 400)}",
+                        "${uses(0, 400)}&$encoded=1",
+                    )) {
+                    refused { decode(query, decodingShared) }
+                }
+                shouldNotThrowAny { decode("${uses(0, 200)}&$encoded=1", decoding) }
+            }
+
+            it("notices repeated containers yielded by a map that is also iterable") {
+                val shared = list(5_000)
+                class DualMap(
+                    private val mapPart: Map<String, Any?>,
+                    private val listPart: List<Any?>,
+                ) : AbstractMap<String, Any?>(), Iterable<Any?> {
+                    override val entries: Set<Map.Entry<String, Any?>>
+                        get() = mapPart.entries
+
+                    override fun iterator(): Iterator<Any?> = listPart.iterator()
+                }
+                val fresh = LinkedHashMap<String, Any?>()
+                for (i in 0 until 500) {
+                    fresh["p$i[]"] = DualMap(emptyMap(), listOf(shared))
+                    fresh["p$i[0][k]"] = "x"
+                }
+                refused { decode(fresh) }
+
+                val single = LinkedHashMap<String, Any?>()
+                single["d[]"] = DualMap(mapOf("k" to shared), List(100) { shared })
+                for (i in 0 until 100) single["d[$i][z]"] = "x"
+                refused { decode(single, DecodeOptions(listLimit = 200)) }
+            }
+
+            it("notices a repeated container read by positional lookup of a lazy iterable") {
+                val repeated = mapOf("k" to "v")
+                val items = List<Any?>(20_000) { repeated } + "z"
+                val one = { listOf(mapOf("k" to "x")) }
+                val levels =
+                    linkedMapOf<String, Any>("a" to Iterable { items.iterator() }, "[a]" to one())
+                for (level in 1..100) levels["a" + "[0]".repeat(level)] = one()
+                refused { decode(levels, DecodeOptions(depth = 200)) }
             }
 
             it("does not take what decode reads again for a repeated container") {
