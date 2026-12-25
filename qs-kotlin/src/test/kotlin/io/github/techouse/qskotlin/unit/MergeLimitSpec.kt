@@ -2,6 +2,8 @@ package io.github.techouse.qskotlin.unit
 
 import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.Duplicates
+import io.github.techouse.qskotlin.internal.MergeBudget
+import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.Decoder
 import io.github.techouse.qskotlin.models.Undefined
@@ -11,6 +13,7 @@ import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
+import java.util.IdentityHashMap
 import java.util.TreeMap
 
 private fun list(size: Int): MutableList<Any?> = MutableList(size) { "v$it" }
@@ -100,6 +103,18 @@ private class UnsizedAlike : AbstractSet<Any?>() {
 
     override fun equals(other: Any?): Boolean = this === other
 }
+
+/**
+ * A map past the list limit that sorts its keys as [entries] does. Only decode can build one, so it
+ * reaches a later decode only when a decoder hands a result back.
+ */
+@Suppress("UNCHECKED_CAST")
+private fun sortedOverflow(entries: TreeMap<String, Any?>): MutableMap<String, Any?> =
+    decode(
+        "p=1&p=2&p=3&p=4&[p]=T",
+        cached("T" to entries, base = options.copy(listLimit = 3)),
+    )["p"]
+        as MutableMap<String, Any?>
 
 private class SizeCounting(private val items: List<Any?>) : AbstractCollection<Any?>() {
     var asked = 0
@@ -605,6 +620,125 @@ class MergeLimitSpec :
                         ),
                     )
                 }
+            }
+
+            it("counts the keys of a sorted overflow map read to append to it") {
+                val base = options.copy(allowDots = true, listLimit = 3)
+                val values = cached("T" to TreeMap<String, Any?>(map(1000)), base = base)
+                fun query(uses: Int) =
+                    times(uses) {
+                        "p$it[q]=1&p$it[q]=2&p$it[q]=3&p$it[q]=4&[p$it][q]=T&p$it.q=x"
+                    }
+                decode(query(40), values) // no throw
+                refused { decode(query(70), values) }
+            }
+
+            it("counts the keys of a sorted conflict map read to append to it") {
+                val base = options.copy(allowDots = true)
+                val values = cached("T" to TreeMap<String, Any?>(map(1000)), base = base)
+                fun query(uses: Int) = times(uses) { "p$it[q][k]=v&p$it[q]=x&[p$it][q]=T&p$it.q=y" }
+                decode(query(40), values) // no throw
+                refused { decode(query(70), values) }
+            }
+
+            it("counts the second copy of a list that a map turns into a conflict map") {
+                val values = cached("L" to list(1000), base = options.copy(listLimit = 1_000_000))
+                fun query(uses: Int) =
+                    times(uses) { "p$it[q][k]=v&p$it[q]=x&[p$it][q]=L&p$it[q][m]=1" }
+                decode(query(20), values) // no throw
+                refused { decode(query(30), values) }
+            }
+
+            it("counts the copy of a target that compares keys by identity from part way on") {
+                // Merging the child writes the first string key into the source, an identity map.
+                val alias = Any()
+                val right = IdentityHashMap<Any?, Any?>().apply { put(alias, listOf("new")) }
+                val left = LinkedHashMap<Any?, Any?>(map(1000)).apply { put(alias, right) }
+                // 98,500 of the 100,000 entries that may be visited are used up.
+                val budget = MergeBudget()
+                val twice = arrayListOf<Any?>("t")
+                budget.note(twice)
+                budget.note(twice)
+                budget.spend(Any(), 98_500)
+                val state = Utils.CopyState(budget = budget)
+                val entries =
+                    Utils.copyTopLevelInputEntries(
+                        linkedMapOf<String, Any?>("a" to left, "[a]" to right),
+                        state,
+                    )
+                refused {
+                    Utils.merge(
+                        entries[0].second,
+                        entries[1].second,
+                        copyState = state,
+                        activePairs = HashSet(),
+                        budget = budget,
+                    )
+                }
+            }
+
+            it("counts the copy of a sorted target that rejects a key part way on") {
+                var reject = false
+                val order =
+                    Comparator<String> { a, b ->
+                        if (reject && (a == "later" || b == "later")) {
+                            reject = false
+                            throw ClassCastException()
+                        }
+                        a.compareTo(b)
+                    }
+                val sorted =
+                    TreeMap<String, Any?>(order).apply {
+                        putAll(map(1000))
+                        put("early", listOf("start"))
+                    }
+                // Read while the merge is under way, after the order took both keys.
+                val streamed = Iterable {
+                    reject = true
+                    listOf("next").iterator()
+                }
+                val values =
+                    cached("T" to sorted, "M" to linkedMapOf("early" to streamed, "later" to "z"))
+                fun query(uses: Int) = times(uses) { "p$it=T&[p$it]=M" }
+                decode(query(30), values) // no throw
+                refused { decode(query(70), values) }
+            }
+
+            it("counts the walk of a set member that is never hashed") {
+                // The one member of a set is told apart from nothing, so only the walk reads it.
+                val set = linkedSetOf<Any?>(list(1000))
+                fun input(uses: Int): Map<String, Any?> =
+                    (0 until uses).associate<Int, String, Any?> { "p$it" to set } +
+                        (0 until uses).associate { "[p$it]" to emptySet<Any?>() } +
+                        (0 until uses).associate { "p$it[k]" to "x" }
+                decode(input(90)) // no throw
+                refused { decode(input(150)) }
+            }
+
+            it("counts the keys of a sorted overflow map that a decoder hands back") {
+                fun values() =
+                    cached(
+                        "O" to sortedOverflow(TreeMap<String, Any?>(map(1000))),
+                        base = options.copy(listLimit = 3),
+                    )
+                fun query(uses: Int) = times(uses) { "p$it=O&p$it=x" }
+                decode(query(70), values()) // no throw
+                refused { decode(query(150), values()) }
+            }
+
+            it("counts the copy of a sorted overflow map that cannot take the next key") {
+                val order =
+                    Comparator<String> { a, b ->
+                        a.removePrefix("+").compareTo(b.removePrefix("+"))
+                    }
+                val overflow =
+                    sortedOverflow(TreeMap<String, Any?>(order).apply { putAll(map(1000)) })
+                // The next free index is 4, and the order takes "+4" for it.
+                overflow["+4"] = "taken"
+                val values = cached("O" to overflow, base = options.copy(listLimit = 3))
+                fun query(uses: Int) = times(uses) { "p$it=O&p$it=x" }
+                decode(query(40), values) // no throw
+                refused { decode(query(70), values) }
             }
 
             // Only counting would ask for it here: the collections are never read or merged.
