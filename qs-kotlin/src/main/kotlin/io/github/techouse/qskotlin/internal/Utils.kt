@@ -259,10 +259,10 @@ internal object Utils {
         value is Iterable<*> && value !is Collection<*> && value !is Map<*, *>
 
     /**
-     * Whether [MergeBudget.measure] leaves the members of [value] unread. That is a lazy iterable,
-     * a container type of the caller's, or a view of the JDK or the Kotlin library, which may read
-     * one of those. Reading them runs the caller's code and may only be possible once, so decode
-     * records their members where it reads them itself.
+     * Whether [MergeBudget.measure] leaves [value] alone. That is a lazy iterable, a container type
+     * of the caller's, or a view of the JDK or the Kotlin library, which may read one of those.
+     * Reading them, or asking their size, runs the caller's code and may only be possible once, so
+     * decode counts them and records their members where it reads them itself.
      */
     internal fun isUnwalked(value: Any?): Boolean {
         if (value !is Map<*, *> && value !is Iterable<*>) return false
@@ -319,6 +319,8 @@ internal object Utils {
         private var seen: MutableSet<Any>? = null
         // Iterables and collections that [measure] does not walk, once decode has read them.
         private var consumed: MutableSet<Any>? = null
+        // The entries counted as input for each of those, maps included.
+        private var readEntries: IdentityHashMap<Any, Int>? = null
         // Lists decode built itself for one key, counted as they were built: the copy a `[]`
         // segment makes of one is not counted again.
         private var built: MutableSet<Any>? = null
@@ -393,10 +395,9 @@ internal object Utils {
         }
 
         private fun measure(container: Any) {
-            // A lazy iterable has no size here: see [consume].
-            if (container !is Map<*, *> && container !is Collection<*>) return
-            inputSize += entries(container)
+            // One of these is counted, and its members recorded, where decode reads it.
             if (isUnwalked(container)) return
+            inputSize += entries(container)
             when (container) {
                 is Map<*, *> -> container.values.forEach(::note)
                 is List<*> -> container.forEachDefined { _, member -> note(member) }
@@ -416,14 +417,26 @@ internal object Utils {
                 else -> 1
             }
 
-        /** Records the [count] entries decode read from [source], if it is a lazy iterable. */
+        /**
+         * Counts [count] entries that decode read from [source] as input, if [measure] does not: a
+         * container of the caller's is not asked for its size, and a lazy iterable has none.
+         * Reading it again adds nothing, but reading more of it does.
+         */
         fun consume(source: Any?, count: Int) {
-            if (source == null || !isLazyIterable(source)) return
-            if (firstRead(source)) inputSize += count else shared = true
+            if (source == null || !isUnwalked(source)) return
+            // Nothing else tells that a lazy iterable is in two places.
+            if (isLazyIterable(source) && !firstRead(source)) shared = true
+            val readEntries = readEntries ?: IdentityHashMap<Any, Int>().also { readEntries = it }
+            val before = readEntries[source] ?: 0
+            if (count > before) {
+                readEntries[source] = count
+                inputSize += count - before
+            }
         }
 
         /** Records the [items] decode read from [source], a collection that [isUnwalked]. */
         fun noteMembers(source: Any, items: Collection<*>) {
+            consume(source, items.size)
             // Folding both spellings of a key reads it again.
             if (firstRead(source)) items.forEach(::note)
         }
@@ -448,13 +461,14 @@ internal object Utils {
          * tells how much that is, and one that throws counts nothing.
          */
         fun spendHashed(value: Any?) {
-            visited +=
+            val count =
                 try {
                     entries(value)
                 } catch (_: RuntimeException) {
                     0
                 }
-            if (visited > limit) check()
+            consume(value, count)
+            spendEntries(count)
         }
 
         /** Counts reading [count] entries that no container may hold: dropped ones too. */
@@ -954,6 +968,7 @@ internal object Utils {
             state.budget?.addInput(key.length)
         }
         state.budget?.note(input)
+        unwalked?.consume(input, entries.size)
 
         if (coercedKeys.isEmpty()) {
             entries.replaceAll { (key, value) -> key to copyInputValue(value, state) }
@@ -1061,10 +1076,13 @@ internal object Utils {
             when (val task = queue.removeFirst()) {
                 is CopyTask.MapTask -> {
                     val unwalked = state.budget?.takeIf { isUnwalked(task.source) }
+                    var entries = 0
                     for ((k, v) in task.read) {
                         unwalked?.note(v)
+                        entries++
                         task.target[k] = scheduleContainer(v)
                     }
+                    unwalked?.consume(task.source, entries)
                     val read = task.read.takeIf { it !== task.source }
                     copyMapMetadata(task.source, task.target, read?.keys)
                 }
@@ -1075,6 +1093,7 @@ internal object Utils {
                         unwalked?.note(item)
                         task.target.add(scheduleContainer(item))
                     }
+                    unwalked?.consume(task.source, task.target.size)
                 }
             }
         }
@@ -2712,7 +2731,9 @@ internal object Utils {
                             return list
                         }
                         if (currentSource is Iterable<*>) {
-                            if (currentSource is Collection<*>) budget?.spend(currentSource)
+                            val sized =
+                                currentSource is Collection<*> && hasKnownSize(currentSource)
+                            if (sized) budget?.spend(currentSource)
                             val targetList = writableList()
                             frame.countedTarget = targetList !== currentTarget
                             if (frame.countedTarget) budget?.spend(currentTarget)
@@ -2724,9 +2745,7 @@ internal object Utils {
                                         unpackIfNeeded(it, true, currentSource)
                                     }
                                 }
-                            if (currentSource !is Collection<*>) {
-                                spendRead(currentSource, rawSourceList)
-                            }
+                            if (!sized) spendRead(currentSource, rawSourceList)
                             // Snapshot a self-merge so in-place writes to targetList do
                             // not disturb source reads.
                             val sourceList: List<Any?> =
@@ -2826,7 +2845,9 @@ internal object Utils {
                                 } else {
                                     null
                                 }
-                            if (countsTargetRead) budget?.spend(targetItems)
+                            if (countsTargetRead) {
+                                spendRead(currentTarget, checkNotNull(targetItems))
+                            }
                             if (positionalTarget != null) {
                                 val normalizeToMap =
                                     !frame.options.parseLists &&
@@ -2953,7 +2974,7 @@ internal object Utils {
                                                     currentTarget,
                                                 )
                                             }
-                                    if (countsTargetRead) budget?.spendEntries(read)
+                                    if (countsTargetRead) spendReadEntries(currentTarget, read)
                                     val elements = base + currentSource
                                     copyState?.mergeSet(elements) ?: elements.toSet()
                                 }

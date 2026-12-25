@@ -8,6 +8,7 @@ import io.github.techouse.qskotlin.models.Decoder as ValueDecoder
 import io.github.techouse.qskotlin.models.IterableValuesMap
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import java.util.Collections
@@ -319,6 +320,78 @@ class MergeBudgetInternalSpec :
                 budget.shared shouldBe false
                 budget.consume(iterable, 1)
                 budget.shared shouldBe true
+            }
+        }
+
+        describe("a container of the caller's") {
+            it("is left alone when the input is measured") {
+                var calls = 0
+                val own =
+                    object : AbstractSet<Any?>() {
+                        override val size: Int
+                            get() = 1.also { calls++ }
+
+                        override fun iterator(): Iterator<Any?> =
+                            listOf<Any?>("v").iterator().also { calls++ }
+                    }
+                val budget = Utils.MergeBudget()
+
+                for (value in listOf(own, Collections.unmodifiableSet(own))) budget.note(value)
+                budget.measure()
+
+                calls shouldBe 0
+            }
+
+            it("is asked for its size no more often than without counting") {
+                var sizes = 0
+                fun set(): Set<Any?> =
+                    object : AbstractSet<Any?>() {
+                        override val size: Int
+                            get() = 2.also { sizes++ }
+
+                        override fun iterator(): Iterator<Any?> = listOf<Any?>("x", "y").iterator()
+                    }
+                fun list(): List<Any?> =
+                    object : AbstractList<Any?>() {
+                        override val size: Int
+                            get() = 2.also { sizes++ }
+
+                        override fun get(index: Int): Any = "x"
+                    }
+                fun asked(budget: Utils.MergeBudget?, target: Any, source: Any): Int {
+                    sizes = 0
+                    Utils.merge(target, source, DecodeOptions(), Utils.CopyState(budget = budget))
+                    return sizes
+                }
+                val pairs: List<Pair<() -> Any, () -> Any>> =
+                    listOf(
+                        { mutableListOf("a") } to { set() },
+                        { set() } to { mutableListOf("a") },
+                        { set() } to { "a" },
+                        { "a" } to { set() },
+                        { linkedMapOf("k" to "v") } to { set() },
+                        { set() } to { set() },
+                    )
+
+                for ((target, source) in pairs) {
+                    asked(counting(), target(), source()) shouldBe asked(null, target(), source())
+                }
+
+                // A comma group past the list limit that the decoder returns.
+                fun grouped(budget: Utils.MergeBudget?): Int {
+                    val decoder = ValueDecoder { value, _, _ ->
+                        if (value == "L") list() else value
+                    }
+                    sizes = 0
+                    Decoder.parseQueryStringValues(
+                        "a=L",
+                        DecodeOptions(comma = true, listLimit = 1, decoder = decoder),
+                        budget,
+                    )
+                    return sizes
+                }
+                // Counting copies the group by reading it, which asks for less than combining does.
+                grouped(counting()) shouldBeLessThan grouped(null)
             }
         }
 

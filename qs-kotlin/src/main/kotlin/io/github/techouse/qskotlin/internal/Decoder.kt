@@ -552,11 +552,13 @@ internal object Decoder {
             var madeMap = false
             if (!joins && options.comma && value is List<*> && value.size > options.listLimit) {
                 madeMap = true
-                budget?.spend(value)
+                // A list of the caller's is counted by the copy that reads it.
+                val items = snapshotLazyIterable(value, budget)
+                budget?.spend(items)
                 value =
                     Utils.combine(
                         emptyList<Any?>(),
-                        snapshotLazyIterable(value, budget),
+                        items,
                         options.listLimit,
                         options.throwOnLimitExceeded,
                     )

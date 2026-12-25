@@ -853,6 +853,122 @@ class DecodeMergeLimitSpec :
                 )
             }
 
+            it("takes what it reads of a caller's set as input, whether it can tell its size") {
+                val items = list(20_000)
+                val kinds: List<Pair<String, () -> Any>> =
+                    listOf(
+                        "set" to { LinkedHashSet(items) },
+                        "caller's set" to { OwnSet(items) },
+                        "set that cannot tell its size" to { UnsizedSet(items) },
+                        "collection that cannot tell its size" to { UnsizedCollection(items) },
+                        "set made from a map" to
+                            {
+                                Collections.newSetFromMap(LinkedHashMap<Any?, Boolean>()).apply {
+                                    addAll(items)
+                                }
+                            },
+                    )
+                // Each use reads the one container again.
+                val shapes: List<Pair<String, (Int, Any) -> Map<String, Any>>> =
+                    listOf(
+                        "after a value" to
+                            { uses, shared ->
+                                (0 until uses).associate<Int, String, Any> { "p$it" to "v" } +
+                                    (0 until uses).associate { "[p$it]" to shared }
+                            },
+                        "before a value" to
+                            { uses, shared ->
+                                (0 until uses).associate<Int, String, Any> { "p$it" to shared } +
+                                    (0 until uses).associate { "[p$it]" to "v" }
+                            },
+                        "before a list" to
+                            { uses, shared ->
+                                (0 until uses).associate<Int, String, Any> { "p$it" to shared } +
+                                    (0 until uses).associate { "[p$it]" to listOf("v") }
+                            },
+                        "into a map" to
+                            { uses, shared ->
+                                (0 until uses).associate<Int, String, Any> { "p$it[k]" to "v" } +
+                                    (0 until uses).associate { "p$it" to shared }
+                            },
+                    )
+                // The most uses of one container that decode accepts.
+                fun accepted(build: (Int) -> Map<String, Any?>): Int =
+                    (1..30)
+                        .takeWhile { uses ->
+                            try {
+                                decode(build(uses))
+                                true
+                            } catch (_: IndexOutOfBoundsException) {
+                                false
+                            }
+                        }
+                        .size
+                for ((shape, build) in shapes) {
+                    val ordinary = LinkedHashSet(items)
+                    val expected = accepted { build(it, ordinary) }
+                    withClue(shape) { (expected in 1..29) shouldBe true }
+                    for ((kind, make) in kinds) {
+                        val shared = make()
+                        // A collection that is no set is joined as it is, without being read.
+                        if (shape == "before a value" && shared !is Set<*>) continue
+                        // Joining a list to a set asks the set for its size.
+                        if (shape == "before a list" && kind.endsWith("tell its size")) continue
+                        withClue("$kind $shape") {
+                            accepted { build(it, shared) } shouldBe expected
+                        }
+                    }
+                }
+            }
+
+            it("takes what it reads of a set that a decoder returns as input") {
+                val shared = UnsizedSet(list(20_000))
+                fun query(uses: Int): String = (0 until uses).joinToString("&") { "p$it=S&p$it=v" }
+
+                decode(query(8), returning(shared))
+                shouldThrow<IndexOutOfBoundsException> { decode(query(12), returning(shared)) }
+                    .message shouldContain "may be visited"
+            }
+
+            it("takes what it reads of a caller's list or map as input") {
+                val items = list(20_000)
+                val entries = items.associateWith { "v" }
+                val kinds: List<Pair<String, Any>> =
+                    listOf(
+                        "list that cannot tell its size" to UnsizedList(items),
+                        "caller's map" to OwnMap(entries),
+                        "map made read-only" to Collections.unmodifiableMap(entries),
+                    )
+                for ((kind, shared) in kinds) {
+                    val input =
+                        (0 until 8).associate<Int, String, Any> { "p$it[k]" to "v" } +
+                            (0 until 8).associate { "p$it" to shared }
+                    withClue(kind) { decode(input) }
+                }
+            }
+
+            it("takes the entries of a caller's map as input when it is the whole input") {
+                // One-character keys: their lengths alone would allow only some 230,000 visits.
+                val ordinary = (0 until 20_000).associate { Char(0x4E00 + it).toString() to "v" }
+                val shared = list(1_000)
+
+                decode(OwnMap(ordinary + (0 until 300).associate { "p$it[]" to shared }))
+            }
+
+            it("takes a member of a set that is hashed as input") {
+                val member = OwnSet(list(150_000))
+                val small = mapOf("k" to "v")
+                val input =
+                    mapOf<String, Any>(
+                        "x" to small,
+                        "y" to small,
+                        "s" to linkedSetOf<Any>(member, "w"),
+                        "s[]" to "z",
+                    )
+
+                (decode(input)["s"] as Set<*>) shouldHaveSize 3
+            }
+
             it("measures every kind of container that it counts") {
                 // Eight distinct containers of 20,000 items and one small repeated map: counted
                 // without being measured, they would pass 100,000 with nothing large repeating.
