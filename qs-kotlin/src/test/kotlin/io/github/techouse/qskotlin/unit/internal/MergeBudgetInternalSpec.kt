@@ -265,11 +265,11 @@ class MergeBudgetInternalSpec :
                     listOf(
                         mapOf("s" to item, "t" to item),
                         mapOf("s" to listOf(item), "t" to listOf(item)),
-                        mapOf("s" to sets(item), "t" to sets(item)),
-                        mapOf("s" to sets(item), "t" to listOf(item)),
-                        mapOf("s" to listOf(item), "t" to sets(item)),
-                        mapOf("s" to sets(sets(item)), "t" to item),
-                        mapOf("s" to listOf(sets(item)), "t" to item),
+                        mapOf("s" to linkedSetOf<Any>(item), "t" to linkedSetOf<Any>(item)),
+                        mapOf("s" to linkedSetOf<Any>(item), "t" to listOf(item)),
+                        mapOf("s" to listOf(item), "t" to linkedSetOf<Any>(item)),
+                        mapOf("s" to linkedSetOf<Any>(linkedSetOf<Any>(item)), "t" to item),
+                        mapOf("s" to listOf(linkedSetOf<Any>(item)), "t" to item),
                         mapOf("s" to set, "t" to set),
                         mapOf("s" to iterable, "t" to iterable),
                     )) {
@@ -281,7 +281,7 @@ class MergeBudgetInternalSpec :
                 val pool =
                     mapOf(
                         "A" to listOf(item),
-                        "B" to sets(item),
+                        "B" to linkedSetOf<Any>(item),
                         "C" to listOf(item),
                         "D" to sets(),
                     )
@@ -337,6 +337,30 @@ class MergeBudgetInternalSpec :
                 val budget = Utils.MergeBudget()
 
                 for (value in listOf(own, Collections.unmodifiableSet(own))) budget.note(value)
+                budget.measure()
+
+                calls shouldBe 0
+            }
+
+            it("leaves the map behind a set made from it alone when the input is measured") {
+                var calls = 0
+                val backing =
+                    object : AbstractMutableMap<Any?, Boolean>() {
+                        private val data = LinkedHashMap<Any?, Boolean>()
+
+                        override val size: Int
+                            get() = data.size.also { calls++ }
+
+                        override val entries: MutableSet<MutableMap.MutableEntry<Any?, Boolean>>
+                            get() = data.entries.also { calls++ }
+
+                        override fun put(key: Any?, value: Boolean): Boolean? = data.put(key, value)
+                    }
+                val view = Collections.newSetFromMap(backing).apply { add("v") }
+                val budget = Utils.MergeBudget()
+                calls = 0
+
+                budget.note(view)
                 budget.measure()
 
                 calls shouldBe 0

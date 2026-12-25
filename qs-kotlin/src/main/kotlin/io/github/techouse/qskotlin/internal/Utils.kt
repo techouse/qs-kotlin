@@ -290,6 +290,8 @@ internal object Utils {
             "java.util.Collections\$Synchronized",
             "java.util.Collections\$Checked",
             "java.util.Collections\$AsLIFOQueue",
+            "java.util.Collections\$SetFromMap",
+            "java.util.Collections\$SequencedSetFromMap",
             "java.util.AbstractList\$",
             "java.util.AbstractMap\$",
             "java.util.Reverse",
