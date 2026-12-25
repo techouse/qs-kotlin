@@ -1156,6 +1156,74 @@ class MergeLimitSpec :
                 refused { decode(query, returning(once, once)) }
             }
 
+            it("takes what it reads of a caller's set as input, whether it can tell its size") {
+                val items = list(20_000)
+                val kinds: List<Pair<String, () -> Any>> =
+                    listOf(
+                        "set" to { LinkedHashSet(items) },
+                        "caller's set" to { OwnSet(items) },
+                        "set that cannot tell its size" to { UnsizedSet(items) },
+                    )
+                // Each use reads the one container again.
+                val shapes: List<Pair<String, (Int, Any) -> Map<String, Any?>>> =
+                    listOf(
+                        "after a value" to
+                            { uses, shared ->
+                                (0 until uses).associate<Int, String, Any?> { "p$it" to "v" } +
+                                    (0 until uses).associate { "[p$it]" to shared }
+                            },
+                        "before a value" to
+                            { uses, shared ->
+                                (0 until uses).associate<Int, String, Any?> { "p$it" to shared } +
+                                    (0 until uses).associate { "[p$it]" to "v" }
+                            },
+                        "into a map" to
+                            { uses, shared ->
+                                (0 until uses).associate<Int, String, Any?> { "p$it[k]" to "v" } +
+                                    (0 until uses).associate { "p$it" to shared }
+                            },
+                    )
+                // The most uses of one container that decode accepts.
+                fun accepted(build: (Int) -> Map<String, Any?>): Int =
+                    (1..30)
+                        .takeWhile { uses ->
+                            try {
+                                decode(build(uses))
+                                true
+                            } catch (_: IndexOutOfBoundsException) {
+                                false
+                            }
+                        }
+                        .size
+                for ((shape, build) in shapes) {
+                    val ordinary = LinkedHashSet(items)
+                    val expected = accepted { build(it, ordinary) }
+                    withClue(shape) { (expected in 1..29) shouldBe true }
+                    for ((kind, make) in kinds) {
+                        val shared = make()
+                        withClue("$kind $shape") {
+                            accepted { build(it, shared) } shouldBe expected
+                        }
+                    }
+                }
+            }
+
+            it("takes a key of the query as written for what a decoder has not been asked yet") {
+                // The decoder makes the first key longer than all of the query that follows it.
+                val long = "z".repeat(100_000)
+                val shared = list(1_000)
+                val decoder = Decoder { value, _, _ ->
+                    when (value) {
+                        "k" -> long
+                        "L" -> shared
+                        else -> value
+                    }
+                }
+                val query = "k=1&" + times(1_100) { "p$it=L&p$it=x" } + "&" + times(30_000) { "a" }
+
+                decode(query, options.copy(decoder = decoder)).size shouldBe 1_102
+            }
+
             it("does not compare or hash the members of a set to count") {
                 val member = Counted()
                 val set = linkedSetOf<Any?>(member)
