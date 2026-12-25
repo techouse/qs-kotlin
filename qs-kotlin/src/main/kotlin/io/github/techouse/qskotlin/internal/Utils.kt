@@ -260,8 +260,8 @@ internal object Utils {
 
     /**
      * Whether [MergeBudget.measure] leaves [value] alone. That is every container but the plain
-     * ones: reading it, or asking its size, may run the caller's code and may only be possible once,
-     * so decode counts it and records its members where it reads it itself.
+     * ones: reading it, or asking its size, may run the caller's code and may only be possible
+     * once, so decode counts it and records its members where it reads it itself.
      */
     internal fun isUnwalked(value: Any?): Boolean {
         if (value !is Map<*, *> && value !is Iterable<*>) return false
@@ -281,8 +281,8 @@ internal object Utils {
     }
 
     // The classes that are walked: the plain containers of the JDK and of the Kotlin library, which
-    // hold their entries themselves. Everything else may read a container of the caller's: a type of
-    // theirs, and every view, whichever class it has.
+    // hold their entries themselves. Everything else may read a container of the caller's: a type
+    // of theirs, and every view, whichever class it has.
     private val PLAIN_TYPES: Set<Class<*>> =
         setOf(
             ArrayList::class.java,
@@ -309,7 +309,8 @@ internal object Utils {
             emptyMap<Any?, Any?>().javaClass,
         )
 
-    // Plain containers too, by name: `List.of` and `buildList` have no class that can be named here.
+    // Plain containers too, by name: `List.of` and `buildList` have no class that can be named
+    // here.
     private val PLAIN_NAMES =
         listOf("java.util.ImmutableCollections\$", "kotlin.collections.builders.")
 

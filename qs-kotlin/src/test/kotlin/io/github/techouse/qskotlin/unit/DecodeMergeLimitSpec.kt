@@ -149,7 +149,7 @@ class DecodeMergeLimitSpec :
                                 "L" -> values
                                 else -> value
                             }
-                        }
+                        },
                     )
                 val bean =
                     java.lang.management.ManagementFactory.getThreadMXBean()
@@ -1243,7 +1243,7 @@ class DecodeMergeLimitSpec :
                                     value == "L" -> list(5_000)
                                     else -> value
                                 }
-                            }
+                            },
                         )
                     withClue(n) {
                         decode("a=V", options).size shouldBe 1
@@ -1264,7 +1264,7 @@ class DecodeMergeLimitSpec :
                                         value == "L" -> shared
                                         else -> value
                                     }
-                                }
+                                },
                             ),
                         )
                     }
