@@ -21,6 +21,20 @@ import java.util.Collections
 class DecodeMergeLimitSpec :
     DescribeSpec({
         describe("repeated references to one container") {
+            it("count the keys tried when a sorted map is merged into a map") {
+                // The number cannot be ordered with the strings, so the map is kept as it is.
+                val left = list(10_000).associateWith { it }
+                val right = java.util.TreeMap<Any?, Any?>().apply { put(0, "x") }
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 500) {
+                    input["p$i"] = left
+                    input["[p$i]"] = right
+                }
+                shouldThrow<IndexOutOfBoundsException> { decode(input) }
+                    .message
+                    .shouldContain("Merge limit exceeded.")
+            }
+
             it("throw past the limit, whatever throwOnLimitExceeded says") {
                 for (strict in listOf(false, true)) {
                     val list = list(1_000)

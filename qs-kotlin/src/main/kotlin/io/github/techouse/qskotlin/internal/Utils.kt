@@ -2602,8 +2602,15 @@ internal object Utils {
                     currentTarget as Map<Any?, Any?>
                 }
 
-            // A conversion or a key scan; a list turned into a map above is counted once.
-            if (currentTarget !== normalizedTarget || scansKeys(normalizedTarget)) {
+            // A conversion or a key scan; a list turned into a map above is counted once. With a
+            // sorted source, choosing the key policy tries each of the target's keys in its order.
+            if (
+                currentTarget !== normalizedTarget ||
+                    scansKeys(normalizedTarget) ||
+                    (currentSource is SortedMap<*, *> &&
+                        normalizedTarget !is IdentityHashMap<*, *> &&
+                        normalizedTarget !is HybridIdentityMap)
+            ) {
                 budget?.spend(normalizedTarget)
                 frame.countedTarget = true
             }
