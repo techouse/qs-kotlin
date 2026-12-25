@@ -370,6 +370,9 @@ internal object Decoder {
                             mutableListOf<Any?>().also { budget?.built(it, 0) }
 
                         Utils.isOverflow(leaf) -> leaf
+                        // A list made for this key, by the last `[]` step or by combining a repeated
+                        // key, is nobody else's: another `[]` step takes it as it is.
+                        leaf != null && (leaf === made || budget?.isCombined(leaf) == true) -> leaf
                         else -> {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
@@ -383,21 +386,14 @@ internal object Decoder {
                                 } else {
                                     leaf
                                 }
-                            // A list decode made for this key was counted when it was made.
-                            val own = leaf.takeIf {
-                                it != null && (it === made || budget?.isCombined(it) == true)
-                            }
                             Utils.combine(
                                     emptyList<Any?>(),
                                     unpackedLeaf,
                                     options.listLimit,
                                     options.throwOnLimitExceeded,
-                                    budget.takeIf { own == null },
+                                    budget,
                                 )
-                                .also {
-                                    made = it
-                                    if (own != null) budget?.copied(own, sizeOf(own), it)
-                                }
+                                .also { made = it }
                         }
                     }
             } else {

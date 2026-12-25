@@ -14,6 +14,7 @@ import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldStartWith
 import io.kotest.matchers.types.shouldBeSameInstanceAs
+import java.lang.management.ManagementFactory
 import java.util.IdentityHashMap
 import java.util.TreeMap
 
@@ -156,6 +157,15 @@ private class Counted {
         calls++
         return this === other
     }
+}
+
+/** The bytes this thread allocates while running [block]. */
+private fun allocatedBy(block: () -> Unit): Long {
+    val bean = ManagementFactory.getThreadMXBean() as com.sun.management.ThreadMXBean
+    @Suppress("DEPRECATION") val thread = Thread.currentThread().id
+    val before = bean.getThreadAllocatedBytes(thread)
+    block()
+    return bean.getThreadAllocatedBytes(thread) - before
 }
 
 private fun refused(block: () -> Unit) {
@@ -1310,6 +1320,20 @@ class MergeLimitSpec :
                     input["[p$i]"] = right
                 }
                 refused { decode(input) }
+            }
+
+            it("copies a list once for a run of empty bracket segments") {
+                val values = list(200_000)
+                val deep = options.copy(depth = 100, listLimit = 10_000_000)
+                // A copy for each segment would take more than 80 MB.
+                val map =
+                    linkedMapOf<String, Any?>("a" + "[]".repeat(100) to values, "b" to values)
+                (allocatedBy { decode(map, deep) } < 30_000_000) shouldBe true
+                // The list a repeated key is combined into is not copied either.
+                val withList = cached("L" to values, "k" to "a" + "[]".repeat(100), base = deep)
+                val query = "k=L&k=L"
+                (allocatedBy { decode(query, withList) } < 30_000_000) shouldBe true
+                (decode(query, withList)["a"] as List<*>).size shouldBe 400_000
             }
 
             it("does not compare or hash the members of a set to count") {
