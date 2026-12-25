@@ -68,6 +68,37 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("count all that a member of a set reads to hash or compare itself") {
+                fun sorted(value: Any?) = java.util.TreeMap<String, Any?>(mapOf("a" to value))
+                // What holds the shared map is new each time, so that it is hashed again.
+                fun input(uses: Int, members: () -> List<Any?>) =
+                    (0 until uses)
+                        .flatMap { listOf("p$it" to setOf("x"), "[p$it]" to members()) }
+                        .toMap()
+                val shared = list(20_000).associateWith { it }
+                val equal = list(20_000).associateWith { it }
+                val repeated = list(1)
+
+                for ((clue, members) in
+                    listOf<Pair<String, () -> List<Any?>>>(
+                        "value" to { listOf(sorted(shared)) },
+                        "key" to { listOf(sorted(mapOf(shared to repeated))) },
+                        "compared" to { listOf(sorted(shared), sorted(equal)) },
+                    )) {
+                    withClue(clue) {
+                        decode(input(1, members)) // no throw
+                        shouldThrow<IndexOutOfBoundsException> { decode(input(100, members)) }
+                    }
+                }
+
+                var nested: Any = sorted("1")
+                repeat(22) {
+                    val inner = nested
+                    nested = java.util.TreeMap<String, Any?>(mapOf("a" to inner, "b" to inner))
+                }
+                shouldThrow<IndexOutOfBoundsException> { decode(input(1) { listOf(nested) }) }
+            }
+
             it("count the keys read to append to a sorted overflow map") {
                 val sorted = java.util.TreeMap(list(1_000).associateWith { it })
                 fun input(uses: Int) =

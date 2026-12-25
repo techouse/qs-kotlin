@@ -535,18 +535,65 @@ internal object Utils {
         }
 
         /**
-         * Counts hashing or comparing [value]. Its own code does the reading then, so only its size
-         * tells how much that is, and one that throws counts nothing.
+         * Counts hashing or comparing [value], all the way down. Its own code does the reading
+         * then, so only the sizes tell how much that is.
          */
         fun spendHashed(value: Any?) {
-            val count =
-                try {
-                    entries(value)
-                } catch (_: RuntimeException) {
-                    0
+            consume(value, askedEntries(value))
+            visited += deepEntries(value ?: return)
+            if (visited > limit) check()
+        }
+
+        /** The size of [value]; one that throws counts nothing. */
+        private fun askedEntries(value: Any?): Int =
+            try {
+                entries(value)
+            } catch (_: RuntimeException) {
+                0
+            }
+
+        // The entries of [root] and of the plain containers inside it, each as often as a hash
+        // reads it. A container the caller defines hashes in its own way, and an identity map does
+        // not hash what is inside: they count their own entries only.
+        private fun deepEntries(root: Any): Long {
+            class Frame(val node: Any, val children: Iterator<Any?>, var total: Long) {
+                // Far above any limit, and no overflow however often it is added.
+                fun add(entries: Long) {
+                    total = minOf(total + entries, Int.MAX_VALUE.toLong())
                 }
-            consume(value, count)
-            spendEntries(count)
+            }
+
+            val sizes = IdentityHashMap<Any, Long>()
+            fun enter(node: Any): Frame {
+                // A cycle adds nothing: the container is being sized already.
+                sizes[node] = 0
+                val children =
+                    when {
+                        isUnwalked(node) || node is IdentityHashMap<*, *> -> emptyList<Any?>()
+                        // A key is hashed too. Most are strings.
+                        node is Map<*, *> ->
+                            node.keys.filter { it is Map<*, *> || it is Iterable<*> } + node.values
+                        else -> node as Iterable<Any?>
+                    }
+                return Frame(node, children.iterator(), askedEntries(node).toLong())
+            }
+
+            val stack = ArrayDeque<Frame>()
+            stack.addLast(enter(root))
+            while (true) {
+                val frame = stack.last()
+                if (frame.children.hasNext()) {
+                    val child = frame.children.next()
+                    if (child !is Map<*, *> && child !is Iterable<*>) continue
+                    val known = sizes[child]
+                    if (known == null) stack.addLast(enter(child)) else frame.add(known)
+                } else {
+                    stack.removeLast()
+                    sizes[frame.node] = frame.total
+                    val parent = stack.lastOrNull() ?: return frame.total
+                    parent.add(frame.total)
+                }
+            }
         }
 
         /** Counts reading [count] entries that no container may hold: dropped ones too. */

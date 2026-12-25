@@ -960,11 +960,13 @@ A custom `decoder` can return such a numeric-keyed map, for example one that an 
 `a=x&a=B` keeps every entry when the decoder returns the map for `B`, as in Node `qs`. A later `a=` or `a[]=` value
 throws (`a=B&a=x`).
 
-Separately from `listLimit`, decoding throws `IndexOutOfBoundsException` when merging repeated
-references to one container (returned by a custom decoder or held by a `Map` input) visits too many
-entries: more than 100,000, or ten times the size of the input if that is more. This applies whatever
-`throwOnLimitExceeded` says. Input without a repeated container is not affected. The input of a query counts wherever
-it stands, but a container that a custom decoder returns further on in the query cannot be in the size yet.
+Separately from `listLimit`, decoding limits how many entries merging may visit when the
+input holds one container in several places (returned by a custom decoder or held by a `Map` input).
+All merging of containers then counts, not only that of the repeated one. Visiting more than 100,000
+entries, or ten times the size of the input if that is more, throws `IndexOutOfBoundsException`,
+whatever `throwOnLimitExceeded` says. The size of the input is the length of its distinct top-level
+keys, plus one for each value (however long it is; with `comma`, for each item), plus the number of
+entries of each distinct container. Input without a repeated container is not affected.
 
 > **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
 > delimiter over an earlier bare `=` when a bracket (literal or percent-encoded) opens before the first
