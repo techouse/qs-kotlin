@@ -400,6 +400,43 @@ class DecodeMergeLimitSpec :
                 shouldThrow<IndexOutOfBoundsException> { decode(input(150)) }
             }
 
+            it("do not need the size of a caller's own collection") {
+                val twice = listOf("t")
+                val options = returning(UnsizedSet(list(3)))
+                val inputs =
+                    listOf<(Any) -> Map<String, Any>>(
+                        { mapOf("a" to it, "a[k]" to "x") },
+                        { mapOf("a" to it, "[a]" to "x") },
+                        { mapOf("a" to "x", "[a]" to it) },
+                    )
+
+                for (input in inputs) {
+                    for (own in listOf(UnsizedSet(list(3)), UnsizedCollection(list(3)))) {
+                        decode(mapOf("x" to twice, "y" to twice) + input(own)) // no throw
+                    }
+                }
+                decode("a=x&a=L", options)["a"] shouldBe listOf("x", "v0", "v1", "v2")
+                decode("a=L&a=x", options)["a"] shouldBe listOf("v0", "v1", "v2", "x")
+            }
+
+            it("are counted by what decode reads of a caller's own collection") {
+                val shapes =
+                    listOf<(Int, Any) -> Map<String, Any>>(
+                        { i, own -> mapOf("p$i" to own, "p$i[k]" to "x") },
+                        { i, own -> mapOf("p$i" to own, "[p$i]" to "x") },
+                        { i, own -> mapOf("p$i" to "x", "[p$i]" to own) },
+                    )
+
+                for (shape in shapes) {
+                    val own = OwnSet(list(1_000))
+                    fun input(uses: Int) =
+                        (0 until uses).map { shape(it, own) }.reduce { all, one -> all + one }
+
+                    decode(input(30)) // no throw
+                    shouldThrow<IndexOutOfBoundsException> { decode(input(150)) }
+                }
+            }
+
             it("are counted without comparing the members of a merged set") {
                 fun reads(merges: Int): Int {
                     var reads = 0
@@ -699,6 +736,21 @@ private class OwnMap(private val inner: Map<String, Any?>) : AbstractMap<String,
 private class OwnSet(private val items: List<Any?>) : AbstractSet<Any?>() {
     override val size: Int
         get() = items.size
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+}
+
+/** Collections that can be read, but do not tell their size. */
+private class UnsizedSet(private val items: List<Any?>) : AbstractSet<Any?>() {
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+}
+
+private class UnsizedCollection(private val items: List<Any?>) : AbstractCollection<Any?>() {
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
 
     override fun iterator(): Iterator<Any?> = items.iterator()
 }

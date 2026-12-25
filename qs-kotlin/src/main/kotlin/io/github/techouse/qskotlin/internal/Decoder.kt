@@ -193,17 +193,21 @@ internal object Decoder {
         return true
     }
 
+    /** Copies [value] without asking for its size, which the caller's own type need not tell. */
+    private fun copyByReading(value: Iterable<*>): ArrayList<Any?> {
+        val items = ArrayList<Any?>()
+        for (item in value) items.add(item)
+        return items
+    }
+
     private fun snapshotLazyIterable(value: Any?, budget: Utils.MergeBudget?): Any? {
         if (value !is Iterable<*>) return value
         if (value is Collection<*>) {
             // Spreading leaves only the members, so record those of a caller's own type here.
             if (budget == null || !Utils.isUnwalked(value)) return value
-            return ArrayList(value).also { budget.noteMembers(value, it) }
+            return copyByReading(value).also { budget.noteMembers(value, it) }
         }
-        val items = ArrayList<Any?>()
-        for (item in value) {
-            items.add(item)
-        }
+        val items = copyByReading(value)
         // A map that is also iterable was noted whole, members included.
         if (budget != null && Utils.isLazyIterable(value)) {
             budget.consume(value, items)

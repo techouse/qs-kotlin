@@ -2338,6 +2338,13 @@ internal object Utils {
             budget?.spend(items)
         }
 
+        /**
+         * Whether decode may ask [value] for its size to count it. A collection of the caller's own
+         * type is counted by what was read of it instead: decode itself may never need its size.
+         */
+        fun hasKnownSize(value: Collection<*>): Boolean =
+            budget == null || value is List<*> || !isUnwalked(value)
+
         /** Copies an item of a non-list [from] so that merging does not write to the caller's. */
         fun unpackIfNeeded(value: Any?, fromNonListIterable: Boolean, from: Any?): Any? =
             if (copyState != null && fromNonListIterable)
@@ -2416,7 +2423,9 @@ internal object Utils {
                     }
                     spendRead(
                         currentTarget,
-                        if (currentTarget is Collection<*>) currentTarget else indexed.values,
+                        if (currentTarget is Collection<*> && hasKnownSize(currentTarget))
+                            currentTarget
+                        else indexed.values,
                     )
                     frame.countedTarget = true
                     if (wasConflict) {
@@ -2717,7 +2726,11 @@ internal object Utils {
                     }
 
                     targetIterable != null -> {
-                        if (targetIterable is Collection<*>) budget?.spend(targetIterable)
+                        val countsTargetRead =
+                            targetIterable is Collection<*> && !hasKnownSize(targetIterable)
+                        if (targetIterable is Collection<*> && !countsTargetRead) {
+                            budget?.spend(targetIterable)
+                        }
                         val targetValues =
                             if (currentTarget is Set<*>) setMergeCandidates(currentTarget)
                             else targetIterable
@@ -2737,6 +2750,7 @@ internal object Utils {
                                 } else {
                                     null
                                 }
+                            if (countsTargetRead) budget?.spend(targetItems ?: positionalTarget)
                             if (positionalTarget != null) {
                                 val normalizeToMap =
                                     !frame.options.parseLists &&
@@ -2859,6 +2873,7 @@ internal object Utils {
                                                     currentTarget,
                                                 )
                                             }
+                                    if (countsTargetRead) budget?.spend(base)
                                     val elements = base + currentSource
                                     copyState?.mergeSet(elements) ?: elements.toSet()
                                 }
@@ -3102,9 +3117,10 @@ internal object Utils {
                     }
 
                     else -> {
-                        if (currentSource !is Iterable<*> || currentSource is Collection<*>) {
-                            budget?.spend(currentSource)
-                        }
+                        val countsSourceRead =
+                            currentSource is Iterable<*> &&
+                                !(currentSource is Collection<*> && hasKnownSize(currentSource))
+                        if (!countsSourceRead) budget?.spend(currentSource)
                         val merged =
                             when (currentSource) {
                                 is Iterable<*> -> {
@@ -3199,9 +3215,7 @@ internal object Utils {
                                                     targetPrefix + currentSource
                                                 }
                                         }
-                                    if (
-                                        currentSource !is Collection<*> && combined is Collection<*>
-                                    ) {
+                                    if (countsSourceRead && combined is Collection<*>) {
                                         spendRead(currentSource, combined)
                                     }
                                     if (combined is List<*>) {
