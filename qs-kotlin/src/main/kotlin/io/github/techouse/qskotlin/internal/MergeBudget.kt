@@ -40,8 +40,7 @@ private val PLAIN_TYPES: Set<Class<*>> =
     )
 
 // Plain containers too, by name: `List.of` and `buildList` have no class that can be named here.
-private val PLAIN_NAMES =
-    listOf("java.util.ImmutableCollections\$", "kotlin.collections.builders.")
+private val PLAIN_NAMES = listOf("java.util.ImmutableCollections\$", "kotlin.collections.builders.")
 
 // What a `[]` key wraps its value in.
 private val SINGLE_ITEM_LIST: Class<*> = Collections.singletonList(Unit).javaClass
