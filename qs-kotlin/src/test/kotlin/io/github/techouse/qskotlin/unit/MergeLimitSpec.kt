@@ -1196,6 +1196,30 @@ class MergeLimitSpec :
                 calls(MergeBudget()) shouldBe calls(null)
             }
 
+            it("asks a caller's list no more often where a value turns it into a map") {
+                fun calls(budget: MergeBudget?): Int {
+                    var calls = 0
+                    val target =
+                        object : ArrayList<Any?>(listOf("a", "b")) {
+                            override val size: Int
+                                get() {
+                                    calls++
+                                    return super.size
+                                }
+                        }
+                    Utils.merge(
+                        target,
+                        "x",
+                        DecodeOptions(listLimit = 1),
+                        Utils.CopyState(),
+                        budget = budget,
+                    )
+                    return calls
+                }
+
+                calls(MergeBudget()) shouldBe calls(null)
+            }
+
             it("still sees a container met twice inside a caller's list that a merge reads") {
                 // Merging into a sorted map reads all its keys, which soon passes the limit.
                 val query = "c[0]=z&c=W&a=T&" + times(200) { "a[k$it]=x" }
