@@ -681,6 +681,7 @@ internal object Utils {
             if (k !is String) {
                 coercedKeys.add(key)
                 if (isContainer(k)) budget?.mayShare = true
+                unwalked?.note(k)
             }
             budget?.addInput(key.length)
             unwalked?.note(v)
@@ -785,8 +786,12 @@ internal object Utils {
                         entries++
                         // A key is not copied, so a repeat of one would not be seen.
                         if (k !is String && isContainer(k)) state.budget?.mayShare = true
+                        unwalked?.note(k)
                         unwalked?.note(v)
-                        if (dualMap) unwalked.noteMapValue(task.source, v)
+                        if (dualMap) {
+                            unwalked.noteMapValue(task.source, k)
+                            unwalked.noteMapValue(task.source, v)
+                        }
                         task.target[k] = scheduleContainer(v)
                     }
                     unwalked?.countInput(task.source, entries)

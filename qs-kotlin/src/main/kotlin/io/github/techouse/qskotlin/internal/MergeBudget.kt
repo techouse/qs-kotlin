@@ -479,9 +479,12 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
         fun enter(node: Any): Frame {
             // A cycle adds nothing: the container is being sized already.
             sizes[node] = 0
-            val size = askedSize(node)
+            // Any other collection, such as a queue, is hashed by identity and not read.
+            val isRead = node is Map<*, *> || node is List<*> || node is Set<*>
+            val size = if (isRead) askedSize(node) else 0
             val children =
                 when {
+                    !isRead -> emptyList<Any?>()
                     // An identity map hashes only what tells its entries apart.
                     isUnwalked(node) || node is IdentityHashMap<*, *> -> emptyList<Any?>()
                     // A key is hashed too. Most are strings.

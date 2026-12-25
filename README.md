@@ -961,9 +961,9 @@ whatever `throwOnLimitExceeded` says. The size of the input is the length of its
 keys, plus one for each value (however long it is; with `comma`, for each item), plus the number of
 entries of each distinct container. What a custom decoder has yet to decode counts as written: a key
 with its length and a value as one, even if a container comes of it later. A lazy container, or one
-of a type of your own, counts only with the entries decoding has read from it, and what the
-`hashCode` and `equals` of your own type read is not counted. Input without a repeated container is
-not affected.
+of a type of your own, counts only with the entries decoding has read from it. What the `hashCode`
+and `equals` of your own type read is not counted, nor is looking up a container that is the key of
+a map. Input without a repeated container is not affected.
 
 > **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
 > delimiter over an earlier bare `=` so bracketed keys containing `=` remain addressable (for example,

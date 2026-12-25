@@ -1403,6 +1403,19 @@ class MergeLimitSpec :
                 decode(input(key, list(1))).size shouldBe 3 // no throw
                 refused { decode(input(key, key)) }
 
+                // The same inside maps of the caller's own type, also one that yields its keys.
+                class Own(key: Any?) : LinkedHashMap<Any?, Any?>(mapOf(key to "v"))
+                class Yielding(private val key: Any?) : AbstractMap<Any?, Any?>(), Iterable<Any?> {
+                    override val entries
+                        get() = mapOf(key to "v").entries
+
+                    override fun iterator(): Iterator<Any?> = listOf(key).iterator()
+                }
+                for (map in listOf<(Any?) -> Any?>({ Own(it) }, { Yielding(it) })) {
+                    decode(input("k", "l") + mapOf("x" to map(key))) // no throw
+                    refused { decode(input("k", "l") + mapOf("x" to map(key), "y" to map(key))) }
+                }
+
                 // The same for a key of the input itself.
                 val top = input("k", key) + mapOf(key to "v")
                 refused { decode(top) }
@@ -1429,6 +1442,14 @@ class MergeLimitSpec :
 
                 decode(query(300), options.copy(decoder = decoder)) // no throw
                 refused { decode(query(700), options.copy(decoder = decoder)) }
+            }
+
+            it("takes a queue in a set as hashed without being read") {
+                val queue = java.util.ArrayDeque<Any?>(list(5_000))
+                for (member in listOf<Any>(queue, mapOf(queue to "v"), mapOf("k" to queue))) {
+                    val set = java.util.Collections.singleton(member)
+                    decode(times(200) { "p$it=S&p$it[]=x" }, cached("S" to set)).size shouldBe 200
+                }
             }
 
             it("does not ask a caller's list under empty bracket segments for its size") {
