@@ -83,7 +83,8 @@ internal object Decoder {
     ): List<String> =
         when (delimiter) {
             is StringDelimiter -> collectNonEmptyStringParts(input, delimiter.value, maxParts)
-            is RegexDelimiter -> collectNonEmptyIterableParts(delimiter.split(input), maxParts)
+            is RegexDelimiter ->
+                collectNonEmptyIterableParts(input, delimiter.split(input), maxParts)
         }
 
     private fun collectNonEmptyStringParts(
@@ -91,7 +92,7 @@ internal object Decoder {
         delimiter: String,
         maxParts: Int?,
     ): List<String> {
-        val parts = newSplitBuffer(maxParts)
+        val parts = newSplitBuffer(input, maxParts)
         var start = 0
         while (true) {
             if (maxParts != null && parts.size >= maxParts) break
@@ -111,10 +112,11 @@ internal object Decoder {
     }
 
     private fun collectNonEmptyIterableParts(
+        input: String,
         parts: Iterable<String>,
         maxParts: Int?,
     ): List<String> {
-        val out = newSplitBuffer(maxParts)
+        val out = newSplitBuffer(input, maxParts)
         for (part in parts) {
             if (part.isEmpty()) continue
             out.add(part)
@@ -123,9 +125,10 @@ internal object Decoder {
         return out
     }
 
-    private fun newSplitBuffer(maxParts: Int?): ArrayList<String> =
+    /** Sized for parts of about eight characters, so a short query does not clear a long array. */
+    private fun newSplitBuffer(input: String, maxParts: Int?): ArrayList<String> =
         if (maxParts == null) ArrayList()
-        else ArrayList(minOf(maxParts, MAX_PREALLOCATED_SPLIT_PARTS))
+        else ArrayList(minOf(maxParts, MAX_PREALLOCATED_SPLIT_PARTS, input.length / 8 + 4))
 
     /**
      * Parses a query string into a map of key-value pairs, handling various options for decoding.
