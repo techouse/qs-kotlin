@@ -130,6 +130,42 @@ internal object Decoder {
         if (maxParts == null) ArrayList()
         else ArrayList(minOf(maxParts, MAX_PREALLOCATED_SPLIT_PARTS, input.length / 8 + 4))
 
+    private fun sentinelCharset(sentinel: String, declared: Charset): Charset =
+        // Percent escapes are case-insensitive, so the sentinel matches in either hex case.
+        when (sentinel.lowercase()) {
+            SENTINEL_CHARSET_LOWER -> StandardCharsets.UTF_8
+            SENTINEL_ISO_LOWER -> StandardCharsets.ISO_8859_1
+            else -> declared
+        }
+
+    private fun interpretEntities(value: Any?): Any? =
+        if (Utils.isFalsyPrimitiveForMerge(value)) value
+        else
+            Utils.apply<Any?>(value) { element ->
+                if (Utils.isFalsyPrimitiveForMerge(element)) element
+                else Utils.interpretNumericEntities(element.toString())
+            }
+
+    private fun decodeQueryGroup(
+        group: List<*>,
+        options: DecodeOptions,
+        charset: Charset,
+        budget: Utils.MergeBudget?,
+    ): List<Any?> = group.map { decodeQueryValue(it as String?, options, charset, budget) }
+
+    /** Decodes one value of the query, which is input, whatever it was decoded to. */
+    private fun decodeQueryValue(
+        value: String?,
+        options: DecodeOptions,
+        charset: Charset,
+        budget: Utils.MergeBudget?,
+    ): Any? {
+        val decoded = options.decodeValue(value, charset)
+        budget?.addInput(1)
+        budget?.note(decoded)
+        return decoded
+    }
+
     /**
      * Parses a query string into a map of key-value pairs, handling various options for decoding.
      * Percent-encoded brackets (`%5B`, `%5D`) are normalized to literal brackets before splitting.
@@ -317,8 +353,6 @@ internal object Decoder {
         options: DecodeOptions = DecodeOptions(),
         budget: Utils.MergeBudget? = null,
     ): MutableMap<String, Any?> {
-        val obj = mutableMapOf<String, Any?>()
-
         val baseStr = if (options.ignoreQueryPrefix) str.removePrefix("?") else str
         val cleanStr =
             if (baseStr.indexOf('%') >= 0) {
@@ -347,51 +381,32 @@ internal object Decoder {
 
         // Only a literal `]=` still ends the key after the first `=`; splitting the raw string
         // (before `%5B`/`%5D` were normalized) is deferred to the rare part that needs it.
-        val rawParts: List<String> by lazy {
-            if (cleanStr === baseStr) parts
-            else collectNonEmptyParts(baseStr, options.delimiter, takeCount)
+        var rawParts: List<String>? = null
+
+        fun hasLiteralBracketEquals(index: Int): Boolean {
+            val raw =
+                rawParts
+                    ?: (if (cleanStr === baseStr) parts
+                        else collectNonEmptyParts(baseStr, options.delimiter, takeCount))
+                        .also { rawParts = it }
+            return raw.size != parts.size || raw[index].contains("]=")
         }
 
-        fun hasLiteralBracketEquals(index: Int): Boolean =
-            rawParts.size != parts.size || rawParts[index].contains("]=")
+        // Where the utf8 sentinel was found, and the charset it names.
+        val skipIndex =
+            if (options.charsetSentinel) parts.indexOfFirst { it.startsWith("utf8=") } else -1
+        val charset =
+            if (skipIndex < 0) options.charset
+            else sentinelCharset(parts[skipIndex], options.charset)
 
-        var skipIndex = -1 // Keep track of where the utf8 sentinel was found
-        var charset: Charset = options.charset
-
-        if (options.charsetSentinel) {
-            for (i: Int in parts.indices) {
-                if (parts[i].startsWith("utf8=")) {
-                    // Percent escapes are case-insensitive, so the sentinel matches in either hex
-                    // case.
-                    charset =
-                        when (parts[i].lowercase()) {
-                            SENTINEL_CHARSET_LOWER -> StandardCharsets.UTF_8
-                            SENTINEL_ISO_LOWER -> StandardCharsets.ISO_8859_1
-                            else -> charset
-                        }
-                    skipIndex = i
-                    break
-                }
-            }
-        }
-
-        // Keys whose list or overflow map was built by `combine` here, so later duplicates can
-        // append to it.
-        var combinedKeys: HashSet<String>? = null
         // The log orders the values of a key that is sent both plain and with `[]`. The library's
         // own decoder cannot write `[]` into a key unless the text holds it.
         val trackLog =
             options.duplicates == Duplicates.COMBINE &&
                 options.parseLists &&
                 (options.hasCustomDecoder || cleanStr.contains("[]"))
-        val logKeys = if (trackLog) ArrayList<String>() else null
-        val logValues = if (trackLog) ArrayList<Any?>() else null
-        var lazyFirstLogIndex: HashMap<String, Int>? = null
-        // What the values of each key counted while being read. Folding `a` with `a[]` builds both
-        // again from the log, so those counts are taken back first.
-        val countedFor = if (budget != null && trackLog) HashMap<String, Long>() else null
-        var hasBracketKey = false
-        var hasPair = false
+        val values = QueryValues(options, budget, trackLog)
+        val obj = values.obj
 
         for (i in parts.indices) {
             if (i == skipIndex) continue
@@ -412,7 +427,7 @@ internal object Decoder {
                 } else {
                     bracketEqualsPos + 1
                 }
-            val keySlice = if (pos == -1) part else part.take(pos)
+            val keySlice = if (pos == -1) part else part.substring(0, pos)
             // `[]` belongs to the key, so look for it at the split point, not anywhere in the
             // part. A bare `a[]` (no `=`) is an empty-bracket key too.
             val keyEnd = if (pos == -1) part.length else pos
@@ -433,46 +448,61 @@ internal object Decoder {
                 budget?.addInput(1)
             } else {
                 val rawValue = part.substring(pos + 1)
-                val currentListLength =
-                    if (
-                        (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) &&
-                            obj[key] is List<*>
-                    ) {
-                        (obj[key] as List<*>).size
-                    } else {
-                        0
-                    }
+                val held =
+                    if (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) obj[key]
+                    else null
+                val currentListLength = if (held is List<*>) held.size else 0
                 val parsedValue = parseListValue(rawValue, options, currentListLength)
                 value =
-                    Utils.apply(parsedValue) { v: Any? ->
-                        options.decodeValue(v as String?, charset).also {
-                            // Each value of the query is input, whatever it was decoded to.
-                            budget?.addInput(1)
-                            budget?.note(it)
-                        }
+                    if (parsedValue is List<*>) {
+                        decodeQueryGroup(parsedValue, options, charset, budget)
+                    } else {
+                        decodeQueryValue(parsedValue as String?, options, charset, budget)
                     }
             }
             if (key.isEmpty()) continue
 
-            if (
-                !Utils.isFalsyPrimitiveForMerge(value) &&
-                    options.interpretNumericEntities &&
-                    charset == StandardCharsets.ISO_8859_1
-            ) {
-                value =
-                    Utils.apply<Any?>(value) { element ->
-                        if (Utils.isFalsyPrimitiveForMerge(element)) {
-                            element
-                        } else {
-                            Utils.interpretNumericEntities(element.toString())
-                        }
-                    }
+            if (options.interpretNumericEntities && charset == StandardCharsets.ISO_8859_1) {
+                value = interpretEntities(value)
             }
 
             if (isEmptyBracketKey) {
                 value = if (value is Iterable<*>) listOf(value) else value
             }
 
+            values.add(key, value, isEmptyBracketKey)
+        }
+
+        values.foldSpellings()
+        return obj
+    }
+
+    /**
+     * The values of a query string under their keys, with what ordering and combining the values of
+     * one key takes. [add] is kept out of [parseQueryStringValues], because the JIT compiler stops
+     * inlining into a method that has grown large.
+     */
+    private class QueryValues(
+        private val options: DecodeOptions,
+        private val budget: Utils.MergeBudget?,
+        trackLog: Boolean,
+    ) {
+        val obj = mutableMapOf<String, Any?>()
+
+        // Keys whose list or overflow map was built by `combine` here, so later duplicates can
+        // append to it.
+        private var combinedKeys: HashSet<String>? = null
+        private val logKeys = if (trackLog) ArrayList<String>() else null
+        private val logValues = if (trackLog) ArrayList<Any?>() else null
+        private var lazyFirstLogIndex: HashMap<String, Int>? = null
+        // What the values of each key counted while being read. Folding `a` with `a[]` builds both
+        // again from the log, so those counts are taken back first.
+        private val countedFor = if (budget != null && trackLog) HashMap<String, Long>() else null
+        private var hasBracketKey = false
+        private var hasPair = false
+
+        fun add(key: String, decoded: Any?, isEmptyBracketKey: Boolean) {
+            var value = decoded
             // Logged before soft comma-overflow promotion below, since later duplicates grow that
             // overflow map in place.
             val logIdx = logValues?.size ?: -1
@@ -561,11 +591,14 @@ internal object Decoder {
             }
         }
 
-        if (hasPair && logKeys != null && logValues != null) {
-            foldBracketSpellings(obj, logKeys, logValues, options, budget, countedFor)
+        /** Folds the two spellings of the keys that were sent both plain and with `[]`. */
+        fun foldSpellings() {
+            val keys = logKeys
+            val values = logValues
+            if (hasPair && keys != null && values != null) {
+                foldBracketSpellings(obj, keys, values, options, budget, countedFor)
+            }
         }
-
-        return obj
     }
 
     /**
