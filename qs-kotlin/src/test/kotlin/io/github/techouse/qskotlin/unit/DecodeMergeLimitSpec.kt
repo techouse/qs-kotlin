@@ -112,6 +112,37 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("do not run a comparator through a range view of a TreeSet") {
+                var calls = 0
+                val set =
+                    java.util.TreeSet<String> { a, b ->
+                        calls++
+                        a.compareTo(b)
+                    }
+                set.addAll(listOf("a", "b", "c"))
+                val views = listOf(set.subSet("a", "c"), set.headSet("c"), set.tailSet("a"))
+                calls = 0
+                val items = list(1_000)
+                for ((n, view) in views.withIndex()) {
+                    withClue(n) {
+                        decode(mapOf("a" to view)).size shouldBe 1
+                        // Past the limit the input is measured, the view included.
+                        val options =
+                            DecodeOptions(
+                                decoder = { value, _, _ ->
+                                    if (value == "V") view else if (value == "L") items else value
+                                },
+                            )
+                        shouldThrow<IndexOutOfBoundsException> {
+                                decode("v=V&" + repeat(150, "a=L"), options)
+                            }
+                            .message
+                            .shouldContain("Merge limit exceeded.")
+                    }
+                }
+                calls shouldBe 0
+            }
+
             it("do not count a list in full where the search for holes stops early") {
                 val empty = mutableListOf<Any?>()
                 val sparse = MutableList<Any?>(20_000) { if (it == 0) Undefined() else "v$it" }

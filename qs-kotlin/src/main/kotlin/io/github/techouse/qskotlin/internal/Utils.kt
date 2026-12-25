@@ -281,8 +281,9 @@ internal object Utils {
     }
 
     // The classes that are walked: the plain containers of the JDK and of the Kotlin library, which
-    // hold their entries themselves. Everything else may read a container of the caller's: a type
-    // of theirs, and every view, whichever class it has.
+    // hold their entries themselves. Everything else may read a container of the caller's or run
+    // their comparator: a type of theirs, and every view. TreeSet is left out because a range view
+    // of one has the same class.
     private val PLAIN_TYPES: Set<Class<*>> =
         setOf(
             ArrayList::class.java,
@@ -291,7 +292,6 @@ internal object Utils {
             ArrayDeque::class.java,
             HashSet::class.java,
             LinkedHashSet::class.java,
-            java.util.TreeSet::class.java,
             HashMap::class.java,
             LinkedHashMap::class.java,
             java.util.TreeMap::class.java,
