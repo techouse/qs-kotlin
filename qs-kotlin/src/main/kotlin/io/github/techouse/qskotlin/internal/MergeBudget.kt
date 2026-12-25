@@ -1,0 +1,398 @@
+package io.github.techouse.qskotlin.internal
+
+import java.util.Collections
+import java.util.IdentityHashMap
+import java.util.SortedMap
+
+/** One decode may visit this many entries, or ten times its input if that is more. */
+private const val MIN_VISIT_LIMIT: Long = 100_000
+private const val VISIT_LIMIT_FACTOR: Long = 10
+
+private val OWN_PACKAGE: String = MergeBudget::class.java.name.substringBeforeLast('.') + "."
+
+// Views read the container behind them, which may be the caller's own.
+private val VIEW_TYPES =
+    listOf(
+        "java.util.Collections\$Unmodifiable",
+        "java.util.Collections\$Synchronized",
+        "java.util.Collections\$Checked",
+        "java.util.Collections\$AsLIFOQueue",
+        "java.util.AbstractList\$",
+        "java.util.AbstractMap\$",
+        "java.util.Reverse",
+        "kotlin.collections.AbstractList\$",
+        "kotlin.collections.AbstractMap\$",
+        "kotlin.collections.Reversed",
+        "kotlin.collections.MapWithDefault",
+        "kotlin.collections.MutableMapWithDefault",
+    )
+
+private fun newIdentitySet(): MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
+
+private fun isContainer(value: Any?): Boolean = value is Map<*, *> || value is Iterable<*>
+
+/** The size of a map or collection, and nothing for another value. */
+internal fun sizeOf(value: Any): Int =
+    when (value) {
+        is Map<*, *> -> value.size
+        is Collection<*> -> value.size
+        else -> 0
+    }
+
+/**
+ * Whether [MergeBudget] leaves the members of [value] unread until decode reads them itself. That
+ * is a lazy iterable, a container type of the caller's, or a view of the JDK or the Kotlin library,
+ * which may read one of those: reading them runs the caller's code and may only be possible once.
+ */
+internal fun isUnwalked(value: Any?): Boolean {
+    if (value !is Map<*, *> && value !is Iterable<*>) return false
+    val cls = value.javaClass
+    if (
+        cls === ArrayList::class.java ||
+            cls === LinkedHashMap::class.java ||
+            cls === LinkedHashSet::class.java
+    ) {
+        return false
+    }
+    if (value !is Collection<*> && value !is Map<*, *>) return true
+    val type = cls.name
+    return VIEW_TYPES.any { type.startsWith(it) } ||
+        !type.startsWith("java.") && !type.startsWith("kotlin.") && !type.startsWith(OWN_PACKAGE)
+}
+
+/**
+ * Counts the entries of the input that one decode reads, copies or scans while merging, and throws
+ * past the limit if the input holds a container in several places. There is one per decode, for Map
+ * input or a custom decoder.
+ *
+ * A container of the input, as the caller or the decoder gave it, holds only entries of the input.
+ * A container decode builds is recorded with how many it holds, which a copy of it takes over, so
+ * that strings of the query itself are never counted.
+ */
+internal class MergeBudget {
+    /** Whether a container could be in several places; nothing needs counting before that. */
+    var mayShare: Boolean = false
+
+    /** The entries of Map input that `comma` splits: their items are input too. */
+    var commaInput: List<Pair<String, Any?>>? = null
+
+    /**
+     * The input the query holds further on: the lengths of its keys and its values. It is asked for
+     * only when about to throw, so that the limit does not depend on where they stand in the query.
+     */
+    var unreadInput: (() -> Long)? = null
+
+    // Containers of the input that [measure] has yet to take. It adds what it finds inside them.
+    private var unmeasured: ArrayList<Any>? = null
+    // Those it has taken, by identity.
+    private var measured: MutableSet<Any>? = null
+    // The containers the decoder returned, until one of them may be in several places.
+    private var returned: MutableSet<Any>? = null
+    // Unwalked containers whose members decode recorded where it read them.
+    private var read: MutableSet<Any>? = null
+    // The containers of the input by the copy decode made of each.
+    private var originals: IdentityHashMap<Any, Any>? = null
+    // How many entries of the input each container built by decode holds.
+    private var built: Utils.WeakIdentityTable<Int>? = null
+    // Lists that combining a repeated key built, which the next value can join in place.
+    private var combined: MutableSet<Any>? = null
+    // What hashing a member of a set reads, by member.
+    private var deepSizes: IdentityHashMap<Any, Long>? = null
+
+    private var shared = false
+    private var inputSize: Long = 0
+    private var limit: Long = MIN_VISIT_LIMIT
+    private var visited: Long = 0
+
+    /** Adds entries of the input as the caller or the decoder gave it, never of a copy. */
+    fun addInput(entries: Int) {
+        inputSize += entries
+    }
+
+    /** Records a value as the decoder returned it. */
+    fun noteReturned(value: Any?) {
+        if (!isContainer(value)) return
+        if (!mayShare) {
+            val returned = returned ?: newIdentitySet().also { returned = it }
+            mayShare = !returned.add(value!!) || isUnwalked(value) || holdsContainer(value)
+        }
+        note(value)
+    }
+
+    private fun holdsContainer(value: Any): Boolean =
+        when (value) {
+            is Map<*, *> -> value.values.any(::isContainer)
+            is Iterable<*> -> value.any(::isContainer)
+            else -> false
+        }
+
+    /**
+     * Records a container of the input. Whether it was met before is left to [measure], so that a
+     * decode that stays under the limit does not pay.
+     */
+    fun note(value: Any?) {
+        if (!isContainer(value)) return
+        val pending = unmeasured ?: ArrayList<Any>().also { unmeasured = it }
+        // A decoder that returns one container every time is not listed for every value.
+        if (pending.lastOrNull() === value) shared = true else pending.add(value!!)
+    }
+
+    /**
+     * Records that [copy] was made of [original]. Only the original is ever recorded as a container
+     * of the input: what a copy shares with it must not look as if it were met twice.
+     */
+    fun detached(copy: Any, original: Any) {
+        val originals = originals ?: IdentityHashMap<Any, Any>().also { originals = it }
+        originals[copy] = original
+    }
+
+    /** Records [member], read from [source], if [measure] would not read it itself. */
+    fun noteFrom(source: Any?, member: Any?) {
+        if (source != null && isUnwalked(source) && read?.contains(source) != true) note(member)
+    }
+
+    /** Records the [members] read from [source], if [measure] would not read them itself. */
+    fun noteMembers(source: Any?, members: Collection<*>) {
+        if (source == null || !isUnwalked(source)) return
+        val read = read ?: newIdentitySet().also { read = it }
+        // Reading a container again adds nothing.
+        if (read.add(source)) members.forEach { note(originals?.get(it) ?: it) }
+    }
+
+    /** The entries of the input that [container], of [size] entries, holds. */
+    fun held(container: Any?, size: Int): Int =
+        if (container == null) size else built?.get(container) ?: size
+
+    /** Records a container decode built that holds [entries] entries of the input. */
+    fun built(container: Any, entries: Int) {
+        val built = built ?: Utils.WeakIdentityTable<Int>().also { built = it }
+        built[container] = entries
+    }
+
+    /** Whether [value] is a list that combining a repeated key built. */
+    fun isCombined(value: Any): Boolean = combined?.contains(value) == true
+
+    /** Records that [copy] holds what [source], of [size] entries, does. */
+    fun copied(source: Any, size: Int, copy: Any) {
+        if (copy !== source) built(copy, held(source, size))
+    }
+
+    /** Records that the entries of [source], of [size] entries, joined [target]. */
+    fun joined(target: Any, source: Any, size: Int) {
+        val before = built?.get(target) ?: return
+        built(target, before + held(source, size))
+    }
+
+    /** Counts one read, copy or scan of all [size] entries of [container]. */
+    fun spend(container: Any?, size: Int) {
+        spend(held(container, size).toLong())
+    }
+
+    private fun spend(entries: Long) {
+        visited += entries
+        if (visited > limit) check()
+    }
+
+    /**
+     * Counts reading [members] from [source] and returns how many of them are of the input. [read]
+     * also counts the entries that were read and dropped.
+     */
+    fun spendRead(source: Any, members: Collection<*>, read: Int = members.size): Int {
+        noteMembers(source, members)
+        spend(held(source, read).toLong())
+        return held(source, members.size)
+    }
+
+    /** Counts making [copy] out of [source], whose [members] it took of the [read] entries. */
+    fun copyOf(source: Any, members: Collection<*>, copy: Any, read: Int = members.size) {
+        val entries = spendRead(source, members, read)
+        if (copy !== source) built(copy, entries)
+    }
+
+    /** Counts a merge of the lists [target] and [source] into [targetList]. */
+    fun mergedLists(
+        target: Any,
+        targetList: Collection<*>,
+        source: Any,
+        sourceList: Collection<*>,
+    ) {
+        val entries = spendRead(target, targetList) + spendRead(source, sourceList)
+        // A list taken over in place needs a new count only if it has one; its size serves if not.
+        if (targetList !== target || built?.get(targetList) != null) built(targetList, entries)
+    }
+
+    /**
+     * Counts a value appended to the list [target], which gave [result]: nothing when appended in
+     * place, unless the list had to be searched for holes.
+     */
+    fun appended(target: List<*>, result: Any, listLimit: Int) {
+        if (result !== target) {
+            copyOf(target, if (result is Map<*, *>) result.values else result as List<*>, result)
+        } else if (target.size > listLimit) {
+            spend(target, target.size)
+        }
+    }
+
+    /** Counts a value appended to the overflow or conflict map [target], which gave [result]. */
+    fun appended(target: Map<*, *>, result: Map<*, *>) {
+        // Finding a free index reads all keys of a sorted map.
+        if (target is SortedMap<*, *>) spend(target, target.size)
+        if (result !== target) copyOf(target, result.values, result)
+    }
+
+    /**
+     * Counts [made], which combines [a], the first [fromA] items of [items], with [b], the rest.
+     * Either one is spread into the items if it is iterable, and is one of them if not.
+     */
+    fun combined(a: Any?, b: Any?, items: List<Any?>, fromA: Int, made: Any) {
+        var entries = 0
+        if (a is Iterable<*>) entries += spendRead(a, items.subList(0, fromA))
+        if (b is Iterable<*>) entries += spendRead(b, items.subList(fromA, items.size))
+        built(made, entries)
+    }
+
+    /**
+     * [Utils.combine] for a repeated key. The list it built for the first repeat takes further
+     * values in place instead of being copied for each, so that it is not counted again and again.
+     */
+    fun combineRepeated(a: Any?, b: Any?, limit: Int, throwOnLimitExceeded: Boolean): Any {
+        if (a == null || combined?.contains(a) != true) {
+            val result = Utils.combine(a, b, limit, throwOnLimitExceeded, this)
+            if (result is List<*>) {
+                val combined = combined ?: newIdentitySet().also { combined = it }
+                combined.add(result)
+            }
+            return result
+        }
+
+        @Suppress("UNCHECKED_CAST") val list = a as MutableList<Any?>
+        val from = list.size
+        if (b is Iterable<*>) list.addAll(b) else list.add(b)
+        val overflows = list.size > limit
+        if (overflows && throwOnLimitExceeded) throw Utils.listLimitExceeded(limit)
+        if (b is Iterable<*>) {
+            val entries = spendRead(b, list.subList(from, list.size))
+            built(list, held(list, from) + entries)
+        }
+        if (!overflows) return list
+
+        val map = Utils.listToOverflowMap(list)
+        copyOf(list, map.values, map)
+        return map
+    }
+
+    /** Counts what hashing the containers among [members] reads: each of them, all the way down. */
+    fun spendHashing(members: Collection<*>) {
+        for (member in members) {
+            if (isContainer(member)) spend(deepSize(member!!))
+        }
+    }
+
+    // The entries a hash of [root] reads. A container the caller defines hashes in its own way, and
+    // counts its own entries only.
+    private fun deepSize(root: Any): Long {
+        val sizes = deepSizes ?: IdentityHashMap<Any, Long>().also { deepSizes = it }
+        sizes[root]?.let {
+            return it
+        }
+
+        class Frame(val node: Any, val children: Iterator<Any?>, var total: Long)
+
+        fun enter(node: Any): Frame {
+            // A cycle adds nothing: the container is being sized already.
+            sizes[node] = 0
+            val size =
+                when (node) {
+                    is Map<*, *> -> node.size
+                    is Collection<*> -> node.size
+                    else -> 0
+                }
+            val children =
+                when {
+                    isUnwalked(node) -> emptyList<Any?>()
+                    node is Map<*, *> -> node.values
+                    else -> node as Iterable<Any?>
+                }
+            return Frame(node, children.iterator(), size.toLong())
+        }
+
+        val stack = ArrayDeque<Frame>()
+        stack.add(enter(root))
+        while (true) {
+            val frame = stack.last()
+            if (frame.children.hasNext()) {
+                val child = frame.children.next()
+                if (isContainer(child)) {
+                    val known = sizes[child!!]
+                    if (known == null) stack.add(enter(child))
+                    else frame.total = plus(frame.total, known)
+                }
+            } else {
+                stack.removeLast()
+                sizes[frame.node] = frame.total
+                val parent = stack.lastOrNull() ?: return frame.total
+                parent.total = plus(parent.total, frame.total)
+            }
+        }
+    }
+
+    // Far above any limit, and no overflow however often it is added.
+    private fun plus(a: Long, b: Long): Long = minOf(a + b, Int.MAX_VALUE.toLong())
+
+    private fun check() {
+        measure()
+        limit = limitForInput()
+        if (!shared || visited <= limit) return
+        unreadInput?.let {
+            // Once: what is read later is added again, and a somewhat high limit does no harm.
+            unreadInput = null
+            inputSize += it()
+            limit = limitForInput()
+            if (visited <= limit) return
+        }
+        throw IndexOutOfBoundsException(
+            "Merge limit exceeded. Only $limit entries may be visited when a container is used in several places.",
+        )
+    }
+
+    private fun limitForInput(): Long = maxOf(MIN_VISIT_LIMIT, VISIT_LIMIT_FACTOR * inputSize)
+
+    /** Adds the sizes of the recorded containers and of those inside them, noting repeats. */
+    private fun measure() {
+        commaInput?.let { entries ->
+            commaInput = null
+            for ((_, value) in entries) {
+                if (value is String) inputSize += value.count { it == ',' }
+            }
+        }
+        val pending = unmeasured ?: return
+        val measured = measured ?: newIdentitySet().also { measured = it }
+        while (pending.isNotEmpty()) {
+            val container = pending.removeAt(pending.lastIndex)
+            if (!measured.add(container)) {
+                shared = true
+                continue
+            }
+            // Decode may have dropped the value without reading it, so one that cannot be read
+            // must not fail the decode here.
+            try {
+                measure(container)
+            } catch (_: RuntimeException) {}
+        }
+    }
+
+    private fun measure(container: Any) {
+        // A lazy iterable has no size here: its items are recorded where decode reads them.
+        inputSize +=
+            when (container) {
+                is Map<*, *> -> container.size
+                is Collection<*> -> container.size
+                else -> return
+            }
+        if (isUnwalked(container)) return
+        when (container) {
+            is Map<*, *> -> container.values.forEach(::note)
+            is Collection<*> -> container.forEach(::note)
+        }
+    }
+}

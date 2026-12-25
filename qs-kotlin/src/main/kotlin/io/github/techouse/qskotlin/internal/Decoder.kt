@@ -132,6 +132,7 @@ internal object Decoder {
      *
      * @param str The query string to parse.
      * @param options The decoding options that affect how the string is parsed.
+     * @param budget Counts what combining the containers of a custom decoder reads.
      * @return A mutable map containing the parsed key-value pairs.
      * @throws IndexOutOfBoundsException if the parameter limit is exceeded and
      *   `throwOnLimitExceeded` is true.
@@ -139,6 +140,7 @@ internal object Decoder {
     internal fun parseQueryStringValues(
         str: String,
         options: DecodeOptions = DecodeOptions(),
+        budget: MergeBudget? = null,
     ): MutableMap<String, Any?> {
         val obj = mutableMapOf<String, Any?>()
 
@@ -186,12 +188,15 @@ internal object Decoder {
             }
         }
 
+        var reading = 0
+        budget?.unreadInput = { inputSizeFrom(parts, reading, options.comma) }
+
         for (i in parts.indices) {
             if (i == skipIndex) continue
+            reading = i
 
             val part = parts[i]
-            val bracketEqualsPos = part.indexOf("]=")
-            val pos = if (bracketEqualsPos == -1) part.indexOf('=') else bracketEqualsPos + 1
+            val pos = keyEnd(part)
             val keySlice = if (pos == -1) part else part.take(pos)
             // `[]` belongs to the key only when immediately preceding `=`, not in values or bare
             // keys.
@@ -205,6 +210,7 @@ internal object Decoder {
                 // Decode a bare key (no '=') using key-aware decoding
                 key = options.decodeKey(keySlice, charset).orEmpty()
                 value = if (options.strictNullHandling) null else ""
+                budget?.addInput(1)
             } else {
                 // Decode the key slice as a key; values decode as values
                 key = options.decodeKey(keySlice, charset).orEmpty()
@@ -222,7 +228,11 @@ internal object Decoder {
                 parsedCommaList = parsedValue is List<*>
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
-                        options.decodeValue(v as String?, charset)
+                        options.decodeValue(v as String?, charset).also {
+                            // Each value of the query is input, whatever it was decoded to.
+                            budget?.addInput(1)
+                            budget?.noteReturned(it)
+                        }
                     }
             }
             if (key.isEmpty()) continue
@@ -251,20 +261,33 @@ internal object Decoder {
             if (parsedCommaList && !options.throwOnLimitExceeded) {
                 val items = value as List<*>
                 if (items.size > options.listLimit) {
-                    value = Utils.combine(emptyList<Any?>(), items, options.listLimit)
+                    value =
+                        Utils.combine(
+                            emptyList<Any?>(),
+                            items,
+                            options.listLimit,
+                            budget = budget,
+                        )
                 }
             }
 
             val existing = obj.containsKey(key)
+            if (!existing) budget?.addInput(key.length)
             when {
                 existing && (options.duplicates == Duplicates.COMBINE || isEmptyBracketKey) -> {
                     obj[key] =
-                        Utils.combine(
+                        budget?.combineRepeated(
                             obj[key],
                             value,
                             options.listLimit,
                             options.throwOnLimitExceeded,
                         )
+                            ?: Utils.combine(
+                                obj[key],
+                                value,
+                                options.listLimit,
+                                options.throwOnLimitExceeded,
+                            )
                 }
 
                 !existing || options.duplicates == Duplicates.LAST -> {
@@ -273,7 +296,32 @@ internal object Decoder {
             }
         }
 
+        budget?.unreadInput = null
         return obj
+    }
+
+    /** Where the key of [part] ends, at its `=`, or -1 if it is a bare key. */
+    private fun keyEnd(part: String): Int {
+        val bracketEqualsPos = part.indexOf("]=")
+        return if (bracketEqualsPos == -1) part.indexOf('=') else bracketEqualsPos + 1
+    }
+
+    /**
+     * The input the parts from [from] on hold at least: the lengths of their distinct keys, as
+     * written, and one value for each, or one for each comma item.
+     */
+    private fun inputSizeFrom(parts: List<String>, from: Int, comma: Boolean): Long {
+        val keys = HashSet<String>()
+        var size = 0L
+        for (i in from until parts.size) {
+            val part = parts[i]
+            val end = keyEnd(part)
+            val key = if (end == -1) part else part.take(end)
+            if (keys.add(key)) size += key.length
+            size++
+            if (comma && end != -1) size += (end + 1 until part.length).count { part[it] == ',' }
+        }
+        return size
     }
 
     /**
@@ -291,6 +339,7 @@ internal object Decoder {
         options: DecodeOptions,
         valuesParsed: Boolean,
         copyState: Utils.CopyState?,
+        budget: MergeBudget?,
     ): Any? {
         val currentListLength =
             if (chain.isNotEmpty() && chain.last() == "[]") {
@@ -305,6 +354,8 @@ internal object Decoder {
             } else 0
 
         var leaf = if (valuesParsed) value else parseListValue(value, options, currentListLength)
+        // The list the last `[]` step made.
+        var made: Any? = null
 
         for (i in chain.size - 1 downTo 0) {
             val root: String = chain[i]
@@ -315,28 +366,41 @@ internal object Decoder {
                     when {
                         options.allowEmptyLists &&
                             (leaf == "" || (options.strictNullHandling && leaf == null)) ->
-                            mutableListOf<Any?>()
+                            mutableListOf<Any?>().also { budget?.built(it, 0) }
 
                         Utils.isOverflow(leaf) -> leaf
                         else -> {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    iterable.map { Utils.copyInputValue(it, copyState) }
+                                    iterable.map {
+                                        budget?.noteFrom(iterable, it)
+                                        Utils.copyInputValue(it, copyState)
+                                    }
                                 } else {
                                     leaf
                                 }
+                            // A list decode made for this key was counted when it was made.
+                            val own = leaf.takeIf {
+                                it != null && (it === made || budget?.isCombined(it) == true)
+                            }
                             Utils.combine(
-                                emptyList<Any?>(),
-                                unpackedLeaf,
-                                options.listLimit,
-                                options.throwOnLimitExceeded,
-                            )
+                                    emptyList<Any?>(),
+                                    unpackedLeaf,
+                                    options.listLimit,
+                                    options.throwOnLimitExceeded,
+                                    budget.takeIf { own == null },
+                                )
+                                .also {
+                                    made = it
+                                    if (own != null) budget?.copied(own, sizeOf(own), it)
+                                }
                         }
                     }
             } else {
                 // Always build *string-keyed* maps here
                 val mutableObj = LinkedHashMap<String, Any?>(1)
+                budget?.built(mutableObj, 0)
 
                 val cleanRoot = stripWrappingBrackets(root)
 
@@ -360,6 +424,7 @@ internal object Decoder {
                     isBracketedNumeric && idx < options.listLimit.toLong() -> {
                         val intIdx = idx.toInt()
                         val list = MutableList<Any?>(intIdx + 1) { Undefined.Companion() }
+                        budget?.built(list, 0)
                         list[intIdx] = leaf
                         obj = list
                     }
@@ -370,6 +435,7 @@ internal object Decoder {
 
                     isBracketedNumeric -> {
                         val overflow = Utils.OverflowMap()
+                        budget?.built(overflow, 0)
                         overflow[decodedRoot] = leaf
                         overflow.maxIndex = idx
                         obj = overflow
@@ -411,6 +477,7 @@ internal object Decoder {
         options: DecodeOptions,
         valuesParsed: Boolean,
         copyState: Utils.CopyState? = null,
+        budget: MergeBudget? = null,
     ): Any? {
         if (givenKey.isNullOrEmpty()) return null
 
@@ -422,7 +489,7 @@ internal object Decoder {
                 strictDepth = options.strictDepth,
             )
 
-        return parseObject(segments, value, options, valuesParsed, copyState)
+        return parseObject(segments, value, options, valuesParsed, copyState, budget)
     }
 
     /**
