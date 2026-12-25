@@ -481,6 +481,21 @@ class MergeLimitSpec :
                 }
             }
 
+            it("counts an iterable of the caller's that joins an overflow map, reading it once") {
+                var reads = 0
+                val values = list(1000)
+                val lazy = Iterable {
+                    reads++
+                    values.iterator()
+                }
+                val first = "a=z&".repeat(25)
+                decode(first + "a=L", cached("L" to lazy))
+                reads shouldBe 1
+                for (value in listOf(lazy, Lazy(values), OwnList(values))) {
+                    refused { decode(first + times(116) { "a=L" }, cached("L" to value)) }
+                }
+            }
+
             it("counts the holes of a list that is merged under many keys") {
                 val holes: List<Any?> = MutableList(100_000) { null }
                 val input = LinkedHashMap<String, Any?>()

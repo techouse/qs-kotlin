@@ -27,6 +27,9 @@ private val VIEW_TYPES =
         "kotlin.collections.MutableMapWithDefault",
     )
 
+// What a `[]` key wraps its value in.
+private val SINGLE_ITEM_LIST: Class<*> = Collections.singletonList(Unit).javaClass
+
 private fun newIdentitySet(): MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
 private fun isContainer(value: Any?): Boolean = value is Map<*, *> || value is Iterable<*>
@@ -50,7 +53,8 @@ internal fun isUnwalked(value: Any?): Boolean {
     if (
         cls === ArrayList::class.java ||
             cls === LinkedHashMap::class.java ||
-            cls === LinkedHashSet::class.java
+            cls === LinkedHashSet::class.java ||
+            cls === SINGLE_ITEM_LIST
     ) {
         return false
     }
@@ -109,9 +113,16 @@ internal class MergeBudget {
         inputSize += entries
     }
 
+    /** Counts one value of the query as input, whatever it was decoded to. */
+    fun addValue(value: Any?) {
+        addInput(1)
+        noteReturned(value)
+    }
+
     /** Records a value as the decoder returned it. */
     fun noteReturned(value: Any?) {
-        if (!isContainer(value)) return
+        // Most are strings: no need to look for the interfaces of a container.
+        if (value is String || !isContainer(value)) return
         if (!mayShare) {
             val returned = returned ?: newIdentitySet().also { returned = it }
             mayShare = !returned.add(value!!) || isUnwalked(value) || holdsContainer(value)

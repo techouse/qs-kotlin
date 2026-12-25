@@ -3655,9 +3655,12 @@ internal object Utils {
                 } else {
                     null
                 }
-            val read =
+            // What an iterable adds is counted first; one of the caller's is read into a list for
+            // it.
+            val read: Collection<Any?>? =
                 if (budget != null && b is Iterable<*>) {
-                    b.toList().also { budget.spendRead(b, it) }
+                    val kept = if (b is Collection<*> && !isUnwalked(b)) b else b.toList()
+                    kept.also { budget.spendRead(b, it) }
                 } else {
                     null
                 }

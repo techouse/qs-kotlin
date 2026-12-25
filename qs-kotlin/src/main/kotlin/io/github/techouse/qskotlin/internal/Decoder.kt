@@ -228,12 +228,13 @@ internal object Decoder {
                 parsedCommaList = parsedValue is List<*>
                 value =
                     Utils.apply(parsedValue) { v: Any? ->
-                        options.decodeValue(v as String?, charset).also {
-                            // Each value of the query is input, whatever it was decoded to.
-                            budget?.addInput(1)
-                            budget?.noteReturned(it)
-                        }
+                        options.decodeValue(v as String?, charset)
                     }
+                if (budget != null) {
+                    // Outside the lambda above, where it costs comma values time.
+                    if (parsedCommaList) (value as List<*>).forEach(budget::addValue)
+                    else budget.addValue(value)
+                }
             }
             if (key.isEmpty()) continue
 
