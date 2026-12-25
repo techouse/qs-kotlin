@@ -19,6 +19,7 @@ Aligns `qs-kotlin` (and integration modules `qs-kotlin-android`, `qs-kotlin-okht
 * [FIX] no internal placeholder or virtual sparse list is left inside a merged `Set` returned by a custom `decoder` or structured `Map` input, `SparseList` `[]` snapshots drop conflict markers, cyclic promoted `Set` members materialize cleanly, and cyclic nested collections in `ListFormat.COMMA` render iteratively without exhausting the stack
 * [FIX] align colliding numeric root keys (`[0]=x&0=y`, `[0][2]=x&0=y`) and opaque indexed values with Node `qs` `6.17.2`, and keep the root an object when a leading `[index]` exceeds `listLimit`
 * [PERF] decode repeated, `[]`, sequential, reversed, sparse, nested and mixed scalar/object keys, and indexed/prefilled `Map` input (including wide-gap promoted lists and merged `Set`s), in linear time (16,000 indexed keys with a high `listLimit` took seconds before)
+* [PERF] encode a `java.util.LinkedList` without walking there from an end for every item, also when a `sort` or an `IterableFilter` picks the indices
 * [CHORE] pin the Node `qs` comparison fixture to `6.17.2` and add native regressions for Node `qs` `6.17.2` parity, shared `Map`/`List` custom-decoder aliases, and non-mutation guarantees
 
 ### Migration Guide (`2.x` → `3.0.0`)

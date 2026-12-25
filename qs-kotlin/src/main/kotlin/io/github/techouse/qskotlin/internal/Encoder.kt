@@ -20,6 +20,7 @@ import java.util.Collections
 import java.util.ConcurrentModificationException
 import java.util.IdentityHashMap
 import java.util.LinkedList
+import kotlin.math.sqrt
 
 /** A helper object for encoding data into a query string format. */
 internal object Encoder {
@@ -35,6 +36,8 @@ internal object Encoder {
 
     // A list is remembered once it holds this much work outside the lists already remembered.
     private const val REMEMBERED_WORK = 64
+
+    private const val MIN_LINKED_LIST_BLOCK = 16
 
     // Traversal phases for the encoder's explicit stack.
     private enum class Phase {
@@ -474,6 +477,42 @@ internal object Encoder {
                 iterator = source.listIterator(index)
                 iterator.next()
             }
+    }
+
+    /**
+     * Reads a [LinkedList] live in any order, as `source[index]` does, without walking there from
+     * an end each time: one iterator per block of about √n items moves only within its block. After
+     * a structural change the list is read by index again.
+     */
+    private class LinkedListReader(private val source: LinkedList<*>) : AbstractList<Any?>() {
+        private val block = maxOf(MIN_LINKED_LIST_BLOCK, sqrt(source.size.toDouble()).toInt())
+        private val iterators = arrayOfNulls<ListIterator<*>>(source.size / block + 1)
+        private var changed = false
+
+        override val size: Int
+            get() = source.size
+
+        override fun get(index: Int): Any? {
+            if (!changed) {
+                try {
+                    return read(index)
+                } catch (_: ConcurrentModificationException) {
+                    changed = true
+                }
+            }
+            return source[index]
+        }
+
+        private fun read(index: Int): Any? {
+            val slot = index / block
+            // Past the size at the start: the list has grown.
+            if (slot >= iterators.size) return source[index]
+            val iterator =
+                iterators[slot] ?: source.listIterator(slot * block).also { iterators[slot] = it }
+            while (iterator.nextIndex() > index) iterator.previous()
+            while (iterator.nextIndex() < index) iterator.next()
+            return iterator.next()
+        }
     }
 
     // Mutable traversal frame; kept local to avoid leaking internal state.
@@ -946,14 +985,13 @@ internal object Encoder {
 
     private fun startLinkedList(frame: Frame, list: LinkedList<*>, context: TraversalContext) {
         if (
-            list.javaClass != LinkedList::class.java ||
-                list.isEmpty() ||
-                context.isCommaGenerator ||
-                context.filter is IterableFilter
+            list.javaClass != LinkedList::class.java || list.isEmpty() || context.isCommaGenerator
         ) {
             return
         }
-        if (context.sort == null) {
+        if (context.filter is IterableFilter) {
+            frame.iterableList = LinkedListReader(list)
+        } else if (context.sort == null) {
             frame.iterableList = LinkedListCursor(list)
         } else if (
             context.filter == null &&
@@ -965,20 +1003,24 @@ internal object Encoder {
             // user callbacks are configured; dropped before descending into any non-inert child
             // that could run user code.
             frame.iterableList = list.toList()
+        } else {
+            frame.iterableList = LinkedListReader(list)
         }
     }
 
-    /** A sorted snapshot goes stale once user code can run. A cursor reads the live list. */
+    /** A sorted snapshot goes stale once user code can run. The other two read the live list. */
     private fun dropSnapshotBeforeUserCode(frame: Frame, context: TraversalContext, value: Any?) {
+        val list = frame.iterableList
         if (
-            frame.iterableList !is LinkedListCursor &&
+            list !is LinkedListCursor &&
+                list !is LinkedListReader &&
                 (context.filter != null ||
                     context.serializeDate != null ||
                     context.hasCustomEncoder ||
                     !isStandardCharset(context.charset) ||
                     !isInertEncodeValue(value))
         ) {
-            frame.iterableList = null
+            frame.iterableList = LinkedListReader(frame.obj as LinkedList<*>)
         }
     }
 

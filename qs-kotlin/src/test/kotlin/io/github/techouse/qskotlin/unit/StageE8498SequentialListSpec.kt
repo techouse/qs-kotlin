@@ -600,6 +600,84 @@ class StageE8498SequentialListSpec :
                 throwSeq.nextCalls shouldBe 0
             }
 
+            it(
+                "reads a LinkedList in any order like an ArrayList, also when a callback changes it",
+            ) {
+                val random = kotlin.random.Random(8498)
+                val lexicographic: (Any?, Any?) -> Int = { a, b ->
+                    a.toString().compareTo(b.toString())
+                }
+                repeat(3_000) { round ->
+                    val size = random.nextInt(1, 70)
+                    val items = List<Any?>(size) { if (it % 7 == 3) listOf("n$it") else "v$it" }
+                    val order = (0 until size + 3).shuffled(random)
+                    val changeAt = random.nextInt(size * 2)
+                    val changedIndex = random.nextInt(size)
+                    val change = random.nextInt(6)
+                    fun run(list: MutableList<Any?>): Result<String> {
+                        var calls = 0
+                        fun change() {
+                            if (calls++ != changeAt) return
+                            when (change) {
+                                0 -> if (changedIndex < list.size) list[changedIndex] = "new"
+                                1 -> if (changedIndex < list.size) list.removeAt(changedIndex)
+                                2 -> repeat(40) { list.add("more$it") }
+                                3 -> list.add(changedIndex.coerceAtMost(list.size), "in")
+                                4 -> list.clear()
+                            }
+                        }
+                        val options =
+                            EncodeOptions(
+                                encode = round % 2 == 0,
+                                encodeValuesOnly = true,
+                                encoder = { value, _, _ ->
+                                    change()
+                                    value.toString()
+                                },
+                                sort = if (round % 3 == 0) null else lexicographic,
+                                filter =
+                                    when (round % 3) {
+                                        0 -> IterableFilter(listOf("k") + order)
+                                        1 ->
+                                            FunctionFilter { _, value ->
+                                                change()
+                                                value
+                                            }
+                                        else -> null
+                                    },
+                            )
+                        return runCatching { encode(mapOf("k" to list), options) }
+                    }
+                    val expected = run(ArrayList(items))
+                    val actual = run(LinkedList(items))
+                    actual.getOrNull() shouldBe expected.getOrNull()
+                    actual.isFailure shouldBe expected.isFailure
+                }
+            }
+
+            it("does not walk a LinkedList from an end for each sorted or selected item") {
+                val n = 60_000
+                val items = List<Any?>(n) { "x" }
+                val selected =
+                    EncodeOptions(filter = IterableFilter(listOf("k") + (0 until n).shuffled()))
+                val sorted =
+                    EncodeOptions(
+                        encoder = { value, _, _ -> value.toString() },
+                        sort = { a, b -> a.toString().compareTo(b.toString()) },
+                    )
+                for (options in listOf(selected, sorted)) {
+                    fun millis(list: List<Any?>): Long {
+                        val start = System.nanoTime()
+                        encode(mapOf("k" to list), options)
+                        return (System.nanoTime() - start) / 1_000_000
+                    }
+                    val baseline = List(3) { millis(ArrayList(items)) }.max()
+                    val linked = List(3) { millis(LinkedList(items)) }.min()
+                    // Reading by index takes seconds here.
+                    (linked < 5 * baseline + 250).shouldBeTrue()
+                }
+            }
+
             it("preserves sparse IterableFilter index selection order on sequential lists") {
                 val backing =
                     LinkedList<Any?>().apply {
