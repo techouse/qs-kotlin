@@ -1408,6 +1408,29 @@ class MergeLimitSpec :
                 refused { decode(top) }
             }
 
+            it("takes a key as decoded once it is read, however often the limit is met") {
+                // The limit is met first with only half of the query's own input read, and again
+                // once a key that was decoded to a long one is.
+                val long = "z".repeat(30_000)
+                val shared = list(1_000)
+                val decoder = Decoder { value, _, _ ->
+                    when (value) {
+                        "k" -> long
+                        "L" -> shared
+                        else -> value
+                    }
+                }
+                fun query(uses: Int) =
+                    times(120) { "a=L" } +
+                        "&k=1&" +
+                        times(uses) { "a=L" } +
+                        "&" +
+                        times(30_000) { "x=1" }
+
+                decode(query(300), options.copy(decoder = decoder)) // no throw
+                refused { decode(query(700), options.copy(decoder = decoder)) }
+            }
+
             it("does not ask a caller's list under empty bracket segments for its size") {
                 val list =
                     object : ArrayList<Any?>() {

@@ -189,7 +189,13 @@ internal object Decoder {
         }
 
         var reading = 0
-        budget?.unreadInput = { inputSizeFrom(parts, reading, skipIndex, options.comma) }
+        var inputSizes: LongArray? = null
+        budget?.unreadInput = {
+            val sizes =
+                inputSizes
+                    ?: inputSizesFrom(parts, skipIndex, options.comma).also { inputSizes = it }
+            sizes[reading]
+        }
 
         for (i in parts.indices) {
             if (i == skipIndex) continue
@@ -309,30 +315,25 @@ internal object Decoder {
     }
 
     /**
-     * The input the parts from [from] on hold at least: the lengths of the keys that no earlier
+     * The input that the parts from each index on hold: the lengths of the keys that no earlier
      * part has, as written, and one value for each part, or one for each comma item. The part at
      * [skipIndex] is the charset sentinel, which is no input.
      */
-    private fun inputSizeFrom(
-        parts: List<String>,
-        from: Int,
-        skipIndex: Int,
-        comma: Boolean,
-    ): Long {
+    private fun inputSizesFrom(parts: List<String>, skipIndex: Int, comma: Boolean): LongArray {
         val keys = HashSet<String>()
-        var size = 0L
+        val sizes = LongArray(parts.size + 1)
         for (i in parts.indices) {
             if (i == skipIndex) continue
             val part = parts[i]
             val end = keyEnd(part)
             val key = if (end == -1) part else part.take(end)
-            val isNew = keys.add(key)
-            if (i < from) continue
-            if (isNew) size += key.length
-            size++
+            var size = 1
+            if (keys.add(key)) size += key.length
             if (comma && end != -1) size += (end + 1 until part.length).count { part[it] == ',' }
+            sizes[i] = size.toLong()
         }
-        return size
+        for (i in parts.indices.reversed()) sizes[i] += sizes[i + 1]
+        return sizes
     }
 
     /**
