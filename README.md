@@ -959,7 +959,9 @@ All merging of containers then counts, not only that of the repeated one. Visiti
 entries, or ten times the size of the input if that is more, throws `IndexOutOfBoundsException`,
 whatever `throwOnLimitExceeded` says. The size of the input is the length of its distinct top-level
 keys, plus one for each value (however long it is; with `comma`, for each item), plus the number of
-entries of each distinct container. Input without a repeated container is not affected.
+entries of each distinct container. A key that a custom decoder has yet to decode counts as written.
+A lazy container, or one of a type of your own, counts only with the entries decoding has read from
+it. Input without a repeated container is not affected.
 
 > **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
 > delimiter over an earlier bare `=` so bracketed keys containing `=` remain addressable (for example,

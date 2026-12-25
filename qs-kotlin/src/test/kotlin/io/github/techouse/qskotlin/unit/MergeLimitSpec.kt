@@ -1369,6 +1369,28 @@ class MergeLimitSpec :
                 decode(query, options.copy(decoder = decoder)).size shouldBe 1_102
             }
 
+            it("takes a container that is the key of a map as input") {
+                fun keyed(key: Any?) = linkedSetOf<Any?>(mapOf(key to "v"))
+                val query = "x=E&y=E&p=S&p[]=x&q=T&q[]=x"
+                fun values(first: Any?, second: Any?) =
+                    cached("E" to list(0), "S" to keyed(first), "T" to keyed(second))
+
+                decode(query, values(list(60_000), list(60_000))).size shouldBe 4
+
+                // One that is the key of several maps is in several places, and is input once.
+                val shared = list(5_000)
+                fun sets(count: Int): DecodeOptions {
+                    val decoder = Decoder { value, _, _ ->
+                        if (value == "S") keyed(shared) else value
+                    }
+                    return options.copy(decoder = decoder).also {
+                        decode(times(count) { "p$it=S&p$it[]=x" }, it)
+                    }
+                }
+                sets(15) // no throw
+                refused { sets(40) }
+            }
+
             it("does not ask a caller's list under empty bracket segments for its size") {
                 val list =
                     object : ArrayList<Any?>() {

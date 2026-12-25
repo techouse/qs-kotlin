@@ -34,6 +34,19 @@ class MergeBudgetSpec :
                 shouldNotThrowAny { budget.spend(Any(), 1_000_000) }
             }
 
+            it("starts counting once a map holds a container, as a value or as a key") {
+                val inner = arrayListOf<Any?>("x")
+                fun mayShare(value: Any?) =
+                    MergeBudget().run {
+                        noteReturned(value)
+                        mayShare
+                    }
+
+                mayShare(hashMapOf<Any?, Any?>("k" to "v")) shouldBe false
+                mayShare(hashMapOf<Any?, Any?>("k" to inner)) shouldBe true
+                mayShare(hashMapOf<Any?, Any?>(inner to "v")) shouldBe true
+            }
+
             it("records the members of a source once") {
                 val budget = MergeBudget()
                 val member = arrayListOf<Any?>("x")

@@ -181,7 +181,7 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
 
     private fun holdsContainer(value: Any): Boolean =
         when (value) {
-            is Map<*, *> -> value.values.any(::isContainer)
+            is Map<*, *> -> value.keys.any(::isContainer) || value.values.any(::isContainer)
             else -> (value as Iterable<*>).any(::isContainer)
         }
 
@@ -565,6 +565,8 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
         when (container) {
             is Map<*, *> -> {
                 inputSize += container.size
+                // Hashing a member of a set reads its keys as well.
+                container.keys.forEach(::note)
                 container.values.forEach(::note)
             }
             else -> {
