@@ -4,6 +4,7 @@ import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.DecodeKind
 import io.github.techouse.qskotlin.enums.Duplicates
 import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.IterableValuesMap
 import io.github.techouse.qskotlin.models.Undefined
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
@@ -470,6 +471,21 @@ class DecodeMergeLimitSpec :
                     shouldThrow<IndexOutOfBoundsException> {
                         decode(input(120), DecodeOptions(listLimit = 1_000_000))
                     }
+                }
+            }
+
+            it("count a map that is also iterable when it is merged by position") {
+                // Its values are maps, or maps followed by a text where the reading ends.
+                val maps =
+                    (0 until 1_000).associate<Int, String, Any?> { "k$it" to mapOf("m" to it) }
+                for (values in listOf(maps, maps + ("z" to "text"))) {
+                    val own = ValuesMap(values)
+                    fun input(uses: Int) =
+                        (0 until uses).associate<Int, String, Any> { "p$it" to own } +
+                            (0 until uses).associate { "[p$it]" to listOf(mapOf("x" to "1")) }
+
+                    decode(input(40)) // no throw
+                    shouldThrow<IndexOutOfBoundsException> { decode(input(150)) }
                 }
             }
 
@@ -1003,6 +1019,9 @@ private class UnsizedAlike : AbstractSet<Any?>() {
 
     override fun equals(other: Any?): Boolean = this === other
 }
+
+private class ValuesMap(inner: Map<String, Any?>) :
+    Map<String, Any?> by inner, IterableValuesMap<String, Any?>
 
 // A map that decode can also read as a list of its values.
 private class MapReadAsList(private val inner: Map<String, Any?>) :
