@@ -1070,6 +1070,65 @@ class DecodeMergeLimitSpec :
                 refused shouldBe emptyList()
             }
 
+            it("does not ask a caller's container for its size through a view of it") {
+                var calls = 0
+                val tree =
+                    object : java.util.TreeMap<String, Any?>() {
+                        override val size: Int
+                            get() {
+                                calls++
+                                throw UnsupportedOperationException("size")
+                            }
+                    }
+                tree["k"] = "v"
+                val views =
+                    listOf(
+                        tree.values,
+                        tree.keys,
+                        tree.entries,
+                        tree.navigableKeySet(),
+                        tree.descendingMap().values,
+                    )
+                val merges = (0 until 500).joinToString("&") { "p$it=L&p$it=x" }
+                for ((n, view) in views.withIndex()) {
+                    val options =
+                        DecodeOptions(
+                            decoder = { value, _, kind ->
+                                when {
+                                    kind == DecodeKind.KEY -> value
+                                    value == "V" -> view
+                                    value == "L" -> list(5_000)
+                                    else -> value
+                                }
+                            }
+                        )
+                    withClue(n) {
+                        decode("a=V", options).size shouldBe 1
+                        decode(linkedMapOf("a" to view)).size shouldBe 1
+                    }
+                }
+                // Also where the limit is passed, and the input is measured for it.
+                val shared = list(5_000)
+                for (view in views) {
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(
+                            "v=V&$merges",
+                            DecodeOptions(
+                                decoder = { value, _, kind ->
+                                    when {
+                                        kind == DecodeKind.KEY -> value
+                                        value == "V" -> view
+                                        value == "L" -> shared
+                                        else -> value
+                                    }
+                                }
+                            ),
+                        )
+                    }
+                }
+                calls shouldBe 0
+            }
+
             it("measures late without failing on a value that was dropped") {
                 val broken =
                     object : AbstractSet<String>() {
