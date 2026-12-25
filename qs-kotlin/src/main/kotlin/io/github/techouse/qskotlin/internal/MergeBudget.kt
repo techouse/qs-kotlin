@@ -47,7 +47,7 @@ private val SINGLE_ITEM_LIST: Class<*> = Collections.singletonList(Unit).javaCla
 
 private fun newIdentitySet(): MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
-private fun isContainer(value: Any?): Boolean = value is Map<*, *> || value is Iterable<*>
+internal fun isContainer(value: Any?): Boolean = value is Map<*, *> || value is Iterable<*>
 
 /** The size of a map or collection, and nothing for another value. */
 internal fun sizeOf(value: Any): Int =

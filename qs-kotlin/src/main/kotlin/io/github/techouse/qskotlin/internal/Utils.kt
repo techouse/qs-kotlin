@@ -678,7 +678,10 @@ internal object Utils {
         for ((k, v) in input) {
             val key = k.toString()
             entries.add(key to v)
-            if (k !is String) coercedKeys.add(key)
+            if (k !is String) {
+                coercedKeys.add(key)
+                if (isContainer(k)) budget?.mayShare = true
+            }
             budget?.addInput(key.length)
             unwalked?.note(v)
         }
@@ -780,6 +783,8 @@ internal object Utils {
                     var entries = 0
                     for ((k, v) in task.source) {
                         entries++
+                        // A key is not copied, so a repeat of one would not be seen.
+                        if (k !is String && isContainer(k)) state.budget?.mayShare = true
                         unwalked?.note(v)
                         if (dualMap) unwalked.noteMapValue(task.source, v)
                         task.target[k] = scheduleContainer(v)

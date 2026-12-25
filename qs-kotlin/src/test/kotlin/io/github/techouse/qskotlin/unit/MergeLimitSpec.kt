@@ -1391,6 +1391,23 @@ class MergeLimitSpec :
                 refused { sets(40) }
             }
 
+            it("notices a container of map input that repeats only as a key") {
+                fun input(first: Any?, second: Any?) =
+                    linkedMapOf<Any?, Any?>(
+                        "x" to mapOf(first to "v"),
+                        "y" to mapOf(second to "v"),
+                        "a" to TreeMap<String, Any?>(map(1_000)),
+                    ) + (0 until 200).associate { "a[k$it]" to "x" }
+                val key = list(1)
+
+                decode(input(key, list(1))).size shouldBe 3 // no throw
+                refused { decode(input(key, key)) }
+
+                // The same for a key of the input itself.
+                val top = input("k", key) + mapOf(key to "v")
+                refused { decode(top) }
+            }
+
             it("does not ask a caller's list under empty bracket segments for its size") {
                 val list =
                     object : ArrayList<Any?>() {

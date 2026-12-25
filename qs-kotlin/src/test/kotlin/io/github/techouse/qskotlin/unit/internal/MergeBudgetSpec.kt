@@ -1,10 +1,13 @@
 package io.github.techouse.qskotlin.unit.internal
 
 import io.github.techouse.qskotlin.internal.MergeBudget
+import io.github.techouse.qskotlin.internal.Utils
 import io.kotest.assertions.throwables.shouldNotThrowAny
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.kotest.matchers.types.shouldNotBeSameInstanceAs
 
 private class Items(private val items: List<Any?>) : Iterable<Any?> {
     override fun iterator(): Iterator<Any?> = items.iterator()
@@ -45,6 +48,24 @@ class MergeBudgetSpec :
                 mayShare(hashMapOf<Any?, Any?>("k" to "v")) shouldBe false
                 mayShare(hashMapOf<Any?, Any?>("k" to inner)) shouldBe true
                 mayShare(hashMapOf<Any?, Any?>(inner to "v")) shouldBe true
+            }
+
+            it("is not needed to copy input whose maps have containers as keys") {
+                val key = arrayListOf<Any?>("k")
+                val inner = linkedMapOf<Any?, Any?>(key to arrayListOf<Any?>("v"))
+                val input = linkedMapOf<Any?, Any?>(key to inner, "a" to "x")
+
+                for (budget in listOf(null, MergeBudget(mapInput = true))) {
+                    val state = Utils.CopyState(budget = budget)
+                    val entries = Utils.copyTopLevelInputEntries(input, state)
+
+                    entries shouldBe listOf("[k]" to inner, "a" to "x")
+                    val copy = entries.first().second as Map<*, *>
+                    copy shouldNotBeSameInstanceAs inner
+                    copy.keys.single() shouldBeSameInstanceAs key
+                    copy.values.single() shouldNotBeSameInstanceAs inner[key]
+                    if (budget != null) budget.mayShare shouldBe true
+                }
             }
 
             it("records the members of a source once") {
