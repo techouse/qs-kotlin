@@ -52,7 +52,7 @@ class MergeBudgetSpec :
                 val source = List(10) { it }
                 budget.built(target, 0)
 
-                budget.mergedLists(target, target, source, source)
+                budget.mergedLists(target, target, source, source, source.size)
                 target.addAll(source)
 
                 budget.held(target, target.size) shouldBe 10

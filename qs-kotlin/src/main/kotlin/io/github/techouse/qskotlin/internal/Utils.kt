@@ -2046,6 +2046,7 @@ internal object Utils {
                                 targetList,
                                 currentSource,
                                 sourceList,
+                                frame.sourceListLength,
                             )
                             frame.sawUndefined =
                                 targetList.any { it is Undefined } ||
@@ -2134,6 +2135,7 @@ internal object Utils {
                                     targetList,
                                     currentSource,
                                     sourceList,
+                                    frame.sourceListLength,
                                 )
                                 frame.sawUndefined =
                                     targetList.any { it is Undefined } ||

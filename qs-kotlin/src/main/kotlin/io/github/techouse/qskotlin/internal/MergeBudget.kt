@@ -254,14 +254,28 @@ internal class MergeBudget {
         if (copy !== source) built(copy, entries)
     }
 
-    /** Counts a merge of the lists [target] and [source] into [targetList]. */
+    /**
+     * Counts a merge of the lists [target] and [source] into [targetList]. [sourceSize] is the size
+     * of [sourceList], as the merge asked it.
+     */
     fun mergedLists(
         target: Any,
         targetList: Collection<*>,
         source: Any,
         sourceList: Collection<*>,
+        sourceSize: Int,
     ) {
-        val entries = spendRead(target, targetList) + spendRead(source, sourceList)
+        val entries =
+            spendRead(target, targetList) +
+                // A list of the caller's that the merge has yet to read is left to it: [noteFrom]
+                // records each member there, and nothing here asks for its size.
+                if (sourceList === source && isUnwalked(source)) {
+                    countInput(source, sourceSize)
+                    spend(held(source, sourceSize).toLong())
+                    held(source, sourceSize)
+                } else {
+                    spendRead(source, sourceList)
+                }
         // A list taken over in place needs a new count only if it has one; its size serves if not.
         if (targetList !== target || built?.get(targetList) != null) built(targetList, entries)
     }

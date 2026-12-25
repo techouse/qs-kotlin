@@ -1119,6 +1119,43 @@ class MergeLimitSpec :
                 }
             }
 
+            it("asks a caller's list for its size no more often than without counting") {
+                fun calls(budget: MergeBudget?): List<String> {
+                    val calls = mutableListOf<String>()
+                    val source =
+                        object : AbstractList<Any?>() {
+                            override val size: Int
+                                get() = 2.also { calls.add("size") }
+
+                            override fun get(index: Int): Any = "x".also { calls.add("get $index") }
+                        }
+                    Utils.merge(
+                        mutableListOf<Any?>("a"),
+                        source,
+                        DecodeOptions(),
+                        Utils.CopyState(),
+                        budget = budget,
+                    )
+                    return calls
+                }
+
+                calls(MergeBudget()) shouldBe calls(null)
+            }
+
+            it("still sees a container met twice inside a caller's list that a merge reads") {
+                // Merging into a sorted map reads all its keys, which soon passes the limit.
+                val query = "c[0]=z&c=W&a=T&" + times(200) { "a[k$it]=x" }
+                fun returning(first: Any, second: Any): DecodeOptions =
+                    fresh(
+                        "W" to { OwnList(listOf(first, second)) },
+                        "T" to { TreeMap<String, Any?>(map(1000)) },
+                    )
+                val once = linkedMapOf("k" to "v")
+
+                shouldNotThrowAny { decode(query, returning(once, linkedMapOf("k" to "v"))) }
+                refused { decode(query, returning(once, once)) }
+            }
+
             it("does not compare or hash the members of a set to count") {
                 val member = Counted()
                 val set = linkedSetOf<Any?>(member)
