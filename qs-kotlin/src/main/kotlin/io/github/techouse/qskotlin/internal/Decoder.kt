@@ -466,6 +466,7 @@ internal object Decoder {
                 }
             }
 
+            if (obj !== leaf) budget?.wrapped(obj)
             leaf = obj
         }
 

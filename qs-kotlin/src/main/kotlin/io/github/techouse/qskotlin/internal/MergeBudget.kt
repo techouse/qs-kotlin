@@ -98,9 +98,9 @@ internal fun isUnwalked(value: Any?): Boolean {
  *
  * A container of the input, as the caller or the decoder gave it, holds only entries of the input.
  * A container decode builds is recorded with how many it holds, which a copy of it takes over, so
- * that strings of the query itself are never counted.
+ * that strings of the query itself are never counted. Map input has no such strings: see [source].
  */
-internal class MergeBudget {
+internal class MergeBudget(private val mapInput: Boolean = false) {
     /** Whether a container could be in several places; nothing needs counting before that. */
     var mayShare: Boolean = false
 
@@ -132,6 +132,8 @@ internal class MergeBudget {
     private var originals: IdentityHashMap<Any, Any>? = null
     // How many entries of the input each container built by decode holds.
     private var built: Utils.WeakIdentityTable<Int>? = null
+    // What the keys of Map input wrap their values in, until a merge has read it.
+    private var wrappers: MutableSet<Any>? = null
     // Lists that combining a repeated key built, which the next value can join in place.
     private var combined: MutableSet<Any>? = null
     // What hashing a member of a set reads, by member.
@@ -280,14 +282,36 @@ internal class MergeBudget {
         members.forEach { noteMapValue(source, it) }
     }
 
-    /** The entries of the input that [container], of [size] entries, holds. */
+    /**
+     * The entries of the input that [container], of [size] entries, holds. What joined it may have
+     * replaced entries instead of adding some, so never more than it has.
+     */
     fun held(container: Any?, size: Int): Int =
-        if (container == null) size else built?.get(container) ?: size
+        if (container == null) size else minOf(built?.get(container) ?: size, size)
 
     /** Records a container decode built that holds [entries] entries of the input. */
     fun built(container: Any, entries: Int) {
         val built = built ?: Utils.WeakIdentityTable<Int>().also { built = it }
         built[container] = entries
+    }
+
+    /** Records a container that a key of Map input wraps its value in. */
+    fun wrapped(value: Any?) {
+        if (!mapInput || !isContainer(value)) return
+        val wrappers = wrappers ?: newIdentitySet().also { wrappers = it }
+        wrappers.add(value!!)
+    }
+
+    /**
+     * Takes all of [value] as entries of the input, now that a merge reads it as its source. With
+     * Map input only what a key wraps its value in is new there, and only once. Anything else that
+     * decode built is part of a shared container, and what merging added to it is read again.
+     */
+    fun source(value: Any?) {
+        if (!mapInput || value == null || built?.get(value) == null) return
+        if (wrappers?.remove(value) == true) return
+        // The size of a set that merging built would hash all of its members.
+        built(value, if (value is Set<*>) Utils.setMergeCandidates(value).size else sizeOf(value))
     }
 
     /** Whether [value] is a list that combining a repeated key built. */
@@ -298,10 +322,10 @@ internal class MergeBudget {
         if (copy !== source) built(copy, held(source, size))
     }
 
-    /** Records that the entries of [source], of [size] entries, joined [target]. */
-    fun joined(target: Any, source: Any, size: Int) {
-        val before = built?.get(target) ?: return
-        built(target, before + held(source, size))
+    /** Records that the entries of [source], of [size] entries, join [target]. */
+    fun joined(target: Map<*, *>, source: Any, size: Int) {
+        if (built?.get(target) == null) return
+        built(target, held(target, target.size) + held(source, size))
     }
 
     /** Counts one read, copy or scan of all [size] entries of [container]. */
@@ -334,7 +358,8 @@ internal class MergeBudget {
 
     /**
      * Counts a merge of the lists [target] and [source] into [targetList]. [sourceSize] is the size
-     * of [sourceList], as the merge asked it, and [targetRead] whether all of [target] is read.
+     * of [sourceList], as the merge asked it, and [scanned] how many entries of [target] were read
+     * if not all of them.
      */
     fun mergedLists(
         target: Any,
@@ -342,10 +367,11 @@ internal class MergeBudget {
         source: Any,
         sourceList: Collection<*>,
         sourceSize: Int,
-        targetRead: Boolean = true,
+        scanned: Int? = null,
     ) {
         val entries =
-            (if (targetRead) spendRead(target, targetList) else held(target, targetList.size)) +
+            (if (scanned == null) spendRead(target, targetList)
+            else held(target, targetList.size).also { spend(minOf(it, scanned).toLong()) }) +
                 // A list of the caller's that the merge has yet to read is left to it: [noteFrom]
                 // records each member there, and nothing here asks for its size.
                 if (sourceList === source && isUnwalked(source)) {

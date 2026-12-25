@@ -14,6 +14,7 @@ import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.withClue
 import io.kotest.core.spec.style.DescribeSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldStartWith
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import java.lang.management.ManagementFactory
@@ -1523,6 +1524,91 @@ class MergeLimitSpec :
                 input["a"] = Iterable { members.iterator() }
                 input["a[0][k]"] = "x"
                 shouldNotThrowAny { decode(input) }
+            }
+
+            it("counts what a map holds, not how often the same keys joined it") {
+                val shared = linkedMapOf<String, Any?>("k" to "")
+                val query = times(5_000) { "[a]$it=M" }
+                val structured = (0 until 5_000).associate { "[a]$it" to shared }
+
+                val once = decode("[a]0=M&[a]1=M", cached("M" to shared))
+                decode(query, cached("M" to shared)) shouldBe once
+                decode(structured) shouldBe once
+
+                // Other keys do grow it, and each merge of a query copies it.
+                val growing = times(500) { "[a]$it=K$it&[b]$it=M" }
+                val maps = Array(500) { "K$it" to linkedMapOf<String, Any?>("k$it" to "v") }
+                refused { decode(growing, cached("M" to shared, *maps)) }
+            }
+
+            it("counts what a shared container of map input grew to") {
+                fun under(keys: Int, vararg shared: Any) =
+                    (0 until keys).associate { "[a]$it" to shared[it % shared.size] }
+                fun map(value: Any?) = linkedMapOf<String, Any?>("k" to value)
+
+                for (options in listOf(DecodeOptions(), DecodeOptions(listLimit = 10_000_000))) {
+                    refused { decode(under(22, map("v")), options) }
+                    refused { decode(under(22, map(map("v"))), options) }
+                    refused { decode(under(22, listOf(map("v"))), options) }
+                    refused { decode(under(22, setOf(map("v"))), options) }
+                    refused { decode(under(22, map(listOf("v"))), options) }
+                    // Two maps that take turns grow each other.
+                    val x = map("v")
+                    val y = map("w")
+                    val turns =
+                        (0 until 40).associate {
+                            "[${"ab"[it % 2]}]$it" to if (it % 4 < 2) x else y
+                        }
+                    refused { decode(turns, options) }
+                }
+                shouldNotThrowAny { decode(under(5, map("v"))) }
+                // A set that meets itself does not grow.
+                decode(under(1_000, map(setOf("v")))) shouldBe
+                    mapOf("a" to mapOf("k" to setOf("v")))
+
+                // Plain values that meet under one key are input once, next to a repeat too.
+                val empty = emptyList<Any?>()
+                val plain = (0 until 1_000).associate { "[a]$it" to map("v$it") }
+                shouldNotThrowAny {
+                    decode(
+                        plain + mapOf("x" to empty, "y" to empty),
+                        DecodeOptions(listLimit = 1_000_000),
+                    )
+                }
+            }
+
+            it("keeps the list options next to a repeated container") {
+                val shared = linkedMapOf<String, Any?>("k" to "v")
+                val strict =
+                    cached("M" to shared, base = options.copy(listLimit = 2))
+                        .copy(
+                            throwOnLimitExceeded = true,
+                        )
+                decode("a=M&a=M", strict) shouldBe mapOf("a" to listOf(shared, shared))
+                shouldThrow<IndexOutOfBoundsException> { decode("a=M&a=M&a=M", strict) }
+                    .message shouldContain "List limit exceeded"
+
+                val empty = cached("M" to shared).copy(allowEmptyLists = true)
+                decode("x=M&y=M&a[]=", empty) shouldBe
+                    mapOf("x" to shared, "y" to shared, "a" to emptyList<Any?>())
+            }
+
+            it("counts the search of a list for its first gap") {
+                val empty = emptyList<Any?>()
+                fun input(merges: Int) =
+                    linkedMapOf<String, Any?>(
+                            "x" to empty,
+                            "y" to empty,
+                            "a" to List(20_000) { "v" },
+                            "a[20001]" to "tail",
+                        )
+                        .apply { repeat(merges) { put("a[0]$it", "x") } }
+
+                val wide = DecodeOptions(listLimit = 1_000_000)
+                refused { decode(input(30), wide) }
+                shouldNotThrowAny { decode(input(5), wide) }
+                // Without a repeat nothing is counted.
+                shouldNotThrowAny { decode(input(30) - "y", wide) }
             }
 
             it("does not take what decode reads again for a repeated container") {

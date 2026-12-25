@@ -1,6 +1,6 @@
 ## 2.0.2
 
-* [FIX] decoding throws `IndexOutOfBoundsException` when merging repeated references to one container visits too many entries (more than 100,000, or ten times the size of the input if that is more), whatever `throwOnLimitExceeded` says; input without a repeated container is not affected
+* [FIX] decoding throws `IndexOutOfBoundsException` when the input holds one container in several places and merging visits too many entries in all (more than 100,000, or ten times the size of the input if that is more; see the README), whatever `throwOnLimitExceeded` says; input without a repeated container is not affected
 
 ## 2.0.1
 

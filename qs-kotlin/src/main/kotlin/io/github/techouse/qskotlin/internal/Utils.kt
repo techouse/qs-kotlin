@@ -1617,6 +1617,7 @@ internal object Utils {
         var hasPendingWriteKey: Boolean = false,
         var pendingWriteKey: Any? = null,
         var preExistingUniqueStringKeys: Map<String, String>? = null,
+        var sourceTaken: Boolean = false,
     )
 
     internal fun isFalsyPrimitiveForMerge(value: Any?): Boolean =
@@ -2008,6 +2009,11 @@ internal object Utils {
         fun startFrame(frame: MergeFrame) {
             val currentTarget = resolveReplacement(frame.target, copyState)
             val currentSource = resolveReplacement(frame.source, copyState)
+            // A frame that changed its target or source starts again.
+            if (budget != null && !frame.sourceTaken) {
+                frame.sourceTaken = true
+                budget.source(currentSource)
+            }
 
             if (isFalsyPrimitiveForMerge(currentSource)) {
                 finishFrame(frame, currentTarget)
@@ -2070,10 +2076,9 @@ internal object Utils {
                                 frame.sourceListLength,
                                 // A list taken over in place is read by that search alone, which
                                 // stops at the first hole.
-                                targetRead =
-                                    targetList !== currentTarget ||
-                                        hole < 0 ||
-                                        hole == targetList.lastIndex,
+                                scanned =
+                                    if (targetList === currentTarget && hole >= 0) hole + 1
+                                    else null,
                             )
                             frame.sawUndefined = hole >= 0 || sourceList.any { it is Undefined }
                             frame.phase = MergePhase.LIST_ITER

@@ -60,7 +60,8 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
 
     val decodeFromString = input is String
     // Only these inputs can hold a container twice.
-    val budget = if (!decodeFromString || options.hasCustomDecoder) MergeBudget() else null
+    val budget =
+        if (!decodeFromString || options.hasCustomDecoder) MergeBudget(!decodeFromString) else null
     val copyState: Utils.CopyState? =
         if (!decodeFromString) Utils.CopyState(budget = budget) else null
 
