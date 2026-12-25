@@ -396,6 +396,24 @@ internal object Decoder {
             return raw.size != parts.size || raw[index].contains("]=")
         }
 
+        /** Where the key of part [index] ends, at its `=`, or -1 if it is a bare key. */
+        fun keyEndOf(index: Int): Int {
+            val part = parts[index]
+            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens
+            // before the first `=`, or a literal `]=` in the raw input, moves the split point.
+            val equalsPos = part.indexOf('=')
+            val bracketEqualsPos = part.indexOf("]=")
+            return if (
+                bracketEqualsPos == -1 ||
+                    bracketEqualsPos + 1 == equalsPos ||
+                    (part.lastIndexOf('[', equalsPos) == -1 && !hasLiteralBracketEquals(index))
+            ) {
+                equalsPos
+            } else {
+                bracketEqualsPos + 1
+            }
+        }
+
         // Where the utf8 sentinel was found, and the charset it names.
         val skipIndex =
             if (options.charsetSentinel) parts.indexOfFirst { it.startsWith("utf8=") } else -1
@@ -412,27 +430,15 @@ internal object Decoder {
         val values = QueryValues(options, budget, trackLog, parts.size)
         val obj = values.obj
         var reading = 0
-        budget?.unreadInput = { inputSizeFrom(parts, reading, skipIndex, options.comma) }
+        budget?.unreadInput = {
+            inputSizeFrom(parts, reading, skipIndex, options.comma, ::keyEndOf)
+        }
 
         for (i in parts.indices) {
             if (i == skipIndex) continue
 
             val part = parts[i]
-
-            // `]=` lets a bracket group contain `=` (`a[>=]=23`), but only a group that opens
-            // before the first `=`, or a literal `]=` in the raw input, moves the split point.
-            val equalsPos = part.indexOf('=')
-            val bracketEqualsPos = part.indexOf("]=")
-            val pos =
-                if (
-                    bracketEqualsPos == -1 ||
-                        bracketEqualsPos + 1 == equalsPos ||
-                        (part.lastIndexOf('[', equalsPos) == -1 && !hasLiteralBracketEquals(i))
-                ) {
-                    equalsPos
-                } else {
-                    bracketEqualsPos + 1
-                }
+            val pos = keyEndOf(i)
             val keySlice = if (pos == -1) part else part.substring(0, pos)
             // `[]` belongs to the key, so look for it at the split point, not anywhere in the
             // part. A bare `a[]` (no `=`) is an empty-bracket key too.
@@ -489,20 +495,21 @@ internal object Decoder {
     /**
      * The input the parts from [from] on hold at least: the lengths of their distinct keys, as
      * written, and one value for each, or one for each comma item. The part at [skipIndex] is the
-     * charset sentinel, which is no input.
+     * charset sentinel, which is no input. [keyEndOf] splits a part where reading it would.
      */
     private fun inputSizeFrom(
         parts: List<String>,
         from: Int,
         skipIndex: Int,
         comma: Boolean,
+        keyEndOf: (Int) -> Int,
     ): Long {
         val keys = HashSet<String>()
         var size = 0L
         for (i in from until parts.size) {
             if (i == skipIndex) continue
             val part = parts[i]
-            val end = part.indexOf('=')
+            val end = keyEndOf(i)
             val key = if (end == -1) part else part.take(end)
             if (keys.add(key)) size += key.length
             size++

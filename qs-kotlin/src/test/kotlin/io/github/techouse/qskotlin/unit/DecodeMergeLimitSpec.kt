@@ -76,6 +76,16 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("take a key that holds `=` whole wherever it stands") {
+                val long = "p[=" + "k".repeat(20_000) + "]=1"
+                val uses = repeat(150, "a=L")
+                val options = returning(list(1_000))
+
+                for (query in listOf("$long&$uses", "$uses&$long")) {
+                    decode(query, options).size shouldBe 2
+                }
+            }
+
             it("throw past the limit, whatever throwOnLimitExceeded says") {
                 for (strict in listOf(false, true)) {
                     val list = list(1_000)
