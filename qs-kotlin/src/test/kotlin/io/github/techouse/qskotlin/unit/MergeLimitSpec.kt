@@ -765,6 +765,67 @@ class MergeLimitSpec :
                 refused { decode(query(70), values) }
             }
 
+            it("counts the keys that join a target after it was replaced part way on") {
+                var reject = false
+                val order =
+                    Comparator<String> { a, b ->
+                        if (reject && (a == "later" || b == "later")) {
+                            reject = false
+                            throw ClassCastException()
+                        }
+                        a.compareTo(b)
+                    }
+                val sorted = TreeMap<String, Any?>(order).apply { put("early", listOf("start")) }
+                val streamed = Iterable {
+                    reject = true
+                    listOf("next").iterator()
+                }
+                val large = linkedMapOf<String, Any?>("early" to streamed, "later" to "z")
+                large.putAll(map(10_000))
+                // Each of the last keys copies the replaced target.
+                fun query(keys: Int) = "a=T&[a]=M&b=M&" + times(keys) { "a[x$it]=1" }
+                decode(query(2), cached("T" to sorted, "M" to large)) // no throw
+                reject = false
+                refused { decode(query(100), cached("T" to sorted, "M" to large)) }
+
+                // The same where a source with equal keys replaces the target at its first key.
+                val first = String(charArrayOf('k'))
+                val second = String(charArrayOf('k'))
+                val equalKeys = IdentityHashMap<Any?, Any?>()
+                equalKeys[first] = "1"
+                equalKeys[second] = "2"
+                equalKeys.putAll(map(10_000))
+                val plain = linkedMapOf<String, Any?>("y" to "1")
+                val values = cached("T" to plain, "M" to equalKeys)
+                decode(query(2), values) // no throw
+                refused { decode(query(100), values) }
+            }
+
+            it("counts all that a member of a set reads to hash or compare itself") {
+                fun large() = map(20_000)
+                val shared = large()
+                fun input(uses: Int, member: () -> Any?) =
+                    (0 until uses).associate<Int, String, Any?> { "p$it" to setOf("x") } +
+                        (0 until uses).associate { "[p$it]" to member() }
+                fun sorted(value: Any?) = TreeMap<String, Any?>(mapOf("a" to value))
+
+                decode(input(2) { listOf(sorted(shared)) }) // no throw
+                refused { decode(input(100) { listOf(sorted(shared)) }) }
+                val equal = large()
+                refused { decode(input(100) { listOf(sorted(shared), sorted(equal)) }) }
+
+                var nested: Any = sorted("1")
+                repeat(22) {
+                    val inner = nested
+                    nested = TreeMap<String, Any?>(mapOf("a" to inner, "b" to inner))
+                }
+                refused { decode(input(1) { listOf(nested) }) }
+
+                // A container can be a key as well.
+                val set = setOf(mapOf(shared to "v"))
+                refused { decode(times(100) { "p$it=S&p$it[]=x" }, cached("S" to set)) }
+            }
+
             it("counts the walk of a set member that is never hashed") {
                 // The one member of a set is told apart from nothing, so only the walk reads it.
                 val set = linkedSetOf<Any?>(list(1000))

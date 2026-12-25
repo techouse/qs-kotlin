@@ -388,7 +388,7 @@ internal object Utils {
             if (budget == null || (value !is Map<*, *> && value !is Collection<*>)) {
                 return value.hashCode()
             }
-            budget.spend(value, askedSize(value))
+            budget.spendOwnHash(value)
             return value.hashCode().also { memo[value] = it }
         }
     }
@@ -397,7 +397,7 @@ internal object Utils {
         if (left === right) return true
         val shape = collectionShape(left)
         fun ownEquals(a: Any?, b: Any?): Boolean {
-            if (a is Map<*, *> || a is Collection<*>) budget?.spend(a, askedSize(a))
+            if (a is Map<*, *> || a is Collection<*>) budget?.spendOwnHash(a)
             return a == b
         }
         if (shape == null || shape != collectionShape(right)) return ownEquals(left, right)
@@ -2738,6 +2738,12 @@ internal object Utils {
                         recordWidened(mergeTarget, widened, copyState)
                         onTargetWidened(mergeTarget, widened)
                         budget?.copyOf(mergeTarget, widened.values, widened)
+                        // The keys still to come join the new map instead.
+                        budget?.joined(
+                            widened,
+                            liveSourceMap ?: frame.sourceList,
+                            frame.sourceKeys!!.size - frame.sourceKeyIndex,
+                        )
                         mergeTarget = widened
                         frame.mergeTarget = widened
                     }
@@ -2866,6 +2872,12 @@ internal object Utils {
                             recordWidened(mergeTarget, widened, copyState)
                             onTargetWidened(mergeTarget, widened)
                             budget?.copyOf(mergeTarget, widened.values, widened)
+                            // The keys still to come join the new map instead.
+                            budget?.joined(
+                                widened,
+                                liveSourceMap ?: frame.sourceList,
+                                remainingKeys.size,
+                            )
                             frame.mergeTarget = widened
                             if (frame.preExistingUniqueStringKeys == null) {
                                 frame.preExistingUniqueStringKeys =

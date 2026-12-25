@@ -38,8 +38,8 @@ private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
  * @return [Map<String, Any?>] the decoded Map
  * @throws IllegalArgumentException if the input is not a String or Map
  * @throws IndexOutOfBoundsException if a limit is exceeded with
- *   [DecodeOptions.throwOnLimitExceeded], or if merging repeated references to one container visits
- *   too many entries
+ *   [DecodeOptions.throwOnLimitExceeded], or if the input holds one container in several places and
+ *   merging visits too many entries
  */
 @Throws(IllegalArgumentException::class, IndexOutOfBoundsException::class)
 @JvmOverloads

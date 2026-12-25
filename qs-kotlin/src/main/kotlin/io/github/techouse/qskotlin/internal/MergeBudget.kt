@@ -182,8 +182,7 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
     private fun holdsContainer(value: Any): Boolean =
         when (value) {
             is Map<*, *> -> value.values.any(::isContainer)
-            is Iterable<*> -> value.any(::isContainer)
-            else -> false
+            else -> (value as Iterable<*>).any(::isContainer)
         }
 
     /**
@@ -323,7 +322,7 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
     }
 
     /** Records that the entries of [source], of [size] entries, join [target]. */
-    fun joined(target: Map<*, *>, source: Any, size: Int) {
+    fun joined(target: Map<*, *>, source: Any?, size: Int) {
         if (built?.get(target) == null) return
         built(target, held(target, target.size) + held(source, size))
     }
@@ -454,14 +453,23 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
     /** Counts what hashing the containers among [members] reads: each of them, all the way down. */
     fun spendHashing(members: Collection<*>) {
         for (member in members) {
-            if (isContainer(member)) spend(deepSize(member!!))
+            if (!isContainer(member)) continue
+            val sizes = deepSizes ?: IdentityHashMap<Any, Long>().also { deepSizes = it }
+            spend(deepSize(member!!, sizes))
         }
+    }
+
+    /**
+     * Counts what the hashCode or equals of [container] itself is about to read, all the way down.
+     * Merging may have changed what is inside since the last time.
+     */
+    fun spendOwnHash(container: Any) {
+        spend(deepSize(container, IdentityHashMap()))
     }
 
     // The entries a hash of [root] reads. A container the caller defines hashes in its own way, and
     // counts its own entries only.
-    private fun deepSize(root: Any): Long {
-        val sizes = deepSizes ?: IdentityHashMap<Any, Long>().also { deepSizes = it }
+    private fun deepSize(root: Any, sizes: IdentityHashMap<Any, Long>): Long {
         sizes[root]?.let {
             return it
         }
@@ -474,8 +482,10 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
             val size = askedSize(node)
             val children =
                 when {
-                    isUnwalked(node) -> emptyList<Any?>()
-                    node is Map<*, *> -> node.values
+                    // An identity map hashes only what tells its entries apart.
+                    isUnwalked(node) || node is IdentityHashMap<*, *> -> emptyList<Any?>()
+                    // A key is hashed too. Most are strings.
+                    node is Map<*, *> -> node.keys.filter(::isContainer) + node.values
                     else -> node as Iterable<Any?>
                 }
             return Frame(node, children.iterator(), size.toLong())
@@ -557,7 +567,9 @@ internal class MergeBudget(private val mapInput: Boolean = false) {
                 inputSize += container.size
                 container.values.forEach(::note)
             }
-            is Collection<*> -> {
+            else -> {
+                // Any other iterable is unwalked.
+                container as Collection<*>
                 inputSize += container.size
                 container.forEach(::note)
             }
