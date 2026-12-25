@@ -1,0 +1,750 @@
+package io.github.techouse.qskotlin.unit
+
+import io.github.techouse.qskotlin.decode
+import io.github.techouse.qskotlin.enums.Duplicates
+import io.github.techouse.qskotlin.models.DecodeOptions
+import io.github.techouse.qskotlin.models.Decoder
+import io.github.techouse.qskotlin.models.Undefined
+import io.kotest.assertions.throwables.shouldNotThrowAny
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.withClue
+import io.kotest.core.spec.style.DescribeSpec
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldStartWith
+import java.util.TreeMap
+
+private fun list(size: Int): MutableList<Any?> = MutableList(size) { "v$it" }
+
+private fun map(size: Int): MutableMap<String, Any?> =
+    LinkedHashMap<String, Any?>().apply { for (i in 0 until size) put("m$i", "v$i") }
+
+private fun times(count: Int, part: (Int) -> String): String =
+    (0 until count).joinToString("&", transform = part)
+
+private fun nest(depth: Int, leaf: Any?, wrap: (Any?) -> Any?): Any? {
+    var value = leaf
+    repeat(depth) { value = wrap(value) }
+    return value
+}
+
+private val options = DecodeOptions(parameterLimit = 1_000_000)
+
+/** A decoder that hands out the same container every time it meets the name of one. */
+private fun cached(
+    vararg values: Pair<String, Any?>,
+    base: DecodeOptions = options,
+): DecodeOptions {
+    val byName = values.toMap()
+    return base.copy(decoder = Decoder { value, _, _ -> byName[value] ?: value })
+}
+
+/** A decoder that makes a new container every time. */
+private fun fresh(
+    vararg values: Pair<String, () -> Any?>,
+    base: DecodeOptions = options,
+): DecodeOptions {
+    val byName = values.toMap()
+    return base.copy(decoder = Decoder { value, _, _ -> byName[value]?.invoke() ?: value })
+}
+
+private class OwnList(private val items: List<Any?>) : AbstractList<Any?>() {
+    override val size: Int
+        get() = items.size
+
+    override fun get(index: Int): Any? = items[index]
+}
+
+private class OwnSet(private val items: List<Any?>) : AbstractSet<Any?>() {
+    override val size: Int
+        get() = items.size
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+
+    override fun hashCode(): Int = System.identityHashCode(this)
+
+    override fun equals(other: Any?): Boolean = this === other
+}
+
+private class Lazy(private val items: List<Any?>) : Iterable<Any?> {
+    override fun iterator(): Iterator<Any?> = items.iterator()
+}
+
+// A map that decode can also read as a list of its values.
+private class MapReadAsList(private val inner: Map<String, Any?>) :
+    Map<String, Any?> by inner, Iterable<Any?> {
+    override fun iterator(): Iterator<Any?> = inner.values.iterator()
+}
+
+private class OwnMap(private val inner: Map<String, Any?>) : AbstractMap<String, Any?>() {
+    override val entries: Set<Map.Entry<String, Any?>>
+        get() = inner.entries
+}
+
+private class Counted {
+    var calls = 0
+
+    override fun hashCode(): Int {
+        calls++
+        return 1
+    }
+
+    override fun equals(other: Any?): Boolean {
+        calls++
+        return this === other
+    }
+}
+
+private fun refused(block: () -> Unit) {
+    shouldThrow<IndexOutOfBoundsException> { block() }.message shouldStartWith
+        "Merge limit exceeded."
+}
+
+class MergeLimitSpec :
+    DescribeSpec({
+        describe("merge limit, with a container used in several places") {
+            it("names the limit in the exception") {
+                val values = list(5000)
+                shouldThrow<IndexOutOfBoundsException> {
+                        decode(times(500) { "p$it=L&p$it=x" }, cached("L" to values))
+                    }
+                    .message shouldBe
+                    "Merge limit exceeded. Only 100000 entries may be visited when a container is used in several places."
+            }
+
+            it("returns at 100,000 entries and throws at one more") {
+                val query = times(99) { "a=L" } + "&a=M"
+                shouldNotThrowAny { decode(query, cached("L" to list(1000), "M" to list(1000))) }
+                refused { decode(query, cached("L" to list(1000), "M" to list(1001))) }
+            }
+
+            it("counts repeated values of one key") {
+                val values = list(1000)
+                for (query in
+                    listOf(
+                        times(102) { "a=L" },
+                        times(51) { "a=L" } + "&" + times(51) { "a[]=L" },
+                    )) {
+                    refused { decode(query, cached("L" to values)) }
+                }
+                refused {
+                    decode(
+                        times(102) { "a=L" },
+                        cached("L" to values, base = options.copy(comma = true)),
+                    )
+                }
+                refused {
+                    decode(
+                        times(1000) { "a=L" },
+                        cached("L" to values, base = options.copy(listLimit = 10_000_000)),
+                    )
+                }
+            }
+
+            it("counts a cached map that is merged many times after a large list") {
+                val query =
+                    times(900) { "z=L" } +
+                        "&" +
+                        times(30) { "a=S" } +
+                        "&" +
+                        times(30) { "a[]=S" } +
+                        "&a[x]=1"
+                refused { decode(query, cached("L" to list(1000), "S" to linkedMapOf("k" to "v"))) }
+            }
+
+            it("counts what is spread out of the caller's own collections") {
+                val inner = map(100_000)
+                val query = times(30) { "a=W" } + "&" + times(30) { "[a]=W" }
+                val wrappers =
+                    listOf<() -> Any>(
+                        { OwnList(listOf(inner)) },
+                        { OwnSet(listOf(inner)) },
+                        { Lazy(listOf(inner)) },
+                        { java.util.Collections.unmodifiableList(listOf(inner)) },
+                    )
+                for (wrapper in wrappers) {
+                    refused { decode(query, fresh("W" to wrapper)) }
+                }
+                refused {
+                    decode(
+                        "a=W&[a]=W",
+                        fresh(
+                            "W" to { OwnList(List(30) { inner }) },
+                            base = options.copy(comma = true),
+                        ),
+                    )
+                }
+                refused {
+                    decode(
+                        times(333) { "p$it=W&p$it=W&p$it[0][k]=x" },
+                        fresh("W" to { OwnList(listOf(inner)) }),
+                    )
+                }
+            }
+
+            // So are the members of a lazy value under a `[]` key, when decode makes a list of it.
+            it("records what it reads from a lazy value under a [] key") {
+                val set = LinkedHashSet<Any?>(list(1000))
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 58) {
+                    input["p$i[]"] = Lazy(listOf(set))
+                    input["p$i[0][k]"] = "x"
+                }
+                refused { decode(input, options.copy(listLimit = 10_000_000)) }
+            }
+
+            // A map of the caller's own type is read entry by entry as it is merged.
+            it("records what it reads from the caller's own map") {
+                val inner = map(100_000)
+                refused {
+                    decode(
+                        times(15) { "p$it[k]=x&p$it=W&p$it[b][z]=y" },
+                        fresh("W" to { OwnMap(mapOf("b" to inner)) }),
+                    )
+                }
+            }
+
+            it("counts what hashing the members of merged sets reads") {
+                val member = map(100_000)
+                val set = linkedSetOf<Any?>(member)
+                for (query in
+                    listOf(
+                        times(500) { "p$it=W&p$it[0]=x" },
+                        times(500) { "p$it=W&p$it[]=x" },
+                    )) {
+                    refused { decode(query, cached("W" to set)) }
+                }
+
+                val first = list(10_000)
+                val second = list(10_000)
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 100) {
+                    input["p$i"] = linkedSetOf<Any?>(first)
+                    input["p$i[]"] = second
+                }
+                refused { decode(input) }
+            }
+
+            // Hashing reads a member all the way down, a container in it as often as it holds it.
+            it("counts what hashing reads inside the members of merged sets") {
+                val inner = map(100_000)
+                for (member in
+                    listOf(listOf(inner), listOf(inner, inner), listOf(Lazy(listOf("y")), inner))) {
+                    val set = linkedSetOf<Any?>(member)
+                    withClue(member.size) {
+                        refused { decode(times(500) { "p$it=W&p$it[0]=x" }, cached("W" to set)) }
+                    }
+                }
+            }
+
+            it("counts the holes that appending in place reads past") {
+                val gaps: List<Any?> = MutableList(20_000) { Undefined() }
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 19) {
+                    input["p$i"] = gaps
+                    input["[p$i]"] = "y"
+                }
+                refused { decode(input) }
+            }
+
+            it("counts Map input that puts one list under many keys") {
+                val values = list(2000)
+                for (limit in listOf(20, 10_000_000)) {
+                    val large = options.copy(listLimit = limit)
+                    withClue(limit) {
+                        refused { decode((0 until 2000).associate { "p$it[]" to values }, large) }
+                        refused {
+                            decode(
+                                (0 until 2000)
+                                    .flatMap { listOf("p$it" to values, "p$it[]" to "x") }
+                                    .toMap(),
+                                large,
+                            )
+                        }
+                        refused {
+                            decode(
+                                (0 until 2000)
+                                    .flatMap { listOf("p$it" to values, "p$it[k]" to "x") }
+                                    .toMap(),
+                                large,
+                            )
+                        }
+                    }
+                }
+            }
+
+            // An entry that is read and dropped counts like one that is kept.
+            it("counts the entries that decode reads and drops") {
+                val gaps: List<Any?> = List(1000) { if (it == 0) "v" else Undefined() }
+                val facet = MapReadAsList((0 until 1000).associate { "m$it" to gaps[it] })
+                val far = options.copy(listLimit = 10_000_000)
+                for ((name, keys, pairs) in
+                    listOf(
+                        Triple("set and list", 115, listOf("p" to linkedSetOf("s"), "[p]" to gaps)),
+                        Triple(
+                            "map and lazy",
+                            115,
+                            listOf("p" to mapOf("a" to "x"), "[p]" to Lazy(gaps)),
+                        ),
+                        Triple("value and lazy", 115, listOf("p" to "x", "[p]" to Lazy(gaps))),
+                        Triple("list to map", 115, listOf("p" to gaps, "p[a]" to "x")),
+                        Triple(
+                            "value and map read as a list",
+                            115,
+                            listOf("p" to "x", "[p]" to facet),
+                        ),
+                        Triple(
+                            "map read as a list and map",
+                            115,
+                            listOf("p" to facet, "p[a]" to "x"),
+                        ),
+                    )) {
+                    val input = LinkedHashMap<String, Any?>()
+                    for (i in 0 until keys) {
+                        for ((key, value) in pairs) input[key.replaceFirst("p", "p$i")] = value
+                    }
+                    withClue(name) { refused { decode(input, far) } }
+                }
+
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 58) {
+                    input["p$i"] = gaps
+                    input["[p$i]"] = listOf("y")
+                }
+                refused { decode(input, far.copy(parseLists = false)) }
+            }
+
+            // One case for each way decode reads a container. Each has about a seventh more keys
+            // than
+            // the limit lets through, so it returns again if decode stops counting one of its
+            // reads.
+            it("counts each way Map input makes decode read a container again") {
+                val values: List<Any?> = list(1000)
+                val holes: List<Any?> = List(1000) { if (it == 0) Undefined() else "v$it" }
+                val object1: Map<String, Any?> = map(1000)
+                val sorted = TreeMap<String, Any?>(object1)
+                val set = LinkedHashSet<Any?>(values)
+                val maps =
+                    LinkedHashSet<Any?>().apply {
+                        for (i in 0 until 1000) add(linkedMapOf("k$i" to "v"))
+                    }
+                // Sets inside sets: indexing and comparing them hashes what they hold.
+                fun nested(member: Any) = linkedSetOf<Any?>(linkedSetOf<Any?>(member))
+                val inSets = nested(map(1000))
+                val alsoInSets = listOf(linkedSetOf<Any?>(map(1000)))
+                val ownInSets = nested(OwnList(values))
+                val alsoOwnInSets = listOf(linkedSetOf<Any?>(OwnList(list(1000))))
+                val lazyMapsThenValue = Lazy(List(999) { linkedMapOf("k$it" to "v") } + "z")
+                val overflow =
+                    decode(
+                        times(1000) { "a=v$it" },
+                        DecodeOptions(parameterLimit = 1001),
+                    )["a"]
+
+                val loose = options.copy(strictMerge = false)
+                val far = options.copy(listLimit = 10_000_000)
+
+                class Case(
+                    val name: String,
+                    val keys: Int,
+                    val options: DecodeOptions,
+                    vararg val entries: Pair<String, Any?>,
+                )
+
+                val cases =
+                    listOf(
+                        Case("list and list", 56, options, "p" to values, "p[0]" to "x"),
+                        Case("list and value", 115, options, "p" to values, "[p]" to "x"),
+                        Case("list to map", 58, far, "p" to values, "p[a]" to "x"),
+                        Case("[] key", 116, far, "p[]" to values),
+                        Case("map and list", 116, far, "p[a]" to "x", "p" to values),
+                        Case("map and map", 116, options, "p[a]" to "x", "p" to object1),
+                        Case("value and list", 115, far, "p" to "x", "[p]" to values),
+                        Case("map and set", 58, options, "p[a]" to "x", "p" to set),
+                        Case("set and value", 116, options, "p" to set, "[p]" to "x"),
+                        Case("set and list", 116, options, "p" to set, "p[]" to "x"),
+                        Case("set and maps", 114, far, "p" to maps, "p[0][a]" to "x"),
+                        Case("set of maps to map", 58, options, "p" to maps, "p[a]" to "x"),
+                        Case(
+                            "merged map and value",
+                            58,
+                            loose,
+                            "p[a]" to "x",
+                            "p" to object1,
+                            "[p]" to "y",
+                        ),
+                        Case(
+                            "merged map and map",
+                            58,
+                            options,
+                            "p[a]" to "x",
+                            "p" to object1,
+                            "[p]" to mapOf("b" to "y"),
+                        ),
+                        Case(
+                            "merged map and list",
+                            58,
+                            options,
+                            "p[a]" to "x",
+                            "p" to object1,
+                            "[p]" to listOf("y"),
+                        ),
+                        Case("sorted map and map", 116, options, "p" to sorted, "p[m0]" to "x"),
+                        Case(
+                            "sorted map and list",
+                            115,
+                            options,
+                            "p" to sorted,
+                            "[p]" to listOf("x"),
+                        ),
+                        Case(
+                            "holes with list parsing off",
+                            110,
+                            far.copy(parseLists = false),
+                            "p" to holes,
+                            "[p]" to listOf("y"),
+                        ),
+                        Case("value and overflow map", 115, options, "p" to "x", "[p]" to overflow),
+                        Case("equal sets of maps", 38, options, "p" to inSets, "p[]" to alsoInSets),
+                        Case(
+                            "lazy with a value at its end",
+                            115,
+                            far,
+                            "p" to lazyMapsThenValue,
+                            "p[0][a]" to "x",
+                        ),
+                        Case(
+                            "small set and list",
+                            115,
+                            far,
+                            "p" to linkedSetOf("s"),
+                            "[p]" to values,
+                        ),
+                        Case(
+                            "lazy of maps and a set",
+                            115,
+                            far,
+                            "p" to Lazy(List(1000) { linkedMapOf("k$it" to "v") }),
+                            "[p]" to linkedSetOf(linkedMapOf("z" to "v")),
+                        ),
+                        Case(
+                            "small set and lazy",
+                            115,
+                            far,
+                            "p" to linkedSetOf("s"),
+                            "[p]" to Lazy(values),
+                        ),
+                        Case(
+                            "equal sets of own lists",
+                            38,
+                            options,
+                            "p" to ownInSets,
+                            "p[]" to alsoOwnInSets,
+                        ),
+                    )
+
+                for (case in cases) {
+                    val input = LinkedHashMap<String, Any?>()
+                    for (i in 0 until case.keys) {
+                        for ((key, value) in case.entries) {
+                            input[key.replaceFirst("p", "p$i")] = value
+                        }
+                    }
+                    withClue(case.name) { refused { decode(input, case.options) } }
+                }
+            }
+
+            it("counts each way a custom decoder makes decode read a container again") {
+                val values = list(1000)
+                val set = LinkedHashSet<Any?>(values)
+                val maps =
+                    LinkedHashSet<Any?>().apply {
+                        for (i in 0 until 1000) add(linkedMapOf("k$i" to "v"))
+                    }
+
+                // Into the overflow map that the first values make of one key.
+                refused { decode("a=z&".repeat(25) + times(116) { "a=L" }, cached("L" to values)) }
+                refused { decode(times(58) { "p$it=W&p$it[a]=x" }, cached("W" to set)) }
+                refused { decode(times(58) { "p$it=W&p$it[0]=x" }, cached("W" to maps)) }
+                // The overflow map that the values of one key made takes more of them, then is
+                // copied.
+                refused {
+                    decode(
+                        "a=z&".repeat(25) + times(58) { "a=L" } + "&a[x]=y",
+                        cached("L" to values),
+                    )
+                }
+                // A sorted map with number keys cannot take the key "y", so it is copied again.
+                val numbered = TreeMap<Int, String>().apply { for (i in 0 until 1000) put(i, "v") }
+                val loose = options.copy(strictMerge = false)
+                refused {
+                    decode(times(58) { "p$it=T&[p$it]=y" }, cached("T" to numbered, base = loose))
+                }
+            }
+
+            it("counts the holes of a list that is merged under many keys") {
+                val holes: List<Any?> = MutableList(100_000) { null }
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 5000) {
+                    input["p$i"] = holes
+                    input["p$i[0]"] = "x"
+                }
+                refused { decode(input) }
+            }
+
+            it("counts a container that holds itself, merged with a deeply nested one") {
+                val selfList = list(5000).also { it.add(0, it) }
+                val selfMap = map(5000).also { it["s"] = it }
+                val lists = nest(20_000, "x") { listOf(it) }
+                val maps = nest(20_000, "x") { linkedMapOf("s" to it) }
+                refused { decode("a=T&[a]=S", cached("T" to selfList, "S" to lists)) }
+                refused { decode("a=T&[a]=S", cached("T" to selfMap, "S" to maps)) }
+                refused { decode("a=T&[a]=S", cached("T" to lists, "S" to selfList)) }
+                refused { decode("a=T&[a]=S", cached("T" to maps, "S" to selfMap)) }
+                refused { decode(linkedMapOf("a" to selfList, "[a]" to lists)) }
+            }
+
+            it("counts whether or not limits are set to throw") {
+                val values = list(1000)
+                val strict = options.copy(listLimit = 10_000_000, throwOnLimitExceeded = true)
+                refused {
+                    decode(times(500) { "p$it=L&p$it=x" }, cached("L" to values, base = strict))
+                }
+            }
+
+            it("notices a set that is met again inside new containers") {
+                val numbers = LinkedHashSet<Any?>().apply { for (i in 0 until 20_000) add(i) }
+                val query = times(333) { "p$it=W&p$it=W&p$it[0][k]=x" }
+                refused { decode(query, fresh("W" to { mutableListOf<Any?>(numbers) })) }
+                refused { decode(query, fresh("W" to { Lazy(listOf(numbers)) })) }
+            }
+        }
+
+        describe("merge limit, for ordinary input") {
+            val thousand = list(1000)
+            val shapes =
+                listOf(
+                    "a=L" to options,
+                    "a[]=L" to options,
+                    "p{i}=L&p{i}=x" to options,
+                    "p{i}[]=L" to options,
+                    "p{i}[0]=L" to options,
+                    "a[]y=L" to options.copy(listLimit = 10_000_000),
+                    "a[][]y=L" to options.copy(listLimit = 10_000_000),
+                )
+
+            it("returns a cached list of 1,000 that is used 50 times") {
+                for ((shape, base) in shapes) {
+                    val query = times(50) { shape.replace("{i}", "$it") }
+                    withClue(shape) {
+                        shouldNotThrowAny { decode(query, cached("L" to thousand, base = base)) }
+                    }
+                }
+                shouldNotThrowAny {
+                    decode(
+                        times(95) { "a=L" },
+                        cached("L" to thousand, base = options.copy(comma = true)),
+                    )
+                }
+                shouldNotThrowAny { decode((0 until 50).associate { "p$it[]" to thousand }) }
+                shouldNotThrowAny {
+                    decode(
+                        (0 until 45)
+                            .flatMap { listOf("p$it" to thousand, "p$it[]" to "x") }
+                            .toMap(),
+                    )
+                }
+            }
+
+            it("returns the same shapes with a new container for every value") {
+                for ((shape, base) in shapes) {
+                    val query = times(500) { shape.replace("{i}", "$it") }
+                    withClue(shape) {
+                        shouldNotThrowAny {
+                            decode(query, fresh("L" to { list(1000) }, base = base))
+                        }
+                    }
+                }
+            }
+
+            it("returns many keys next to one small container that repeats") {
+                val small = linkedMapOf("k" to "v")
+                decode(times(2000) { "p$it[x]=1" } + "&a=S&b=S", cached("S" to small)).size shouldBe
+                    2002
+
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 2000) input["p$i[x]"] = "1"
+                input["a"] = small
+                input["b"] = small
+                decode(input).size shouldBe 2002
+            }
+
+            it("returns a large query next to an empty container that repeats") {
+                val empty =
+                    cached("E" to mutableListOf<Any?>(), base = options.copy(listLimit = 1_000_000))
+                decode("x=E&y=E&" + times(110_000) { "a=1" }, empty).size shouldBe 3
+                decode("x=E&y=E&a=" + "1,".repeat(110_000) + "1", empty.copy(comma = true))
+                    .size shouldBe 3
+            }
+
+            it("returns sparse lists next to a container that repeats") {
+                val far =
+                    cached("E" to mutableListOf<Any?>(), base = options.copy(listLimit = 200_000))
+                shouldNotThrowAny { decode("x=E&y=E&a[150000]=x&a[]=y", far) }
+
+                val limit = options.copy(listLimit = 1000)
+                shouldNotThrowAny {
+                    decode(
+                        "x=E&y=E&a[999]=x&a=y&" + times(990) { "a[${998 - it}]=v" },
+                        cached("E" to mutableListOf<Any?>(), base = limit),
+                    )
+                }
+
+                val repeated = emptyMap<String, Any?>()
+                val input = linkedMapOf<String, Any?>("x" to repeated, "y" to repeated)
+                input["a[999]"] = "x"
+                input["a"] = "y"
+                for (i in 998 downTo 9) input["a[$i]"] = "v"
+                shouldNotThrowAny { decode(input, limit) }
+            }
+
+            it("takes a long key of the query as input wherever it stands") {
+                val long = "k".repeat(20_000)
+                val uses = times(150) { "a=L" }
+                for (query in
+                    listOf("$long=1&$uses", "$uses&$long=1", "$uses&$long", "$uses&[=$long]=1")) {
+                    shouldNotThrowAny { decode(query, cached("L" to list(1000))) }
+                }
+                // Twice the same key counts once, read or not.
+                refused { decode("$uses&$uses&$long=1&$long=2", cached("L" to list(1000))) }
+            }
+
+            it("takes the values of the query as input wherever they stand") {
+                val uses = times(150) { "a=L" }
+                for (values in
+                    listOf(
+                        times(20_000) { "x=1" },
+                        times(20_000) { "x" },
+                        times(20_000) { "x$it=1" },
+                    )) {
+                    shouldNotThrowAny { decode("$values&$uses", cached("L" to list(1000))) }
+                    shouldNotThrowAny { decode("$uses&$values", cached("L" to list(1000))) }
+                }
+                val items = "x=" + "1,".repeat(20_000) + "1"
+                val comma = cached("L" to list(1000), base = options.copy(comma = true))
+                shouldNotThrowAny { decode("$items&$uses", comma) }
+                shouldNotThrowAny { decode("$uses&$items", comma) }
+            }
+
+            it("reads a lazy iterable once, also when it is joined with a set") {
+                var reads = 0
+                val lazy = Iterable {
+                    reads++
+                    list(10).iterator()
+                }
+                val small = linkedMapOf("k" to "v")
+                decode(
+                    linkedMapOf("x" to small, "y" to small, "p" to linkedSetOf("s"), "[p]" to lazy),
+                )
+                reads shouldBe 1
+            }
+
+            it("takes long keys of Map input as input") {
+                val values: List<Any?> = list(1000)
+                val pad = "k".repeat(1100)
+                val input = LinkedHashMap<String, Any?>()
+                for (i in 0 until 120) {
+                    input["$pad$i"] = values
+                    input["$pad$i[0]"] = "x"
+                }
+                shouldNotThrowAny { decode(input) }
+            }
+
+            it("takes the comma items of Map input as input") {
+                val values: List<Any?> = list(1000)
+                val input = LinkedHashMap<String, Any?>()
+                input["x"] = "1,".repeat(20_000) + "1"
+                for (i in 0 until 150) input["p$i[]"] = values
+                shouldNotThrowAny { decode(input, options.copy(comma = true)) }
+                refused { decode(input) }
+            }
+
+            it("is not failed by a dropped container that cannot be read") {
+                val broken =
+                    object : AbstractCollection<Any?>() {
+                        override val size: Int
+                            get() = error("no size")
+
+                        override fun iterator(): Iterator<Any?> = error("no items")
+                    }
+                val first =
+                    cached(
+                        "B" to broken,
+                        "L" to list(1000),
+                        base = options.copy(duplicates = Duplicates.FIRST),
+                    )
+                shouldNotThrowAny { decode("a=1&a=B", first) }
+                refused { decode("a=1&a=B&" + times(500) { "p$it=L&p$it[0]=x" }, first) }
+            }
+
+            it("does not take the copy decode makes for a second use of what it holds") {
+                val input = LinkedHashMap<String, Any?>()
+                input["b[k]"] = "z"
+                input["b"] = Lazy(listOf(OwnList(listOf(linkedSetOf<Any?>("y")))))
+                input["c[k]"] = "z"
+                input["c"] = Lazy(listOf(OwnMap(mapOf("s" to linkedSetOf<Any?>("y")))))
+                // Each merge into a sorted map reads all its keys, which soon passes the limit.
+                input["a"] = TreeMap<String, Any?>(map(1000))
+                for (i in 0 until 200) input["a[k$i]"] = "x"
+                shouldNotThrowAny { decode(input) }
+            }
+
+            it("does not count what the query adds to a set") {
+                val shared = linkedMapOf("k" to "v")
+                val query = "b=M&c=M&a=S&" + times(1000) { "a[$it]=x$it" }
+                val far = options.copy(listLimit = 10_000_000)
+                shouldNotThrowAny {
+                    decode(query, cached("S" to linkedSetOf("s"), "M" to shared, base = far))
+                }
+            }
+
+            it("returns when the caller's own collection is met once") {
+                val once = OwnList(list(60_000))
+                shouldNotThrowAny {
+                    decode(
+                        "x=E&y=E&a=W&a[0]=x",
+                        cached("W" to once, "E" to mutableListOf<Any?>()),
+                    )
+                }
+            }
+
+            it("does not compare or hash the members of a set to count") {
+                val member = Counted()
+                val set = linkedSetOf<Any?>(member)
+                member.calls = 0
+                refused {
+                    decode(
+                        "s=W&" + times(500) { "p$it=L&p$it=x" },
+                        cached("W" to set, "L" to list(5000)),
+                    )
+                }
+                member.calls shouldBe 0
+            }
+
+            it("leaves a returned set free of the limit") {
+                val values = list(10)
+                val member = linkedMapOf("k" to "v")
+                val result =
+                    decode(
+                        linkedMapOf(
+                            "a" to linkedSetOf<Any?>(member),
+                            "a[]" to values,
+                            "b" to values,
+                        ),
+                    )
+                val merged = result["a"] as MutableSet<Any?>
+                repeat(100_000) { merged.contains(member) shouldBe true }
+                merged.add("z") shouldBe true
+                merged.remove("z") shouldBe true
+            }
+        }
+    })
