@@ -526,6 +526,19 @@ class MergeLimitSpec :
                 }
             }
 
+            it("counts the key scan of the caller's IdentityHashMap") {
+                val keyed = java.util.IdentityHashMap<String, Any?>()
+                for (i in 0 until 1000) keyed["k$i"] = "v"
+                fun input(uses: Int): Map<String, Any?> {
+                    val input = LinkedHashMap<String, Any?>()
+                    for (i in 0 until uses) input["p$i"] = keyed
+                    for (i in 0 until uses) input["p$i[0]"] = "x"
+                    return input
+                }
+                shouldNotThrowAny { decode(input(50)) }
+                refused { decode(input(150)) }
+            }
+
             it("notices a set that is met again inside new containers") {
                 val numbers = LinkedHashSet<Any?>().apply { for (i in 0 until 20_000) add(i) }
                 val query = times(333) { "p$it=W&p$it=W&p$it[0][k]=x" }
