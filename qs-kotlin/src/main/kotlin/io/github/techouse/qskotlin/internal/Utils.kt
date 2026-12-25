@@ -353,7 +353,8 @@ internal object Utils {
          * pay.
          */
         fun note(value: Any?) {
-            if (value !is Map<*, *> && value !is Iterable<*>) return
+            // Most values are strings, which the class alone settles.
+            if (value is String || (value !is Map<*, *> && value !is Iterable<*>)) return
             val pending = unmeasured ?: ArrayList<Any>().also { unmeasured = it }
             // A decoder that returns one container every time is not listed for every value.
             if (pending.lastOrNull() === value) shared = true else pending.add(value)

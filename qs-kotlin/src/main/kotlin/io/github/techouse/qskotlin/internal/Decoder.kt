@@ -405,7 +405,7 @@ internal object Decoder {
             options.duplicates == Duplicates.COMBINE &&
                 options.parseLists &&
                 (options.hasCustomDecoder || cleanStr.contains("[]"))
-        val values = QueryValues(options, budget, trackLog)
+        val values = QueryValues(options, budget, trackLog, parts.size)
         val obj = values.obj
 
         for (i in parts.indices) {
@@ -486,14 +486,15 @@ internal object Decoder {
         private val options: DecodeOptions,
         private val budget: Utils.MergeBudget?,
         trackLog: Boolean,
+        size: Int,
     ) {
         val obj = mutableMapOf<String, Any?>()
 
         // Keys whose list or overflow map was built by `combine` here, so later duplicates can
         // append to it.
         private var combinedKeys: HashSet<String>? = null
-        private val logKeys = if (trackLog) ArrayList<String>() else null
-        private val logValues = if (trackLog) ArrayList<Any?>() else null
+        private val logKeys = if (trackLog) ArrayList<String>(size) else null
+        private val logValues = if (trackLog) ArrayList<Any?>(size) else null
         private var lazyFirstLogIndex: HashMap<String, Int>? = null
         // What the values of each key counted while being read. Folding `a` with `a[]` builds both
         // again from the log, so those counts are taken back first.
