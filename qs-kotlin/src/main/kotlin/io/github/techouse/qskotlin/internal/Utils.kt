@@ -2134,13 +2134,17 @@ internal object Utils {
                             }
 
                             val fromNonList = currentSource !is List<*>
+                            // Counted as read: a list of the caller's is not asked for its size.
+                            var sourceRead = 0
                             val filteredSource =
                                 sourceItems
-                                    .filterNot { it is Undefined }
+                                    .filterNot {
+                                        sourceRead++
+                                        it is Undefined
+                                    }
                                     .map { unpackIfNeeded(it, fromNonList) }
                             val sourceHeld =
-                                budget?.spendRead(currentSource, filteredSource, sourceItems.size)
-                                    ?: 0
+                                budget?.spendRead(currentSource, filteredSource, sourceRead) ?: 0
                             val merged =
                                 when (currentTarget) {
                                     is Set<*> -> {

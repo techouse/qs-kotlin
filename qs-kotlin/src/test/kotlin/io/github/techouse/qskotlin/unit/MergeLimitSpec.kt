@@ -77,6 +77,18 @@ private class UnsizedSet(private val items: List<Any?>) : AbstractSet<Any?>() {
     override fun equals(other: Any?): Boolean = this === other
 }
 
+// Reading it works, asking how large it is does not.
+private class UnsizedList(private val items: List<Any?>) : AbstractList<Any?>() {
+    override val size: Int
+        get() = throw UnsupportedOperationException("size")
+
+    override fun get(index: Int): Any? = items[index]
+
+    override fun iterator(): Iterator<Any?> = items.iterator()
+
+    override fun isEmpty(): Boolean = items.isEmpty()
+}
+
 private class SizeCounting(private val items: List<Any?>) : AbstractCollection<Any?>() {
     var asked = 0
 
@@ -561,6 +573,14 @@ class MergeLimitSpec :
                 }
                 shouldNotThrowAny { decode(input(50)) }
                 refused { decode(input(150)) }
+            }
+
+            it("reads a caller's list that joins a set without asking its size") {
+                val own = UnsizedList(list(1000))
+                val values = cached("S" to linkedSetOf<Any?>("s"), "L" to own)
+                fun query(uses: Int) = times(uses) { "p$it=S&[p$it]=L" }
+                decode(query(30), values) // no throw
+                refused { decode(query(150), values) }
             }
 
             // Only counting would ask for it here: the collections are never read or merged.
