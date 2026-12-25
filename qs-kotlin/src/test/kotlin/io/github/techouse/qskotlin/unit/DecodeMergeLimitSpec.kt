@@ -1040,6 +1040,53 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("count a repeated container behind the member that ends a search") {
+                // The search for maps stops at the first member, which must not hide the second.
+                val shared = list(5_000)
+                val sources =
+                    listOf<(List<Any?>) -> Any>(
+                        { Iterable { it.iterator() } },
+                        { java.util.concurrent.ConcurrentLinkedQueue(it) },
+                    )
+                for (source in sources) {
+                    fun input(value: () -> Any?) =
+                        LinkedHashMap<String, Any?>().apply {
+                            for (i in 0 until 500) {
+                                put("p$i", source(listOf("z", value())))
+                                put("[p$i]", listOf(mapOf("k" to "x")))
+                                put("p$i[0][y]", "x")
+                                put("p$i[0][1][k]", "x")
+                            }
+                        }
+                    shouldThrow<IndexOutOfBoundsException> { decode(input { shared }) }
+                    decode(input { list(5_000) }) // no throw
+                }
+            }
+
+            it("take members of a walked iterable that a search reads as met once") {
+                val members = List(20_000) { mapOf("k" to it) } + "z"
+                val values = members.withIndex().associate { "k${it.index}" to it.value }
+                for (source in listOf<Any>(java.util.ArrayDeque(members), ValuesMap(values))) {
+                    val one = { listOf(mapOf("k" to "x")) }
+                    val levels = linkedMapOf<String, Any>("a" to source, "[a]" to one())
+                    for (level in 1..100) levels["a" + "[0]".repeat(level)] = one()
+                    decode(levels, DecodeOptions(depth = 200)) // no throw
+                }
+            }
+
+            it("take what a search read before it stopped as input") {
+                val members = List<Any?>(150_000) { Undefined() } + "z"
+                val small = list(10)
+                val input = LinkedHashMap<String, Any?>()
+                for (use in listOf("p", "q")) {
+                    input[use] = small
+                    input["$use[k]"] = "x"
+                }
+                input["a"] = Iterable { members.iterator() }
+                input["a[0][k]"] = "x"
+                decode(input) // no throw
+            }
+
             it("does not take what decode reads again for a repeated container") {
                 // Only a list with gaps is read at each merge here. No container is in two places.
                 val gaps = List<Any?>(20_000) { if (it < 900) "v$it" else Undefined() }

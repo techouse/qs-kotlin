@@ -333,9 +333,11 @@ internal object Utils {
         private var seen: MutableSet<Any>? = null
         // Iterables and collections that [measure] does not walk, once decode has read them.
         private var consumed: MutableSet<Any>? = null
-        // Container values already noted for a map that is also iterable (not IterableValuesMap),
-        // so yielding the same value once from its iterator does not look repeated.
+        // Containers already noted that an unwalked source yields once more: the values of a map
+        // that is also iterable (not IterableValuesMap), and what a search that stopped early read.
         private var mapValues: IdentityHashMap<Any, IdentityHashMap<Any, Int>>? = null
+        // Those that a search began to read, and stopped early.
+        private var searched: MutableSet<Any>? = null
         // The entries counted as input for each of those, maps included.
         private var readEntries: IdentityHashMap<Any, Int>? = null
         // Lists decode built itself for one key, counted as they were built: the copy a `[]`
@@ -497,6 +499,24 @@ internal object Utils {
             consume(source, items.size)
             // Folding both spellings of a key reads it again.
             if (firstRead(source)) items.forEach { noteIterated(source, it) }
+        }
+
+        /**
+         * Records the first [items] of [source], where a search stopped, if [measure] would not
+         * read them itself. The rest is recorded once all of it is read, which yields these again.
+         */
+        fun noteFirst(source: Any, items: Collection<*>) {
+            if (!isUnwalked(source)) return
+            consume(source, items.size)
+            if (consumed?.contains(source) == true) return
+            val searched =
+                searched
+                    ?: Collections.newSetFromMap(IdentityHashMap<Any, Boolean>()).also {
+                        searched = it
+                    }
+            if (!searched.add(source)) return
+            items.forEach { noteIterated(source, it) }
+            items.forEach { noteMapValue(source, it) }
         }
 
         private fun firstRead(source: Any): Boolean {
@@ -1796,7 +1816,7 @@ internal object Utils {
             }
         }
         // What was read counts, the member that ended the search included.
-        if (positional) budget?.consume(values, items.size) else budget?.noteMembers(values, items)
+        if (positional) budget?.consume(values, items.size) else budget?.noteFirst(values, items)
         budget?.spendEntries(items.size)
         return if (positional) items else null
     }
