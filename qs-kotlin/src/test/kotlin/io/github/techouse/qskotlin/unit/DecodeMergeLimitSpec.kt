@@ -437,6 +437,26 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("count a queue that is joined to a value as one entry") {
+                val values = java.util.ArrayDeque<Any>(list(1_000))
+                val maps = java.util.ArrayDeque<Any>(list(1_000).map { mapOf("k" to it) })
+                val mixed = java.util.ArrayDeque<Any>(maps).apply { add("v") }
+                fun input(queue: Any, source: Any) =
+                    (0 until 150).associate<Int, String, Any> { "p$it" to queue } +
+                        (0 until 150).associate { "[p$it]" to source }
+
+                decode(input(values, "x")) // no throw
+                decode(input(values, listOf("x")))
+                decode(input(values, listOf(mapOf("k" to "x"))))
+                decode(input(maps, listOf("x")))
+                // Maps on both sides are merged by position, so here the queue is read.
+                for (queue in listOf(maps, mixed)) {
+                    shouldThrow<IndexOutOfBoundsException> {
+                        decode(input(queue, listOf(mapOf("k" to "x"))))
+                    }
+                }
+            }
+
             it("are counted without comparing the members of a merged set") {
                 fun reads(merges: Int): Int {
                     var reads = 0

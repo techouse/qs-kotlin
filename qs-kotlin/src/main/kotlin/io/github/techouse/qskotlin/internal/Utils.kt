@@ -1623,13 +1623,15 @@ internal object Utils {
         return widened
     }
 
-    private fun positionalMembers(values: Iterable<*>): List<*>? {
+    /** [budget], if given, counts each entry this reads of [values] when it is no list. */
+    private fun positionalMembers(values: Iterable<*>, budget: MergeBudget? = null): List<*>? {
         if (values is SingleSlotList) return values.takeIf { it.element is Map<*, *> }
         if (values is SparseList) return values.takeIf { it.allSlots { item -> item is Map<*, *> } }
         if (values is List<*>)
             return values.takeIf { it.all { item -> item is Map<*, *> || item is Undefined } }
         val items = ArrayList<Any?>()
         for (value in values) {
+            budget?.spend(null)
             if (value !is Map<*, *> && value !is Undefined) return null
             items.add(value)
         }
@@ -2726,10 +2728,12 @@ internal object Utils {
                     }
 
                     targetIterable != null -> {
+                        // Only a set is always read whole. Another collection is joined to the
+                        // source as one entry, unless its members turn out to be positional.
                         val countsTargetRead =
-                            targetIterable is Collection<*> && !hasKnownSize(targetIterable)
-                        if (targetIterable is Collection<*> && !countsTargetRead) {
-                            budget?.spend(targetIterable)
+                            currentTarget is Set<*> && !hasKnownSize(currentTarget)
+                        if (currentTarget is Set<*> && !countsTargetRead) {
+                            budget?.spend(currentTarget)
                         }
                         val targetValues =
                             if (currentTarget is Set<*>) setMergeCandidates(currentTarget)
@@ -2746,11 +2750,17 @@ internal object Utils {
                                 if (currentTarget is Set<*>) targetValues.toList() else null
                             val positionalTarget =
                                 if (positionalMembers(sourceItems) != null) {
-                                    positionalMembers(targetItems ?: targetValues)
+                                    positionalMembers(
+                                        targetItems ?: targetValues,
+                                        budget.takeIf {
+                                            currentTarget !is Set<*> &&
+                                                currentTarget is Collection<*>
+                                        },
+                                    )
                                 } else {
                                     null
                                 }
-                            if (countsTargetRead) budget?.spend(targetItems ?: positionalTarget)
+                            if (countsTargetRead) budget?.spend(targetItems)
                             if (positionalTarget != null) {
                                 val normalizeToMap =
                                     !frame.options.parseLists &&
