@@ -208,10 +208,8 @@ internal object Decoder {
             return copyByReading(value).also { budget.noteMembers(value, it) }
         }
         val items = copyByReading(value)
-        // A map that is also iterable was noted whole, members included.
-        if (budget != null && Utils.isLazyIterable(value)) {
-            budget.consume(value, items.size)
-            items.forEach { budget.note(it) }
+        if (budget != null && Utils.isUnwalked(value)) {
+            budget.noteMembers(value, items)
         }
         return items
     }
@@ -489,6 +487,7 @@ internal object Decoder {
 
         budget?.endQuery()
         values.foldSpellings()
+        budget?.checkAfterQuery()
         return obj
     }
 
@@ -737,20 +736,19 @@ internal object Decoder {
                             val iterable = Utils.iterableFacet(leaf, copyState)
                             val unpackedLeaf =
                                 if (copyState != null && iterable != null && iterable !is List<*>) {
-                                    val record = Utils.recordsMembers(iterable)
                                     // Not `map`, which asks a collection for its size.
                                     iterable
                                         .mapTo(ArrayList()) {
+                                            budget?.noteFrom(iterable, it)
                                             Utils.resolveReplacement(
-                                                Utils.copyInputValue(
-                                                    it,
-                                                    copyState,
-                                                    record = record,
-                                                ),
+                                                Utils.copyInputValue(it, copyState),
                                                 copyState,
                                             )
                                         }
-                                        .also { budget?.consume(leaf, it.size) }
+                                        .also {
+                                            budget?.markRead(iterable)
+                                            budget?.consume(iterable, it.size)
+                                        }
                                 } else {
                                     leaf
                                 }

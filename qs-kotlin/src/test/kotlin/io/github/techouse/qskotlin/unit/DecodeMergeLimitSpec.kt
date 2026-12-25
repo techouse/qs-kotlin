@@ -50,7 +50,12 @@ class DecodeMergeLimitSpec :
 
             it("count what a set of one member reads of it when a map joins it") {
                 val empty = linkedSetOf<Any>()
-                for (member in listOf<Any>(LinkedHashSet(list(1_000)), list(1_000))) {
+                for (member in
+                    listOf<Any>(
+                        LinkedHashSet(list(1_000)),
+                        list(1_000),
+                        list(1_000).associateWith { it },
+                    )) {
                     fun input(uses: Int) =
                         (0 until uses)
                             .flatMap {
@@ -91,6 +96,30 @@ class DecodeMergeLimitSpec :
                                 }
                         }
                     withClue(entries) { decode(mapOf("a" to once))["a"] shouldBe entries }
+                }
+            }
+
+            it("copy a caller's map whose entrySet cannot tell its size") {
+                for (entries in
+                    listOf(emptyMap(), mapOf("k" to "v"), mapOf("k" to "v", "l" to "w"))) {
+                    val unsized =
+                        object : AbstractMap<String, Any?>() {
+                            override val size: Int
+                                get() = throw UnsupportedOperationException("size")
+
+                            override val entries: Set<Map.Entry<String, Any?>> =
+                                object : AbstractSet<Map.Entry<String, Any?>>() {
+                                    override val size: Int
+                                        get() = throw UnsupportedOperationException("entries.size")
+
+                                    override fun iterator(): Iterator<Map.Entry<String, Any?>> =
+                                        entries.entries.iterator()
+                                }
+                        }
+                    withClue(entries) {
+                        decode(mapOf("a" to unsized))["a"] shouldBe entries
+                        decode("a=L", returning(unsized))["a"] shouldBe entries
+                    }
                 }
             }
 
@@ -940,8 +969,74 @@ class DecodeMergeLimitSpec :
                     listOf(
                         "$encoded=1&${uses(0, 120)}&$merges",
                         "${uses(0, 120)}&$encoded=1&$merges",
+                        "$encoded=1&${uses(0, 400)}",
+                        "${uses(0, 120)}&$encoded=1&${uses(120, 400)}",
+                        "${uses(0, 400)}&$encoded=1",
                     )) {
                     shouldThrow<IndexOutOfBoundsException> { decode(query, decoding) }
+                }
+            }
+
+            it("notice repeated containers yielded by a map that is also iterable") {
+                val shared = list(5_000)
+                class DualMap(
+                    private val mapPart: Map<String, Any?>,
+                    private val listPart: List<Any?>,
+                ) : AbstractMap<String, Any?>(), Iterable<Any?> {
+                    override val entries: Set<Map.Entry<String, Any?>>
+                        get() = mapPart.entries
+
+                    override fun iterator(): Iterator<Any?> = listPart.iterator()
+                }
+                val fresh = LinkedHashMap<String, Any?>()
+                for (i in 0 until 500) {
+                    fresh["p$i[]"] = DualMap(emptyMap(), listOf(shared))
+                    fresh["p$i[0][k]"] = "x"
+                }
+                shouldThrow<IndexOutOfBoundsException> { decode(fresh) }
+
+                val single = LinkedHashMap<String, Any?>()
+                single["d[]"] = DualMap(mapOf("k" to shared), List(100) { shared })
+                for (i in 0 until 100) single["d[$i][z]"] = "x"
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(single, DecodeOptions(listLimit = 200))
+                }
+
+                // Query input with a repeated key spreading a dual map.
+                val query = (0 until 500).joinToString("&") { "p$it=D&p$it=x&p$it[0][z]=y" }
+                val options =
+                    DecodeOptions(
+                        parameterLimit = 10_000,
+                        decoder = { value, _, kind ->
+                            if (kind != DecodeKind.KEY && value == "D") {
+                                DualMap(emptyMap(), listOf(shared))
+                            } else {
+                                value
+                            }
+                        },
+                    )
+                shouldThrow<IndexOutOfBoundsException> { decode(query, options) }
+
+                // Iterator items of a dual map under `[]` count as input.
+                val small = list(1_000)
+                val withInput = LinkedHashMap<String, Any?>()
+                withInput["big[]"] = DualMap(emptyMap(), list(20_000))
+                for (i in 0 until 150) {
+                    withInput["p$i"] = small
+                    withInput["p$i[k]"] = "x"
+                }
+                decode(withInput).size shouldBe 151
+            }
+
+            it("notice a repeated container read by positional lookup of a lazy iterable") {
+                val repeated = mapOf("k" to "v")
+                val items = List<Any?>(20_000) { repeated } + "z"
+                val one = { listOf(mapOf("k" to "x")) }
+                val levels =
+                    linkedMapOf<String, Any>("a" to Iterable { items.iterator() }, "[a]" to one())
+                for (level in 1..100) levels["a" + "[0]".repeat(level)] = one()
+                shouldThrow<IndexOutOfBoundsException> {
+                    decode(levels, DecodeOptions(depth = 200))
                 }
             }
 
