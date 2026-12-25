@@ -370,7 +370,7 @@ class MergeLimitSpec :
                 }
 
                 val input = LinkedHashMap<String, Any?>()
-                for (i in 0 until 58) {
+                for (i in 0 until 115) {
                     input["p$i"] = gaps
                     input["[p$i]"] = listOf("y")
                 }
@@ -1283,6 +1283,21 @@ class MergeLimitSpec :
                         }
                     withClue(query) { decode(query, cached("L" to once))["a"] shouldBe expected }
                 }
+            }
+
+            it("does not count a list in full where the search for holes stops early") {
+                val empty = mutableListOf<Any?>()
+                val sparse = MutableList<Any?>(20_000) { if (it == 0) Undefined() else "v$it" }
+                val input = LinkedHashMap<String, Any?>()
+                input["x"] = empty
+                input["y"] = empty
+                input["a"] = sparse
+                for (i in 1..12) input["a[$i]"] = "u$i"
+
+                shouldNotThrowAny { decode(input, options.copy(listLimit = 30_000)) }
+                // Without a hole the search reads all of the list, each time.
+                sparse[0] = "v0"
+                refused { decode(input, options.copy(listLimit = 30_000)) }
             }
 
             it("does not compare or hash the members of a set to count") {

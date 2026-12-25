@@ -2041,16 +2041,21 @@ internal object Utils {
                             frame.sourceListLength = sourceList.size
                             frame.listIndex = 0
                             frame.targetIsSet = false
+                            val hole = targetList.indexOfFirst { it is Undefined }
                             budget?.mergedLists(
                                 currentTarget,
                                 targetList,
                                 currentSource,
                                 sourceList,
                                 frame.sourceListLength,
+                                // A list taken over in place is read by that search alone, which
+                                // stops at the first hole.
+                                targetRead =
+                                    targetList !== currentTarget ||
+                                        hole < 0 ||
+                                        hole == targetList.lastIndex,
                             )
-                            frame.sawUndefined =
-                                targetList.any { it is Undefined } ||
-                                    sourceList.any { it is Undefined }
+                            frame.sawUndefined = hole >= 0 || sourceList.any { it is Undefined }
                             frame.phase = MergePhase.LIST_ITER
                             return
                         }
