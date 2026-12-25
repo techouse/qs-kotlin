@@ -969,6 +969,38 @@ class DecodeMergeLimitSpec :
                 (decode(input)["s"] as Set<*>) shouldHaveSize 3
             }
 
+            it("takes one large lazy value as input") {
+                val items = list(200_000)
+                val small = mapOf("k" to "v")
+                val twice = mapOf<String, Any>("x" to small, "y" to small)
+                fun yielding() = Iterable { items.iterator() }
+                val wide = DecodeOptions(listLimit = 1_000_000)
+
+                decode(twice + ("a[]" to yielding()), wide)
+                decode(twice + mapOf<String, Any>("a" to "v", "[a]" to yielding()), wide)
+                decode(twice + mapOf<String, Any>("a[k]" to "v", "a" to yielding()), wide)
+            }
+
+            it("takes a key of the query as written for what a decoder has not been asked yet") {
+                // The decoder makes the first key longer than all of the query that follows it.
+                val long = "z".repeat(100_000)
+                val shared = list(1_000)
+                val options =
+                    DecodeOptions(
+                        parameterLimit = 100_000,
+                        decoder = { value, _, kind ->
+                            when {
+                                kind == DecodeKind.KEY && value == "k" -> long
+                                value == "L" -> shared
+                                else -> value
+                            }
+                        },
+                    )
+                val uses = (0 until 1_100).joinToString("&") { "p$it=L&p$it=x" }
+
+                decode("k=1&$uses&" + repeat(30_000, "a"), options).size shouldBe 1_102
+            }
+
             it("measures every kind of container that it counts") {
                 // Eight distinct containers of 20,000 items and one small repeated map: counted
                 // without being measured, they would pass 100,000 with nothing large repeating.
