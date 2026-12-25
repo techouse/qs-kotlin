@@ -489,6 +489,24 @@ class DecodeMergeLimitSpec :
                 }
             }
 
+            it("count a source joined to a text like a list, whatever its type") {
+                // 200 keys reach the floor of 100,000 with 498 entries of the source each.
+                fun input(source: Any) =
+                    (0 until 200).flatMap { listOf("p$it" to "x", "[p$it]" to source) }.toMap()
+                val kinds =
+                    listOf<(List<String>) -> Any>(
+                        { it },
+                        { OwnSet(it) },
+                        { UnsizedCollection(it) },
+                        { items -> Iterable { items.iterator() } },
+                    )
+
+                for (make in kinds) {
+                    decode(input(make(list(498)))) // no throw
+                    shouldThrow<IndexOutOfBoundsException> { decode(input(make(list(499)))) }
+                }
+            }
+
             it("are counted by what decode reads of a caller's own collection") {
                 val shapes =
                     listOf<(Int, Any) -> Map<String, Any>>(

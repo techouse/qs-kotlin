@@ -131,7 +131,7 @@ class MergeBudgetInternalSpec :
 
             it("a list a value becomes the head of") {
                 merged("a", listOf("x", "y", "z")) shouldBe 3
-                merged("a", once("x", "y", "z")) shouldBe 4
+                merged("a", once("x", "y", "z")) shouldBe 3
                 merged("a", "b") shouldBe 1
                 merged("a", overflow("x", "y", "z")) shouldBe 3
                 merged("a", values("x", "y", "z")) shouldBe 3

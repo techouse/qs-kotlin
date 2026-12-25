@@ -3306,7 +3306,7 @@ internal object Utils {
                                         }
                                     // A source that is no list is always filtered above.
                                     if (countsSourceRead) {
-                                        spendReadEntries(currentSource, read + targetPrefix.size)
+                                        spendReadEntries(currentSource, read)
                                     }
                                     if (combined is List<*>) {
                                         made(enforceListLimit(combined, options))
