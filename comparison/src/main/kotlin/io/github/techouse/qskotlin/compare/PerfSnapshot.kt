@@ -198,7 +198,7 @@ internal fun runPerfSnapshot() {
 
     listOf(2000, 5000, 12000).forEach { depth ->
         val iterations = if (depth >= 12000) 8 else 20
-        val (result, outLength) = measureEncode(depth, iterations)
+        val [result, outLength] = measureEncode(depth, iterations)
         println(
             "  depth=%5d: %8.3f ms/op | %s | len=%d"
                 .format(depth, result.msPerOp, formatAllocMib(result.allocBytesPerOp), outLength)
@@ -214,7 +214,7 @@ internal fun runPerfSnapshot() {
         )
 
     cases.forEach { c ->
-        val (result, keyCount) = measureDecode(c.count, c.comma, c.utf8, c.valueLen, c.iterations)
+        val [result, keyCount] = measureDecode(c.count, c.comma, c.utf8, c.valueLen, c.iterations)
         println(
             "  count=%4d, comma=%-5s, utf8=%-5s, len=%2d: %7.3f ms/op | %s | keys=%d"
                 .format(

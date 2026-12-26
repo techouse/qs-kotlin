@@ -917,7 +917,7 @@ internal object Encoder {
                     val key = frame.objKeys[frame.index++]
                     val obj = frame.obj
 
-                    val (value: Any?, valueUndefined: Boolean) =
+                    val [value: Any?, valueUndefined: Boolean] =
                         when {
                             key is Map<*, *> &&
                                 key.containsKey("value") &&

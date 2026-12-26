@@ -212,7 +212,7 @@ internal object Utils {
                                     }
 
                                     override fun hashCode(): Int =
-                                        (key?.hashCode() ?: 0) xor (value?.hashCode() ?: 0)
+                                        key.hashCode() xor value.hashCode()
                                 }
                             }
 
@@ -312,7 +312,7 @@ internal object Utils {
     // Plain containers too, by name: `List.of` and `buildList` have no class that can be named
     // here.
     private val PLAIN_NAMES =
-        listOf("java.util.ImmutableCollections\$", "kotlin.collections.builders.")
+        listOf("java.util.ImmutableCollections$", "kotlin.collections.builders.")
 
     private val OWN_PACKAGE: String = Utils::class.java.name.substringBeforeLast('.') + "."
 
@@ -395,7 +395,7 @@ internal object Utils {
         fun measure() {
             commaInput?.let { entries ->
                 commaInput = null
-                for ((_, value) in entries) {
+                for ([_, value] in entries) {
                     if (value is String) inputSize += value.count { it == ',' }
                 }
             }
@@ -575,8 +575,7 @@ internal object Utils {
                 val isRead = node is Map<*, *> || node is List<*> || node is Set<*>
                 val children =
                     when {
-                        !isRead || isUnwalked(node) || node is IdentityHashMap<*, *> ->
-                            emptyList<Any?>()
+                        !isRead || isUnwalked(node) || node is IdentityHashMap<*, *> -> emptyList()
                         // A key is hashed too. Most are strings.
                         node is Map<*, *> ->
                             node.keys.filter { it is Map<*, *> || it is Iterable<*> } + node.values
@@ -803,7 +802,7 @@ internal object Utils {
                 var result = if (shape == CollectionShape.LIST) 1 else 0
                 when (shape) {
                     CollectionShape.MAP ->
-                        for ((key, item) in value as Map<*, *>) {
+                        for ([key, item] in value as Map<*, *>) {
                             result += callRecursive(key) xor callRecursive(item)
                         }
                     CollectionShape.LIST ->
@@ -841,7 +840,7 @@ internal object Utils {
         val compared = IdentityHashMap<Any?, IdentityHashMap<Any?, Boolean>>()
         val hashes = SetContentHashes(budget)
         val compare =
-            DeepRecursiveFunction<Pair<Any?, Any?>, Boolean> { (a, b) ->
+            DeepRecursiveFunction<Pair<Any?, Any?>, Boolean> { [a, b] ->
                 if (a === b) return@DeepRecursiveFunction true
                 val kind = collectionShape(a)
                 if (kind == null || kind != collectionShape(b))
@@ -861,7 +860,7 @@ internal object Utils {
                             val first = a as Map<*, *>
                             val second = b as Map<*, *>
                             first.size == second.size &&
-                                first.entries.all { (key, value) ->
+                                first.entries.all { [key, value] ->
                                     val other = second[key]
                                     (other != null || second.containsKey(key)) &&
                                         callRecursive(value to other)
@@ -1117,7 +1116,7 @@ internal object Utils {
         val entries = ArrayList<Pair<String, Any?>>(input.size)
         val coercedKeys = HashSet<String>()
         val unwalked = state.budget?.takeIf { isUnwalked(input) }
-        for ((k, v) in input) {
+        for ([k, v] in input) {
             unwalked?.note(k)
             unwalked?.note(v)
             val key = k.toString()
@@ -1129,18 +1128,18 @@ internal object Utils {
         unwalked?.consume(input, entries.size)
 
         if (coercedKeys.isEmpty()) {
-            entries.replaceAll { (key, value) -> key to copyInputValue(value, state) }
+            entries.replaceAll { [key, value] -> key to copyInputValue(value, state) }
             return entries
         }
 
         // Preserve mapKeys' last-value rule when coercion is involved. Equal-text
         // String identities still enter the structured merge separately.
         val coercedValues = HashMap<String, Any?>()
-        for ((key, value) in entries) {
+        for ([key, value] in entries) {
             if (key in coercedKeys) coercedValues[key] = value
         }
         return buildList(entries.size) {
-            for ((key, value) in entries) {
+            for ([key, value] in entries) {
                 if (key !in coercedKeys) {
                     add(key to copyInputValue(value, state))
                 } else if (coercedValues.containsKey(key)) {
@@ -1243,7 +1242,7 @@ internal object Utils {
                             task.source is Iterable<*> &&
                             task.source !is IterableValuesMap<*, *>
                     var entries = 0
-                    for ((k, v) in task.read) {
+                    for ([k, v] in task.read) {
                         unwalked?.note(k)
                         unwalked?.note(v)
                         if (dualMap) {
@@ -1505,7 +1504,7 @@ internal object Utils {
                     }
             }
         if (populateLeft) {
-            for ((key, value) in left) target[key] = value
+            for ([key, value] in left) target[key] = value
         }
         return target
     }
@@ -1820,7 +1819,7 @@ internal object Utils {
                 isOverflow -> OverflowMap()
                 else -> ConflictMap()
             }
-        for ((k, v) in target) {
+        for ([k, v] in target) {
             widened[k] = v
         }
         widened[keyStr] = value
@@ -1852,7 +1851,7 @@ internal object Utils {
                 hasEqualDistinctKeys(target.keys) -> HybridIdentityMap()
                 else -> LinkedHashMap(target.size + 1)
             }
-        for ((k, v) in target) {
+        for ([k, v] in target) {
             widened[k] = v
         }
         widened[key] = value
@@ -1953,7 +1952,7 @@ internal object Utils {
             }
         }
 
-        shiftable.sortWith(compareBy<ShiftEntry>({ it.oldIdx }, { it.entryPos }))
+        shiftable.sortWith(compareBy({ it.oldIdx }, { it.entryPos }))
 
         val destKeyByEntryPos = arrayOfNulls<String>(sourceEntries.size)
         val destIdxByEntryPos = LongArray(sourceEntries.size) { -1L }
@@ -1961,8 +1960,8 @@ internal object Utils {
         var resultMax = Math.addExact(sourceMax, shift)
         var resultGeneratedIndices: MutableSet<Long>? = null
 
-        for (se in shiftable) {
-            val base = Math.addExact(se.oldIdx, shift)
+        for ((oldIdx, entryPos) in shiftable) {
+            val base = Math.addExact(oldIdx, shift)
             var dest =
                 if (lastAssignedDest != null) {
                     val minNext = Math.addExact(lastAssignedDest, 1L)
@@ -1975,8 +1974,8 @@ internal object Utils {
                 dest = Math.addExact(dest, 1L)
                 destStr = dest.toString()
             }
-            destKeyByEntryPos[se.entryPos] = destStr
-            destIdxByEntryPos[se.entryPos] = dest
+            destKeyByEntryPos[entryPos] = destStr
+            destIdxByEntryPos[entryPos] = dest
             lastAssignedDest = dest
             if (dest > resultMax) {
                 resultMax = dest
@@ -1998,7 +1997,7 @@ internal object Utils {
     ): MutableMap<Any?, Any?> {
         if (currentTarget is Undefined) {
             val resultMap = allocateEmptyTargetForShift(currentSource)
-            for ((k, v) in currentSource) {
+            for ([k, v] in currentSource) {
                 resultMap[k] = v
             }
             copyMapMetadata(currentSource, resultMap)
@@ -2019,12 +2018,12 @@ internal object Utils {
 
         var resultMap = allocateEmptyTargetForShift(currentSource)
         if (resultMap !is SortedMap<*, *>) {
-            for ((k, v) in plannedEntries) {
+            for ([k, v] in plannedEntries) {
                 resultMap[k] = v
             }
         } else {
             var widenNeeded = false
-            for ((k, v) in plannedEntries) {
+            for ([k, v] in plannedEntries) {
                 try {
                     if (resultMap.containsKey(k)) {
                         widenNeeded = true
@@ -2047,7 +2046,7 @@ internal object Utils {
                         hasEqualDistinctKeys(allPlannedKeys) -> HybridIdentityMap()
                         else -> OverflowMap()
                     }
-                for ((k, v) in plannedEntries) {
+                for ([k, v] in plannedEntries) {
                     resultMap[k] = v
                 }
             }
@@ -2192,7 +2191,7 @@ internal object Utils {
         }
         val indexed = ArrayList<Pair<Long, Pair<String, Any?>>>()
         val named = ArrayList<Pair<String, Any?>>()
-        for ((key, value) in source as Map<*, *>) {
+        for ([key, value] in source as Map<*, *>) {
             val text = key.toString()
             val index = overflowIndex(source, key)
             val entry = text to resolveReplacement(value, copyState)
@@ -2930,13 +2929,10 @@ internal object Utils {
                             frame.countedTarget = targetList !== currentTarget
                             if (frame.countedTarget) budget?.spend(currentTarget)
                             val rawSourceList: List<Any?> =
-                                if (currentSource is List<*>) {
-                                    currentSource
-                                } else {
-                                    currentSource
+                                currentSource as? List<*>
+                                    ?: currentSource
                                         .map { unpackIfNeeded(it, true, currentSource) }
                                         .also { budget?.markRead(currentSource) }
-                                }
                             if (!sized) spendRead(currentSource, rawSourceList)
                             // Snapshot a self-merge so in-place writes to targetList do
                             // not disturb source reads.
@@ -3023,8 +3019,7 @@ internal object Utils {
                                 if (currentTarget is Set<*> && currentSource is Set<*>)
                                     setMergeCandidates(currentSource)
                                 else currentSource
-                            val sourceItems =
-                                if (sourceValues is List<*>) sourceValues else sourceValues.toList()
+                            val sourceItems = sourceValues as? List<*> ?: sourceValues.toList()
                             spendRead(currentSource, sourceItems)
                             val targetItems =
                                 if (currentTarget is Set<*>) targetValues.toList() else null
@@ -3307,7 +3302,7 @@ internal object Utils {
                             val oldTargetMap = targetMap
                             val curMax = getOverflowMaxIndex(targetMap)!!
                             val exactKeys = exactKeysToAvoid(targetMap)
-                            val (next, nextStr) = nextFreeIndex(targetMap, curMax, exactKeys)
+                            val [next, nextStr] = nextFreeIndex(targetMap, curMax, exactKeys)
                             targetMap =
                                 putAppendEntry(
                                     target = targetMap,
@@ -3330,7 +3325,7 @@ internal object Utils {
                             val oldTargetMap = targetMap
                             val curConflictMax = getConflictMaxIndex(targetMap)!!
                             val exactKeys = exactKeysToAvoid(targetMap)
-                            val (next, nextStr) =
+                            val [next, nextStr] =
                                 nextFreeIndex(targetMap, curConflictMax, exactKeys)
                             if (
                                 frame.options.throwOnLimitExceeded &&
@@ -3600,7 +3595,7 @@ internal object Utils {
                         budget?.spend(mergeTarget)
                         val widened: MutableMap<Any?, Any?> =
                             if (needsPureIdentity) IdentityHashMap() else HybridIdentityMap()
-                        for ((k, v) in mergeTarget) {
+                        for ([k, v] in mergeTarget) {
                             widened[k] = v
                         }
                         copyMapMetadata(mergeTarget, widened)
@@ -3727,7 +3722,7 @@ internal object Utils {
                                     targetIsConflict -> ConflictMap()
                                     else -> LinkedHashMap(mergeTarget.size + remainingKeys.size)
                                 }
-                            for ((k, v) in mergeTarget) {
+                            for ([k, v] in mergeTarget) {
                                 widened[k] = v
                             }
                             if (targetIsOverflow || (targetIsConflict && !sourceIsOverflow)) {
@@ -3811,7 +3806,7 @@ internal object Utils {
                         continue
                     }
 
-                    val (key, item) = entries[frame.overflowIndex++]
+                    val [key, item] = entries[frame.overflowIndex++]
                     if (target.containsKey(key)) {
                         val targetItem = resolveReplacement(target[key], copyState)
                         if (isObjectLike(targetItem) && isObjectLike(item)) {
@@ -3825,7 +3820,7 @@ internal object Utils {
                             )
                         } else {
                             // Any other value at a taken index goes after the highest one.
-                            val (next, nextStr) =
+                            val [next, nextStr] =
                                 nextFreeIndex(target, getOverflowMaxIndex(target)!!, null)
                             target[nextStr] = item
                             target.maxIndex = next
@@ -4789,7 +4784,7 @@ internal object Utils {
         }
         if (target is IdentityHashMap<*, *> || target is SortedMap<*, *>) {
             // Keep the exact key reference: identity and comparator lookups need it.
-            for ((key, value) in target) {
+            for ([key, value] in target) {
                 if (key is String && key in explicitStringKeys) consider(key, value)
             }
         } else {
@@ -4832,7 +4827,7 @@ internal object Utils {
                 if (probe.containsKey(destKey)) return false
                 probe[destKey] = destKey
             }
-            for ((i, entry) in entries.withIndex()) {
+            for ([i, entry] in entries.withIndex()) {
                 val plannedKey = plan.keys[i]
                 if (plannedKey == null) {
                     val key = entry.key
@@ -4903,19 +4898,19 @@ internal object Utils {
                 !sortedMapAcceptsAppend(result, displaced, relocatedKeys, entries, plan)
         ) {
             val widened = LinkedHashMap<Any?, Any?>(target.size + entries.size)
-            for ((key, value) in target) widened[key] = value
+            for ([key, value] in target) widened[key] = value
             copyMapMetadata(target, widened)
             result = widened
         }
 
-        for ((i, slot) in displaced.withIndex()) {
+        for ([i, slot] in displaced.withIndex()) {
             result.remove(slot.key)
             invalidateCompactedGeneratedKey(result, slot.key)
             val destStr = relocatedKeys[i]!!
             result = putAppendEntry(result, destStr, slot.value, isOverflow = true)
             recordGeneratedOverflowKey(result, relocatedIndices[i], destStr)
         }
-        for ((i, entry) in entries.withIndex()) {
+        for ([i, entry] in entries.withIndex()) {
             val key = plan.keys[i]
             if (key == null) {
                 val previous = result
@@ -4961,9 +4956,9 @@ internal object Utils {
                 } else {
                     null
                 }
-            val items: Iterable<Any?> = if (b is Iterable<*>) b else listOf(b)
+            val items: Iterable<Any?> = b as? Iterable<*> ?: listOf(b)
             for (value in items) {
-                val (next, nextStr) = nextFreeIndex(targetMap, curMax, exactKeys)
+                val [next, nextStr] = nextFreeIndex(targetMap, curMax, exactKeys)
                 targetMap =
                     putAppendEntry(
                         target = targetMap,

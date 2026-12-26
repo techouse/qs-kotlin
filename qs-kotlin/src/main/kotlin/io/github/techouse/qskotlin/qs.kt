@@ -284,11 +284,11 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                     .sortedBy { it.first }
                     .mapTo(LinkedHashSet()) { it.second }
             for (key in first) processEntry(key, entries[key])
-            for ((key, value) in entries) {
+            for ([key, value] in entries) {
                 if (key !in first) processEntry(key, value)
             }
         } else {
-            for ((key, value) in structuredEntries!!) {
+            for ([key, value] in structuredEntries!!) {
                 processEntry(key, value)
             }
         }

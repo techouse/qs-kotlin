@@ -20,7 +20,7 @@ internal class SparseList(
         get() = slots.size
 
     fun forEachSlot(action: (Int, Any?) -> Unit) {
-        for ((index, value) in slots) action(index, value)
+        for ([index, value] in slots) action(index, value)
     }
 
     fun allSlots(predicate: (Any?) -> Boolean): Boolean = slots.values.all(predicate)

@@ -336,7 +336,7 @@ internal object Decoder {
             groupVals.add(logValues[idx])
         }
 
-        for ((group, survivor) in firstByGroup) {
+        for ([group, survivor] in firstByGroup) {
             val vals = valsByGroup[group]!!
             budget?.refund((countedFor?.get(group) ?: 0L) + (countedFor?.get("$group[]") ?: 0L))
             var folded = vals[0]

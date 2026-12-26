@@ -51,7 +51,7 @@ class DecodeMergeLimitSpec :
             it("count what a set of one member reads of it when a map joins it") {
                 val empty = linkedSetOf<Any>()
                 for (member in
-                    listOf<Any>(
+                    listOf(
                         LinkedHashSet(list(1_000)),
                         list(1_000),
                         list(1_000).associateWith { it },
@@ -69,7 +69,7 @@ class DecodeMergeLimitSpec :
             }
 
             it("count all that a member of a set reads to hash or compare itself") {
-                fun sorted(value: Any?) = java.util.TreeMap<String, Any?>(mapOf("a" to value))
+                fun sorted(value: Any?) = java.util.TreeMap(mapOf("a" to value))
                 // What holds the shared map is new each time, so that it is hashed again.
                 fun input(uses: Int, members: () -> List<Any?>) =
                     (0 until uses)
@@ -79,7 +79,7 @@ class DecodeMergeLimitSpec :
                 val equal = list(20_000).associateWith { it }
                 val repeated = list(1)
 
-                for ((clue, members) in
+                for ([clue, members] in
                     listOf<Pair<String, () -> List<Any?>>>(
                         "value" to { listOf(sorted(shared)) },
                         "key" to { listOf(sorted(mapOf(shared to repeated))) },
@@ -94,14 +94,13 @@ class DecodeMergeLimitSpec :
                 var nested: Any = sorted("1")
                 repeat(22) {
                     val inner = nested
-                    nested = java.util.TreeMap<String, Any?>(mapOf("a" to inner, "b" to inner))
+                    nested = java.util.TreeMap(mapOf("a" to inner, "b" to inner))
                 }
                 shouldThrow<IndexOutOfBoundsException> { decode(input(1) { listOf(nested) }) }
             }
 
             it("take a container that is the key of a map as input") {
-                fun sorted(key: Any?) =
-                    java.util.TreeMap<String, Any?>(mapOf("a" to mapOf(key to "v")))
+                fun sorted(key: Any?) = java.util.TreeMap(mapOf("a" to mapOf(key to "v")))
                 // What holds the key is new each time, so that it is hashed again.
                 fun input(uses: Int, key: () -> Any?) =
                     mapOf("x" to list(1).let { listOf(it, it) }) +
@@ -151,10 +150,10 @@ class DecodeMergeLimitSpec :
             }
 
             it("take a queue in a set as hashed without being read") {
-                val queue = java.util.ArrayDeque<Any?>(list(5_000))
-                for (member in listOf<Any>(queue, mapOf(queue to "v"), mapOf("k" to queue))) {
+                val queue = java.util.ArrayDeque(list(5_000))
+                for (member in listOf(queue, mapOf(queue to "v"), mapOf("k" to queue))) {
                     // What holds the queue is new each time, so that it is hashed again.
-                    fun sorted() = java.util.TreeMap<String, Any?>(mapOf("a" to member))
+                    fun sorted() = java.util.TreeMap(mapOf("a" to member))
                     val input =
                         (0 until 200)
                             .flatMap { listOf("p$it" to setOf("x"), "[p$it]" to listOf(sorted())) }
@@ -272,7 +271,7 @@ class DecodeMergeLimitSpec :
 
             it("merge a list that can only be iterated once") {
                 val items = listOf<Any?>("v1", "v2")
-                for ((query, expected) in
+                for ([query, expected] in
                     listOf(
                         "a[0]=x&a=L" to listOf("x", "v1", "v2"),
                         "a=x&a=L" to listOf("x", "v1", "v2"),
@@ -307,7 +306,7 @@ class DecodeMergeLimitSpec :
                 val views = listOf(set.subSet("a", "c"), set.headSet("c"), set.tailSet("a"))
                 calls = 0
                 val items = list(1_000)
-                for ((n, view) in views.withIndex()) {
+                for ([n, view] in views.withIndex()) {
                     withClue(n) {
                         decode(mapOf("a" to view)).size shouldBe 1
                         // Past the limit the input is measured, the view included.
@@ -808,8 +807,7 @@ class DecodeMergeLimitSpec :
             }
 
             it("counts every element of an identity set whose elements are all equal") {
-                val shared =
-                    java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
+                val shared = Collections.newSetFromMap(java.util.IdentityHashMap<Any, Boolean>())
                 repeat(1_000) { shared.add(String(charArrayOf('v'))) }
                 shared.size shouldBe 1_000
                 // As the source joined to a text, a list and a set, and as the target of each.
@@ -884,8 +882,8 @@ class DecodeMergeLimitSpec :
             }
 
             it("count a queue that is joined to a value as one entry") {
-                val values = java.util.ArrayDeque<Any>(list(1_000))
-                val maps = java.util.ArrayDeque<Any>(list(1_000).map { mapOf("k" to it) })
+                val values = java.util.ArrayDeque(list(1_000))
+                val maps = java.util.ArrayDeque(list(1_000).map { mapOf("k" to it) })
                 val mixed = java.util.ArrayDeque<Any>(maps).apply { add("v") }
                 fun input(queue: Any, source: Any) =
                     (0 until 150).associate<Int, String, Any> { "p$it" to queue } +
@@ -910,7 +908,7 @@ class DecodeMergeLimitSpec :
                     (0 until uses).associate<Int, String, Any> { "p$it" to target } +
                         (0 until uses).associate { "[p$it]" to source }
 
-                for (source in listOf<Any>(one, LinkedHashSet(one))) {
+                for (source in listOf(one, LinkedHashSet(one))) {
                     val lazy = Iterable { maps.iterator() }
                     decode(input(lazy, source, 30)) // no throw
                     shouldThrow<IndexOutOfBoundsException> { decode(input(lazy, source, 150)) }
@@ -948,7 +946,7 @@ class DecodeMergeLimitSpec :
                         mapOf("p" to holes, "p[k]" to "x"),
                     )
 
-                for ((index, shape) in shapes.withIndex()) {
+                for ([index, shape] in shapes.withIndex()) {
                     withClue(index) {
                         decode(mapOf("x" to twice, "y" to twice) + shape) // no throw
                     }
@@ -972,7 +970,7 @@ class DecodeMergeLimitSpec :
                     )
 
                 for (container in containers) {
-                    for ((index, shape) in shapes.withIndex()) {
+                    for ([index, shape] in shapes.withIndex()) {
                         val own = container()
                         fun input(uses: Int) =
                             (0 until uses).map { shape(it, own) }.reduce { all, one -> all + one }
@@ -1003,7 +1001,7 @@ class DecodeMergeLimitSpec :
                         { i -> mapOf("p$i" to map, "p$i[k]" to "x") },
                     )
 
-                for ((index, shape) in shapes.withIndex()) {
+                for ([index, shape] in shapes.withIndex()) {
                     fun input(uses: Int) =
                         (0 until uses).map(shape).reduce { all, one -> all + one }
 
@@ -1140,12 +1138,12 @@ class DecodeMergeLimitSpec :
                 // The search for maps stops at the first member, which must not hide the second.
                 val shared = list(5_000)
                 val sources =
-                    listOf<(List<Any?>) -> Any>(
+                    listOf<(List<Any>) -> Any>(
                         { Iterable { it.iterator() } },
                         { java.util.concurrent.ConcurrentLinkedQueue(it) },
                     )
                 for (source in sources) {
-                    fun input(value: () -> Any?) =
+                    fun input(value: () -> Any) =
                         LinkedHashMap<String, Any?>().apply {
                             for (i in 0 until 500) {
                                 put("p$i", source(listOf("z", value())))
@@ -1162,7 +1160,7 @@ class DecodeMergeLimitSpec :
             it("take members of a walked iterable that a search reads as met once") {
                 val members = List(20_000) { mapOf("k" to it) } + "z"
                 val values = members.withIndex().associate { "k${it.index}" to it.value }
-                for (source in listOf<Any>(java.util.ArrayDeque(members), ValuesMap(values))) {
+                for (source in listOf(java.util.ArrayDeque(members), ValuesMap(values))) {
                     val one = { listOf(mapOf("k" to "x")) }
                     val levels = linkedMapOf<String, Any>("a" to source, "[a]" to one())
                     for (level in 1..100) levels["a" + "[0]".repeat(level)] = one()
@@ -1432,11 +1430,11 @@ class DecodeMergeLimitSpec :
                             }
                         }
                         .size
-                for ((shape, build) in shapes) {
+                for ([shape, build] in shapes) {
                     val ordinary = LinkedHashSet(items)
                     val expected = accepted { build(it, ordinary) }
                     withClue(shape) { (expected in 1..29) shouldBe true }
-                    for ((kind, make) in kinds) {
+                    for ([kind, make] in kinds) {
                         val shared = make()
                         // A collection that is no set is joined as it is, without being read.
                         if (shape == "before a value" && shared !is Set<*>) continue
@@ -1467,7 +1465,7 @@ class DecodeMergeLimitSpec :
                         "caller's map" to OwnMap(entries),
                         "map made read-only" to Collections.unmodifiableMap(entries),
                     )
-                for ((kind, shared) in kinds) {
+                for ([kind, shared] in kinds) {
                     val input =
                         (0 until 8).associate<Int, String, Any> { "p$it[k]" to "v" } +
                             (0 until 8).associate { "p$it" to shared }
@@ -1608,8 +1606,8 @@ class DecodeMergeLimitSpec :
                     )
                 val refused = mutableListOf<String>()
 
-                for ((shape, build) in shapes) {
-                    for ((kind, make) in kinds) {
+                for ([shape, build] in shapes) {
+                    for ([kind, make] in kinds) {
                         try {
                             decode(twice + build(make), DecodeOptions(listLimit = 100_000))
                         } catch (_: IndexOutOfBoundsException) {
@@ -1641,7 +1639,7 @@ class DecodeMergeLimitSpec :
                         tree.descendingMap().values,
                     )
                 val merges = (0 until 500).joinToString("&") { "p$it=L&p$it=x" }
-                for ((n, view) in views.withIndex()) {
+                for ([n, view] in views.withIndex()) {
                     val options =
                         DecodeOptions(
                             decoder = { value, _, kind ->
@@ -1690,7 +1688,7 @@ class DecodeMergeLimitSpec :
                     }
                 val big = list(30_000)
                 val shared = list(1_000)
-                for ((duplicates, query) in
+                for ([duplicates, query] in
                     listOf(Duplicates.FIRST to "o=x&o=O", Duplicates.LAST to "o=O&o=x")) {
                     val options =
                         DecodeOptions(
@@ -1777,7 +1775,7 @@ private class UnsizedList(private val items: List<Any?>) : AbstractList<Any?>() 
 
 private class UnsizedSortedMap(entries: Map<String, Any?>) : java.util.TreeMap<String, Any?>() {
     init {
-        for ((key, value) in entries) put(key, value)
+        for ([key, value] in entries) put(key, value)
     }
 
     override val size: Int
