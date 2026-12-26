@@ -390,6 +390,13 @@ data class DecodeOptions(
         }
     }
 
+    /** Whether the caller supplies the values, which may then be containers. */
+    internal val hasCustomDecoder: Boolean
+        get() {
+            @Suppress("DEPRECATION")
+            return decoder != null || legacyDecoder != null
+        }
+
     /**
      * Unified scalar decode with key/value context.
      *

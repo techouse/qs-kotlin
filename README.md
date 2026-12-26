@@ -953,6 +953,18 @@ preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsExcepti
 `allowEmptyLists = true`) remain valid even when `listLimit <= 0`. List parsing is disabled only
 when `parseLists = false`; the number of top-level parameters does not change it.
 
+Separately from `listLimit`, decoding limits how many entries merging may visit when the
+input holds one container in several places (returned by a custom decoder or held by a `Map` input).
+All merging of containers then counts, not only that of the repeated one. Visiting more than 100,000
+entries, or ten times the size of the input if that is more, throws `IndexOutOfBoundsException`,
+whatever `throwOnLimitExceeded` says. The size of the input is the length of its distinct top-level
+keys, plus one for each value (however long it is; with `comma`, for each item), plus the number of
+entries of each distinct container. What a custom decoder has yet to decode counts as written: a key
+with its length and a value as one, even if a container comes of it later. A lazy container, or one
+of a type of your own, counts only with the entries decoding has read from it. What the `hashCode`
+and `equals` of your own type read is not counted, nor is looking up a container that is the key of
+a map. Input without a repeated container is not affected.
+
 > **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
 > delimiter over an earlier bare `=` so bracketed keys containing `=` remain addressable (for example,
 > `a=b[c]=d` decodes to `{"a=b": {"c": "d"}}`, `role=guest%5D=admin` to `{"role=guest]": "admin"}`).

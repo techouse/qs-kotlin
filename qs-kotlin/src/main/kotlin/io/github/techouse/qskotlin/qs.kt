@@ -8,6 +8,7 @@ import io.github.techouse.qskotlin.enums.Sentinel
 import io.github.techouse.qskotlin.internal.Decoder
 import io.github.techouse.qskotlin.internal.Encoder
 import io.github.techouse.qskotlin.internal.JsNumber
+import io.github.techouse.qskotlin.internal.MergeBudget
 import io.github.techouse.qskotlin.internal.Utils
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
@@ -36,6 +37,9 @@ private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
  * @param options [DecodeOptions] optional decoder settings
  * @return [Map<String, Any?>] the decoded Map
  * @throws IllegalArgumentException if the input is not a String or Map
+ * @throws IndexOutOfBoundsException if a limit is exceeded with
+ *   [DecodeOptions.throwOnLimitExceeded], or if the input holds one container in several places and
+ *   merging visits too many entries
  */
 @Throws(IllegalArgumentException::class, IndexOutOfBoundsException::class)
 @JvmOverloads
@@ -55,12 +59,21 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     }
 
     val decodeFromString = input is String
-    val copyState: Utils.CopyState? = if (!decodeFromString) Utils.CopyState() else null
+    // Only these inputs can hold a container twice.
+    val budget =
+        if (!decodeFromString || options.hasCustomDecoder) MergeBudget(!decodeFromString) else null
+    val copyState: Utils.CopyState? =
+        if (!decodeFromString) Utils.CopyState(budget = budget) else null
 
     val tempObj: MutableMap<String, Any?>? =
-        if (input is String) Decoder.parseQueryStringValues(input, options) else null
+        if (input is String) Decoder.parseQueryStringValues(input, options, budget) else null
     val structuredEntries: List<Pair<String, Any?>>? =
         if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
+
+    // Nothing needs counting while merging if no container can be in two places.
+    val merging = budget?.takeIf { it.mayShare }
+    copyState?.budget = merging
+    if (options.comma) merging?.commaInput = structuredEntries
 
     if (decodeFromString && tempObj?.isNotEmpty() == true) {
         val allowDots = options.getAllowDots
@@ -139,7 +152,8 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                 }
             }
 
-            val parsed = Decoder.parseKeys(key, value, options, decodeFromString, copyState)
+            val parsed =
+                Decoder.parseKeys(key, value, options, decodeFromString, copyState, merging)
 
             if (obj.isEmpty() && parsed is MutableMap<*, *>) {
                 @Suppress("UNCHECKED_CAST")
@@ -152,7 +166,7 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             val activePairs = if (!decodeFromString) HashSet<Utils.MergePairKey>() else null
             @Suppress("UNCHECKED_CAST")
             obj =
-                Utils.merge(obj, parsed, options, copyState, activePairs)
+                Utils.merge(obj, parsed, options, copyState, activePairs, merging)
                     as MutableMap<String, Any?>
         }
 
