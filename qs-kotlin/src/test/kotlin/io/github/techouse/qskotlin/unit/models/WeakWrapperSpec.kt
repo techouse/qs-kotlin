@@ -169,7 +169,7 @@ private fun waitForCollection(
     while (System.nanoTime() < deadline) {
         if (wrapper.get() == null) return true
         forceGcPass()
-        runCatching { Thread.onSpinWait() }
+        Thread.onSpinWait()
     }
     return wrapper.get() == null
 }
