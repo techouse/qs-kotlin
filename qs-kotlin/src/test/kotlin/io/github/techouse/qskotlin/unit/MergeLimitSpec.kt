@@ -921,6 +921,7 @@ class MergeLimitSpec :
                 val view =
                     java.util.Collections.newSetFromMap(
                         object : java.util.HashMap<Any?, Boolean>() {
+                            @Suppress("PROPERTY_HIDES_JAVA_FIELD")
                             override val size: Int
                                 get() {
                                     asked++
@@ -1864,7 +1865,7 @@ class MergeLimitSpec :
                             "b" to values,
                         ),
                     )
-                val merged = result["a"] as MutableSet<Any?>
+                @Suppress("UNCHECKED_CAST") val merged = result["a"] as MutableSet<Any?>
                 repeat(100_000) { merged.contains(member) shouldBe true }
                 merged.add("z") shouldBe true
                 merged.remove("z") shouldBe true
