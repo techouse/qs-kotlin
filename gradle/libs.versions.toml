@@ -14,7 +14,7 @@ androidMinSdk = "25"
 kotlinxSerializationJson = "1.13.0"
 okhttp = "5.5.1"
 ktor = "3.6.3"
-springFramework = "7.1.0"
+springFramework = "7.1.1"
 
 [plugins]
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
