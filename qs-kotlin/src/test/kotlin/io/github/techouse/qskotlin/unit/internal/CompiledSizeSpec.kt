@@ -24,7 +24,8 @@ class CompiledSizeSpec :
                 val sizes = libraryMethodSizes()
 
                 // Guards against reading nothing, which would pass.
-                sizes shouldContainKey "io/github/techouse/qskotlin/internal/Utils.merge"
+                sizes shouldContainKey "io/github/techouse/qskotlin/internal/Merge.merge"
+                sizes shouldContainKey "io/github/techouse/qskotlin/internal/Merge.startFrame"
 
                 withClue(
                     "A method over $HUGE_METHOD_LIMIT bytes of bytecode is never compiled. " +
