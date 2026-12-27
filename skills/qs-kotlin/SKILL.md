@@ -283,8 +283,10 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
 - Disable percent encoding entirely for debugging or documented examples:
   `encode = false`.
 - Emit `null` without `=`: `strictNullHandling = true`.
-- Omit `null` values: `skipNulls = true`. This also omits empty strings, which
-  Node `qs` keeps.
+- Omit `null` values: `skipNulls = true`. This also omits empty scalar strings
+  (where Node `qs` keeps them), while empty items inside a `ListFormat.COMMA`
+  list retain their slots (`listOf("", "x")` encodes as `a=,x` and
+  `listOf("")` as `a=`).
 - Emit empty lists as `foo[]`: `allowEmptyLists = true` (encodes and formats the
   key prefix while leaving the trailing `[]` literal).
 - Bound encoding traversal: `EncodeOptions(depth = n)` in Kotlin or
@@ -294,8 +296,10 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   a comma list are not counted. Over-depth values throw before their filter
   runs; null children omitted by `skipNulls` are not visited.
 - Omit selected values: return an empty map from a `FunctionFilter`, or remove
-  those entries before calling `encode`. Returning `null` from a filter writes
-  `key=`; it omits the entry only with `skipNulls = true`.
+  those entries before calling `encode`. Returning `null` from a filter for a
+  non-null input writes `key=` (or bare `key` when `strictNullHandling = true`,
+  even if `skipNulls = true`); it omits the entry only with `skipNulls = true`
+  and `strictNullHandling = false`.
 - Encoding format: `Format.RFC3986` (default, spaces as `%20`),
   `Format.RFC1738` (spaces as `+`, parentheses unencoded), or `Format.WHATWG`
   (matches `URLSearchParams` in UTF-8: spaces as `+`, `A-Za-z0-9-._*`

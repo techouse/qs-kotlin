@@ -17,8 +17,10 @@ sealed interface Filter
  * A filter that applies a function to each key-value pair.
  *
  * The function receives the map/list **key** (as a `String`) and its **value** (`Any?`), and
- * returns the value to encode. Returning `null` does not drop the entry: it is written like any
- * other `null`, unless `skipNulls` is set. Return an empty map to leave an entry out.
+ * returns the value to encode. Returning `null` for a non-null value does not drop the entry: it is
+ * written like any other `null` (and with `strictNullHandling = true` still emits a bare key even
+ * when `skipNulls = true`); it is omitted only when `skipNulls = true` and `strictNullHandling =
+ * false`. Return an empty map to reliably leave an entry out.
  *
  * ### Examples
  * Kotlin:

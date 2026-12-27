@@ -8,6 +8,7 @@ import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import java.lang.management.ManagementFactory
 import java.util.LinkedList
+import org.junit.jupiter.api.Assumptions.assumeTrue
 
 private const val SIZE = 200_000
 
@@ -17,11 +18,38 @@ private const val SIZE = 200_000
  */
 private const val CPU_LIMIT_MILLIS = 5_000L
 
-private fun cpuMillis(block: () -> Unit): Long {
+private fun cpuMillisOrNull(block: () -> Unit): Long? {
     val threads = ManagementFactory.getThreadMXBean()
+    if (!threads.isThreadCpuTimeSupported) {
+        block()
+        return null
+    }
+    if (!threads.isThreadCpuTimeEnabled) {
+        try {
+            threads.isThreadCpuTimeEnabled = true
+        } catch (_: UnsupportedOperationException) {
+            block()
+            return null
+        }
+    }
+    if (!threads.isThreadCpuTimeEnabled) {
+        block()
+        return null
+    }
     val start = threads.currentThreadCpuTime
+    if (start < 0L) {
+        block()
+        return null
+    }
     block()
-    return (threads.currentThreadCpuTime - start) / 1_000_000
+    val end = threads.currentThreadCpuTime
+    if (end < 0L) return null
+    return (end - start) / 1_000_000
+}
+
+private fun assertWithinCpuLimit(millis: Long?) {
+    assumeTrue(millis != null, "Thread CPU time measurement is unavailable on this JVM")
+    millis!! shouldBeLessThan CPU_LIMIT_MILLIS
 }
 
 private fun linkedList(): LinkedList<Any?> = LinkedList<Any?>().apply { repeat(SIZE) { add("x") } }
@@ -36,12 +64,12 @@ class StageE8498LinearCostSpec :
             it("with INDICES") {
                 val list = linkedList()
                 var out = ""
-                val millis = cpuMillis {
+                val millis = cpuMillisOrNull {
                     out = encode(mapOf("k" to list), EncodeOptions(encode = false))
                 }
 
                 out.endsWith("&k[${SIZE - 1}]=x") shouldBe true
-                millis shouldBeLessThan CPU_LIMIT_MILLIS
+                assertWithinCpuLimit(millis)
             }
 
             it("with INDICES and a custom encoder") {
@@ -55,10 +83,10 @@ class StageE8498LinearCostSpec :
                             "."
                         },
                     )
-                val millis = cpuMillis { encode(mapOf("k" to list), options) }
+                val millis = cpuMillisOrNull { encode(mapOf("k" to list), options) }
 
                 calls shouldBe SIZE
-                millis shouldBeLessThan CPU_LIMIT_MILLIS
+                assertWithinCpuLimit(millis)
             }
 
             it("when nested in a COMMA list") {
@@ -74,11 +102,11 @@ class StageE8498LinearCostSpec :
                         },
                     )
                 var out = ""
-                val millis = cpuMillis { out = encode(mapOf("k" to listOf(list)), options) }
+                val millis = cpuMillisOrNull { out = encode(mapOf("k" to listOf(list)), options) }
 
                 out shouldBe "k=."
                 (received === list) shouldBe true
-                millis shouldBeLessThan CPU_LIMIT_MILLIS
+                assertWithinCpuLimit(millis)
             }
         }
     })

@@ -19,6 +19,49 @@ import java.util.Collections
 import java.util.IdentityHashMap
 import java.util.LinkedList
 import java.util.RandomAccess
+import org.junit.jupiter.api.Assumptions.assumeTrue
+
+private enum class GcOutcome {
+    COLLECTED,
+    RETAINED,
+    GC_UNAVAILABLE,
+}
+
+private fun unownedControlReference(): WeakReference<Any> = WeakReference(Any())
+
+private fun awaitCollection(target: WeakReference<*>): GcOutcome {
+    if (target.get() == null) return GcOutcome.COLLECTED
+    val control = unownedControlReference()
+    val deadline = System.nanoTime() + 3_000_000_000L
+    var attempts = 0
+    while (attempts < 50 && System.nanoTime() < deadline) {
+        System.gc()
+        attempts++
+        if (target.get() == null) return GcOutcome.COLLECTED
+        if (attempts >= 5 && control.get() == null) {
+            repeat(10) {
+                if (target.get() == null) return GcOutcome.COLLECTED
+                System.gc()
+                Thread.sleep(10)
+            }
+            return if (target.get() == null) GcOutcome.COLLECTED else GcOutcome.RETAINED
+        }
+        Thread.sleep(10)
+    }
+    return when {
+        target.get() == null -> GcOutcome.COLLECTED
+        control.get() == null -> GcOutcome.RETAINED
+        else -> GcOutcome.GC_UNAVAILABLE
+    }
+}
+
+private fun assertCollectedWhenGcAvailable(outcome: GcOutcome) {
+    assumeTrue(
+        outcome != GcOutcome.GC_UNAVAILABLE,
+        "Explicit GC did not collect an unowned control reference",
+    )
+    (outcome == GcOutcome.COLLECTED).shouldBeTrue()
+}
 
 private fun date(year: Int): LocalDateTime = LocalDateTime.of(year, 1, 1, 0, 0)
 
@@ -360,20 +403,19 @@ class StageECommaMemoSpec :
             for ((kind, list) in remembered) {
                 it("releases a remembered list $kind before it is called") {
                     val (holder, dropped) = holding(list)
-                    var released = false
+                    var outcome = GcOutcome.RETAINED
                     encode(
                         mapOf("a" to listOf(PRIMER, holder, date(2026))),
                         EncodeOptions(
                             listFormat = ListFormat.COMMA,
                             dateSerializer = {
                                 holder.removeAt(0)
-                                repeat(50) { if (dropped.get() != null) System.gc() }
-                                released = dropped.get() == null
+                                outcome = awaitCollection(dropped)
                                 "D"
                             },
                         ),
                     )
-                    released.shouldBeTrue()
+                    assertCollectedWhenGcAvailable(outcome)
                 }
             }
 
@@ -451,8 +493,7 @@ class StageECommaMemoSpec :
                     "date2027 date2027 <p> <[100 strings,D1]> <[100 strings,D2]> a=.,.,."
 
                 val dropped = encodeAndDrop()
-                repeat(50) { if (dropped.get() != null) System.gc() }
-                (dropped.get() == null).shouldBeTrue()
+                assertCollectedWhenGcAvailable(awaitCollection(dropped))
             }
 
             it("encodes the same lists again from inside the call") {
