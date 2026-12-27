@@ -3,6 +3,7 @@ package io.github.techouse.qskotlin.models
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.enums.Formatter
 import io.github.techouse.qskotlin.enums.ListFormat
+import io.github.techouse.qskotlin.internal.Encoder
 import io.github.techouse.qskotlin.internal.Utils
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
@@ -14,9 +15,9 @@ import java.time.LocalDateTime
  *
  * The encoder can be used to customize how values are encoded in the query string, including
  * per-element encoding under [ListFormat.COMMA] with `encodeValuesOnly = true` (where `null`
- * elements are skipped). The [format] argument reflects [EncodeOptions.format] ([Format.RFC3986],
- * [Format.RFC1738], or [Format.WHATWG]). If no encoder is provided, `Utils.encode` will be used by
- * default.
+ * elements are skipped). An encoder should not change the value it is given. The [format] argument
+ * reflects [EncodeOptions.format] ([Format.RFC3986], [Format.RFC1738], or [Format.WHATWG]). If no
+ * encoder is provided, `Utils.encode` will be used by default.
  */
 typealias ValueEncoder = (value: Any?, charset: Charset?, format: Format?) -> String
 
@@ -31,6 +32,11 @@ fun interface JValueEncoder {
  *
  * This can be used to customize how LocalDateTime objects are serialized in the encoded output. If
  * no serializer is provided, the default ISO format will be used.
+ *
+ * It is called for [LocalDateTime] values only, not for `Instant`. If a Java serializer returns
+ * `null`, `toString()` is used. It should not change the value being encoded: in a comma list, a
+ * serializer that adds to or removes from the list or set given as the value of a key can cause
+ * `ConcurrentModificationException`.
  */
 typealias DateSerializer = (date: LocalDateTime) -> String
 
@@ -57,8 +63,8 @@ data class EncodeOptions(
     private val encoder: ValueEncoder? = null,
 
     /**
-     * If you only want to override the serialization of DateTime objects, you can provide a custom
-     * DateSerializer.
+     * If you only want to override the serialization of [LocalDateTime] values, you can provide a
+     * custom [DateSerializer].
      */
     private val dateSerializer: DateSerializer? = null,
 
@@ -102,8 +108,8 @@ data class EncodeOptions(
     /**
      * Encode Map keys using dot notation by setting encodeDotInKeys to `true`:
      *
-     * Caveat: When encodeValuesOnly is `true` as well as encodeDotInKeys, only dots in keys and
-     * nothing else will be encoded.
+     * Caveat: When encodeValuesOnly is `true` as well as encodeDotInKeys, the dots are the only
+     * thing encoded in keys. Values are still encoded.
      */
     val encodeDotInKeys: Boolean = false,
 
@@ -112,9 +118,10 @@ data class EncodeOptions(
 
     /**
      * The encoding format to use. The default format is [Format.RFC3986] which encodes `' '` to
-     * `%20`. You can also set [Format.RFC1738] (spaces as `+`, parentheses unencoded) or
+     * `%20`. You can also set [Format.RFC1738] (spaces as `+`, parentheses unencoded in UTF-8) or
      * [Format.WHATWG] (matches `URLSearchParams` in UTF-8: spaces as `+`, `A-Za-z0-9-._*`
-     * unencoded, `~` and parentheses percent-encoded).
+     * unencoded, `~` and parentheses percent-encoded). With ISO-8859-1, every format
+     * percent-encodes parentheses.
      */
     val format: Format = Format.RFC3986,
 
@@ -152,8 +159,9 @@ data class EncodeOptions(
     /**
      * Maximum traversal depth per top-level value; that value starts at depth zero. Each visited
      * child adds one, including list elements and the synthetic joined value for COMMA lists.
-     * Throws [IndexOutOfBoundsException] before filtering an over-depth value. Null children
-     * omitted by [skipNulls] are not visited. [Int.MAX_VALUE] is effectively unlimited.
+     * Lists, sets and maps nested inside a comma list are not counted. Throws
+     * [IndexOutOfBoundsException] before filtering an over-depth value. Null children omitted by
+     * [skipNulls] are not visited. [Int.MAX_VALUE] is effectively unlimited.
      */
     val depth: Int = Int.MAX_VALUE,
 ) {
@@ -198,10 +206,16 @@ data class EncodeOptions(
     // The default encoder uses Kotlin's collection text for a nested comma element.
     internal fun encodeCommaElement(value: Any?, charset: Charset?, format: Format?): String =
         if (encoder == null && (value is Iterable<*> || value is Map<*, *>)) {
-            getEncoder(value.toString(), charset, format)
+            getEncoder(Encoder.commaText(value, charset ?: this.charset), charset, format)
         } else {
             getEncoder(value, charset, format)
         }
+
+    internal val customDateSerializer: DateSerializer?
+        get() = dateSerializer
+
+    internal val hasCustomEncoder: Boolean
+        get() = encoder != null
 
     /**
      * Serializes a LocalDateTime instance to a String.

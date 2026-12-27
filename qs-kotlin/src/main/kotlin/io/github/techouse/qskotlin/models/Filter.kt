@@ -17,31 +17,34 @@ sealed interface Filter
  * A filter that applies a function to each key-value pair.
  *
  * The function receives the map/list **key** (as a `String`) and its **value** (`Any?`), and
- * returns either a transformed value **or** `null` to omit the entry.
+ * returns the value to encode. Returning `null` for a non-null value does not drop the entry: it is
+ * written like any other `null` (and with `strictNullHandling = true` still emits a bare key even
+ * when `skipNulls = true`); it is omitted only when `skipNulls = true` and `strictNullHandling =
+ * false`. Return an empty map to reliably leave an entry out.
  *
  * ### Examples
  * Kotlin:
  * ```kotlin
  * val f = FunctionFilter { key, value ->
- *   if (key.startsWith("password")) null else value // drop secrets
+ *   if (key.startsWith("password")) emptyMap<String, Any?>() else value // drop secrets
  * }
  * ```
  *
  * Java:
  * ```java
  * FunctionFilter f = new FunctionFilter((k, v) ->
- *     k.startsWith("password") ? null : v);
+ *     k.startsWith("password") ? Map.of() : v);
  * ```
  */
 class FunctionFilter(
-    /** Function invoked for every key/value; return `null` to exclude the entry. */
+    /** Function invoked for every key/value; its result is encoded in place of the value. */
     val function: (String, Any?) -> Any?,
 ) : Filter {
     /**
      * Java-friendly constructor accepting a {@link java.util.function.BiFunction}.
      *
-     * The function is invoked for every `(key, value)` during encoding. Return the transformed
-     * value, or `null` to exclude that entry from the output.
+     * The function is invoked for every `(key, value)` during encoding. Return the value to encode,
+     * or an empty map to leave that entry out.
      */
     constructor(fn: BiFunction<String, Any?, Any?>) : this({ key, value -> fn.apply(key, value) })
 

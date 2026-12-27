@@ -6,7 +6,7 @@
 
 A query string encoding and decoding library for Android and Kotlin/JVM.
 
-Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.1).
+Ported from [qs](https://www.npmjs.com/package/qs) for JavaScript (aligned with `qs` v6.17.2).
 
 [![Kotlin 2.5.0](https://img.shields.io/badge/Kotlin-2.5.0-7F52FF?logo=kotlin&logoColor=white)](https://github.com/JetBrains/kotlin/releases/tag/v2.5.0)
 [![JVM 17](https://img.shields.io/badge/JVM-17-007396?logo=openjdk&logoColor=white)](https://openjdk.org/projects/jdk/17/)
@@ -781,9 +781,11 @@ QS.decode(
 // => {foo=baz, items=[a, b]}
 ```
 
-An `items[]=...` token combines with earlier values regardless of `duplicates`.
-A bare `items[]` token follows the configured duplicate policy. For example,
-`items[]=1&items[]` gives `{items=[""]}` with `Duplicates.LAST`.
+An `items[]` token combines with earlier values regardless of `duplicates`, with or without `=`. For example,
+`items[]=1&items[]` gives `{items=["1", ""]}` with every `Duplicates` value.
+
+Plain and `[]` values that share a key keep their input order: `a=1&a[]=2&a=3` gives `{a=[1, 2, 3]}`, as in Node
+`qs` `main` since commit `0ca5fa89`. Release `6.17.2` gives `[1, 3, 2]`.
 
 ### Strict merge
 
@@ -953,6 +955,11 @@ preserves every value in a numeric-keyed map, or throws `IndexOutOfBoundsExcepti
 `allowEmptyLists = true`) remain valid even when `listLimit <= 0`. List parsing is disabled only
 when `parseLists = false`; the number of top-level parameters does not change it.
 
+A custom `decoder` can return such a numeric-keyed map, for example one that an earlier `decode` produced. With
+`throwOnLimitExceeded = true`, the map is not counted against `listLimit` when it joins a single earlier value:
+`a=x&a=B` keeps every entry when the decoder returns the map for `B`, as in Node `qs`. A later `a=` or `a[]=` value
+throws (`a=B&a=x`).
+
 Separately from `listLimit`, decoding limits how many entries merging may visit when the
 input holds one container in several places (returned by a custom decoder or held by a `Map` input).
 All merging of containers then counts, not only that of the repeated one. Visiting more than 100,000
@@ -966,13 +973,15 @@ and `equals` of your own type read is not counted, nor is looking up a container
 a map. Input without a repeated container is not affected.
 
 > **Security & bracket grammar note:** Like upstream `qs`, key/value splitting prefers the first `]=`
-> delimiter over an earlier bare `=` so bracketed keys containing `=` remain addressable (for example,
-> `a=b[c]=d` decodes to `{"a=b": {"c": "d"}}`, `role=guest%5D=admin` to `{"role=guest]": "admin"}`).
+> delimiter over an earlier bare `=` when a bracket (literal or percent-encoded) opens before the first
+> `=`, or when the pair contains a literal `]=`, so bracketed keys containing `=` remain addressable (for
+> example, `a[>=]=23` decodes to `{"a": {">=": "23"}}` and `a=b[c]=d` to `{"a=b": {"c": "d"}}`, while
+> `role=guest%5D=admin` decodes to `{"role": "guest]=admin"}`).
 > When deploying `qs-kotlin` behind a proxy, WAF, or router that uses standard `URLSearchParams`
 > splitting on the first `=`, validate authorization-sensitive parameters with the same parser or
 > reject unexpected bracket syntax to avoid parser differentials.
 >
-> **Canonical index cap & structured-input compatibility notes (v6.17.1):**
+> **Canonical index cap & structured-input compatibility notes (v6.17.2):**
 > - Canonical numeric bracket, overflow, and conflict indices are capped at `9_007_199_254_740_991`
 >   (`2^53 - 1`, matching the exact lossless IEEE-754 integer domain across sibling ports). Larger
 >   digit strings remain ordinary string map keys instead of reproducing JavaScript precision-loss
@@ -1043,8 +1052,8 @@ When `comma = true`, `listLimit` controls the list-versus-map representation,
 not the total number of values retained. Flat comma results over the limit become
 numeric-keyed maps without dropping values. When duplicates combine, a later
 flat group within the limit appends its items to the existing overflow map. An
-oversized later flat group appends as one numeric-keyed map, as in
-`a=x,y&a=z,w` with `listLimit = 1`. A group assigned through `[]=` remains a
+oversized later flat group is flattened into that map too, so `a=x,y&a=z,w`
+with `listLimit = 1` decodes to `{"a": {"0": "x", "1": "y", "2": "z", "3": "w"}}`. A group assigned through `[]=` remains a
 nested list and counts as one outer element. For example, `a[]=b,c&a[]=d`
 decodes to `{"a": [["b", "c"], "d"]}`, while `a=b,c&a=d` decodes to
 `{"a": ["b", "c", "d"]}`. With
@@ -1252,6 +1261,20 @@ QS.encode(
 `null` entries instead of preserving empty slots (for example, `listOf("one", null, "two")`
 becomes `one,two`).
 
+Each item is encoded on its own and the items are joined with a literal `,`, so
+`listOf("c,d", "e")` becomes `a=c%2Cd,e` (as Node `qs` 6.17.2 does). With encoding on (the default) and an item
+encoder that escapes commas (the default encoder does; a custom `encoder` must do so itself), a comma
+inside an item stays `%2C`, and `DecodeOptions(comma = true)` splits only on the literal comma, so
+the list round-trips. With `encode = false` the item's comma stays literal (`a=c,d,e`), so it
+decodes back as three items.
+Earlier releases encoded the joined value as a whole (`a=c%2Cd%2Ce`), which decoded back to the
+single string `c,d,e`.
+
+An array is written like a list of the same items, in every list format: `Array<*>`, `IntArray`, `LongArray`,
+`ShortArray`, `FloatArray`, `DoubleArray`, `BooleanArray` and `CharArray`. A custom `encoder` is given the items; an
+array that is itself an item of a comma list reaches it as a read-only `List`. A `ByteArray` is one value, decoded as
+text. A `java.nio.file.Path` is one value too, written as its `toString()`, although it is an `Iterable`.
+
 ### Nested maps
 
 Kotlin:
@@ -1282,6 +1305,7 @@ Limit encoding depth with `EncodeOptions.depth` (default: `Int.MAX_VALUE`,
 effectively unlimited). Each top-level value starts at depth zero; each visited
 child adds one. This counts list visits for every list format, including REPEAT
 and the joined COMMA value, even when no additional key segment is visible.
+Lists, arrays, sets and maps nested inside a comma list are not counted.
 Exceeding the bound throws `IndexOutOfBoundsException` before filtering that
 value. Null children omitted by `skipNulls` are not visited.
 
@@ -1417,21 +1441,29 @@ QS.encode(Map.of("a", Map.of("b", List.of()))); // => ""
 QS.encode(Map.of("a", Map.of("b", Map.of())));  // => ""
 ```
 
-Omit `Undefined`:
+Omit `null` values:
 
 Kotlin:
 ```kotlin
-QS.encode(mapOf("a" to null, "b" to Undefined()))
+QS.encode(mapOf("a" to null))
 // => "a="
+
+QS.encode(mapOf("a" to null, "b" to "c"), EncodeOptions(skipNulls = true))
+// => "b=c"
 ```
 Java:
 ```java
 Map<String, Object> omit = new LinkedHashMap<>();
-omit.put("a", null); omit.put("b", Undefined.INSTANCE);
+omit.put("a", null); omit.put("b", "c");
 
 QS.encode(omit);
-// => "a="
+// => "a=&b=c"
+
+QS.encode(omit, EncodeOptions.builder().skipNulls(true).build());
+// => "b=c"
 ```
+
+`skipNulls = true` also leaves out empty scalar strings (where Node `qs` keeps them), while inside a `ListFormat.COMMA` list empty strings retain their slots (for example, `listOf("", "x")` encodes as `a=,x` and `listOf("")` as `a=`), and `null` items in multi-item lists also retain empty slots (`listOf(null, "b")` encodes as `a=,b`) unless `commaCompactNulls = true` is also set.
 
 Add query prefix:
 
@@ -1495,6 +1527,13 @@ QS.encode(
 
 By default, `LocalDateTime` is serialized using `toString()`.
 
+`dateSerializer` is called for `LocalDateTime` values only, not for `Instant` or other date types. If a Java
+serializer returns `null`, `toString()` is used.
+
+Neither `dateSerializer` nor a custom `encoder` should change the value being encoded. In a comma list, a serializer
+that adds to or removes from the list or set given as the value of a key can cause
+`ConcurrentModificationException`. Other changes may or may not show in the output.
+
 Kotlin:
 ```kotlin
 val date = java.time.LocalDateTime.ofInstant(java.time.Instant.ofEpochMilli(7), java.time.ZoneId.systemDefault())
@@ -1554,7 +1593,7 @@ QS.encode(
     encode = false,
     filter = FunctionFilter { prefix, value ->
       when (prefix) {
-        "b" -> Undefined()
+        "c" -> emptyMap<String, Any?>() // an empty map leaves the entry out
         "e[f]" -> (value as java.time.Instant).toEpochMilli()
         "e[g][0]" -> (value as Number).toInt() * 2
         else -> value
@@ -1562,7 +1601,7 @@ QS.encode(
     }
   )
 )
-// => "a=b&c=d&e[f]=123&e[g][0]=4"
+// => "a=b&e[f]=123&e[g][0]=4"
 
 // Filter by explicit list of keys/indices
 QS.encode(
@@ -1605,7 +1644,7 @@ eMap.put("g", List.of(2));
 input.put("e", eMap);
 
 FunctionFilter fn = FunctionFilter.from((k,v) -> switch(k) {
-    case "b" -> Undefined.INSTANCE;
+    case "c" -> Map.of(); // an empty map leaves the entry out
     case "e[f]" -> ((java.time.Instant)v).toEpochMilli();
     case "e[g][0]" -> ((Number)v).intValue()*2; 
     default -> v;
@@ -1618,7 +1657,7 @@ QS.encode(
     .filter(fn)
     .build()
 );
-// => "a=b&c=d&e[f]=123&e[g][0]=4"
+// => "a=b&e[f]=123&e[g][0]=4"
 
 // Iterable filters
 QS.encode(
@@ -1645,7 +1684,8 @@ QS.encode(
 `Format.RFC3986` (default) encodes spaces as `%20` and leaves `~` unencoded. `Format.RFC1738`
 encodes spaces as `+` and leaves `(` / `)` unencoded. `Format.WHATWG` matches browser
 `URLSearchParams` in UTF-8 (spaces as `+`, `A-Za-z0-9-._*` unencoded, `~` as `%7E`, `(` / `)` as
-`%28` / `%29`).
+`%28` / `%29`). The `~`, `(` and `)` notes are for UTF-8: with `ISO_8859_1`, every format percent-encodes all
+three.
 
 > **Source-compatibility note:** `Format` is a Kotlin enum class, so callers using an exhaustive
 > `when (format)` expression without an `else` branch must add a branch for `Format.WHATWG` when
@@ -1708,13 +1748,31 @@ QS.encode(
 
 ## Design notes
 
-- **Performance:** The implementation mirrors `qs` v6.17.1 semantics but is optimized for Kotlin/JVM. Deep parsing, merging, copying, and cycle-safe compaction are implemented iteratively.
+- **Performance:** The implementation mirrors `qs` v6.17.2 semantics but is optimized for Kotlin/JVM. Deep parsing, merging, copying, and cycle-safe compaction are implemented iteratively.
 - **Perf snapshot:** For local optimization checks, run `./gradlew :comparison:run --args perf` to print encode/decode timing and allocation snapshots.
-- **Safety:** Defaults (`depth`, `parameterLimit`, `listLimit`) help mitigate abuse in user-supplied inputs; you can loosen them when you fully trust the source. Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers without mutating the input, and uses an active-pair cycle guard on structured-input merges (an intentional post-`v6.17.1` safety exception derived from upstream commit `6b64e77`) so meeting cyclic containers terminate cleanly instead of looping until OOM.
+- **Safety:** Defaults (`depth`, `parameterLimit`, `listLimit`) help mitigate abuse in user-supplied inputs; you can loosen them when you fully trust the source. Passing a `Map` to `decode` copies caller-owned `Map` and `List` containers without mutating the input, and uses an active-pair cycle guard on structured-input merges (derived from upstream commit `6b64e77`, which Node `qs` `6.17.2` includes) so meeting cyclic containers terminate cleanly instead of looping until OOM.
+- **Custom decoder container ownership:** `decode` detaches caller-owned `Map` and `List` values returned by custom decoders through one shared `CopyState` before compaction or merging, so caller containers (including read-only and unmodifiable collections) are never mutated and flat `Map`/`List` results are returned as fresh detached copies while untouched standalone `Set`s keep their identity. A `Map` or `List` instance that the decoder returns for several tokens is copied once per decode: every place that holds it holds the same copy, so a later merge into one of them (for example `a=S&b=S&a[x]=T` when `S` is a `Map`) shows in all. Combining it with other values gives that key a new outer container, whose contents are still the shared copies: a key that already holds a value (`a[x]=T&a=S&b=S`), a merge that turns a shared `List` into a map (`a=S&b=S&a[x]=T`), paired plain and `[]` spellings (`a=S&b=S&a[]=T`), and a repeated key (`a=S&b=S&a=t`, where `t` appears only in `res["a"]`). Callers requiring independently mutable results per token should return fresh containers from their decoder callback.
 - **Iterable maps:** Implement `io.github.techouse.qskotlin.models.IterableValuesMap` when map iteration is the values view. Structured decoding expands the detached copy's values after in-place updates and tracked map widenings. When a merge converts the iterable to a numbered map, other aliases keep the original detached values. Other iterable maps use their own iterator.
-- **Intentional JVM divergences from JS `qs` v6.17.1:**
+- **Intentional JVM divergences from JS `qs` v6.17.2:**
   - Canonical numeric bracket/overflow/conflict indices are capped at `2^53 - 1` (`9_007_199_254_740_991`); larger numeric-looking keys remain ordinary string keys rather than suffering JS IEEE-754 precision-loss overwrites.
-  - Out-of-range HTML numeric entities (`> 0x10FFFF`) and non-ASCII digits remain literal using bounded ASCII decimal parsing.
+  - **A list's logical size is capped at `Int.MAX_VALUE` (`2_147_483_647`).** A JVM `List` cannot hold or index more elements. JavaScript arrays allow lengths up to `2^32 - 1`.
+    - **When it applies:** any merge whose resulting list would need a logical size (highest index + 1, holes included) above `Int.MAX_VALUE`. This covers appending after the highest index (a scalar, or colliding list entries, merged in from a later key that names the same list, such as `[a]`) and shifting entries one place to put a scalar first. Writing index `2_147_483_646` directly with bracket notation requires `listLimit = Int.MAX_VALUE`. Merges, however, check `listLimit` against the number of defined elements, so a sparse list can reach the cap with a smaller limit.
+    - **Kotlin:** the list is promoted to an overflow map that keeps the defined entries at their list positions, and the value that no longer fits goes to key `"2147483647"`. With `throwOnLimitExceeded = true`, decoding throws `IndexOutOfBoundsException` with the list-limit message for the configured `listLimit` (for example "List limit exceeded. Only 2147483647 elements allowed in a list."), even though only a few elements are defined.
+    - **Node `qs` v6.17.2:** keeps a JavaScript array and compacts it. Its limit checks count defined elements, so the examples below do not throw in strict mode either.
+    - **Examples (Node → Kotlin):**
+      - `a=x&a[2147483646]=y`, `listLimit = Int.MAX_VALUE`: `["x", "y"]` → `{"0": "x", "2147483647": "y"}`. The scalar is put first, which shifts `y` past the cap.
+      - `a[0]=p&a[2147483646]=x&a=L`, with a decoder that maps `L` to `["y"]` and `listLimit = Int.MAX_VALUE`: `["p", "x", "y"]` → `{"0": "p", "2147483646": "x", "2147483647": "y"}`. One index lower (`a[2147483645]`), both return `["p", "x", "y"]`.
+      - `a[2147483645]=x&a=y&[a]=z`, `listLimit = 2_147_483_646`: `["x", "y", "z"]` → `{"2147483645": "x", "2147483646": "y", "2147483647": "z"}`.
+    - **Rationale:** Kotlin never materialises or indexes a list past what the JVM can address. The overflow map keeps the result lossless and bounded instead of overflowing `Int` index arithmetic.
+  - `Undefined` is an internal marker that Kotlin code cannot name, but a custom decoder written in Java can return it (`Undefined.Companion.invoke()`). With a decoder that does so for the text `U`:
+    - The entry is left out: `a=U&b=1` gives `{"b": "1"}`, where Node `qs` keeps `a` with the value `undefined`.
+    - It still takes its list index while merging: with `listLimit = Int.MAX_VALUE`, `a=t&a[2147483646]=U` gives the overflow map `{"0": "t"}`, where Node `qs` gives `["t"]`.
+  - `DecodeOptions(decodeDotInKeys = true, allowDots = false)` is rejected.
+  - JavaScript prototype names such as `toString`, `constructor` and `__proto__` are ordinary keys.
+  - A map, or a list or array nested in a list, inside a `ListFormat.COMMA` value is written as its Kotlin text (`{b=1}`, `[1, 2]`).
+  - The same holds for a nested `Set` or other `Collection` that is not a `List`. A nested `Iterable` that is not a `Collection` is written as its `toString()` (`1..3` for a range, a class name and hash for most lazy ones). Dates inside a nested map, set or such iterable are not passed to `dateSerializer`.
+  - A list that contains itself is written in a `ListFormat.COMMA` value with `(this Collection)` where it repeats: a list of `"x"` and itself gives `a=x,[x, (this Collection)]` with `encode = false`, where Node `qs` writes `a=x,x,`. A custom `encoder` is given the list itself, or a copy with its dates serialized if it holds a date (for an array, a read-only `List` of its items or such a copy). The other list formats throw `IndexOutOfBoundsException`, as Node `qs` throws.
+  - A `Set` or other `Iterable` given as the value of a key is written like a list, except a `java.nio.file.Path`; Node `qs` writes nothing for a `Set` there. A `Sequence` or a Java `Stream` is not an `Iterable` and is written as its `toString()`.
   - Arbitrary custom `AbstractMap` subclasses without comparator/identity introspection normalize to `LinkedHashMap` during copy/merge (while `IdentityHashMap`, `SortedMap`/`TreeMap`, and colliding-key maps are preserved).
 - **Interop:** Exposes knobs similar to `qs` (filters, sorters, custom encoders/decoders) to make migrations straightforward.
 

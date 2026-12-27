@@ -15,7 +15,6 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
-import io.kotest.matchers.string.shouldMatch
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.StandardCharsets
@@ -60,7 +59,7 @@ class EncodeSpec :
                         mapOf("a" to listOf("b", "c")),
                         EncodeOptions(listFormat = ListFormat.COMMA, commaRoundTrip = null),
                     )
-                result3 shouldBe "a=b%2Cc"
+                result3 shouldBe "a=b,c"
             }
 
             it("Default DateTime serialization") {
@@ -295,7 +294,7 @@ class EncodeSpec :
                             ListFormat.INDICES to "a%5B0%5D=x&a%5B1%5D=y",
                             ListFormat.BRACKETS to "a%5B%5D=x&a%5B%5D=y",
                             ListFormat.REPEAT to "a=x&a=y",
-                            ListFormat.COMMA to "a=x%2Cy",
+                            ListFormat.COMMA to "a=x,y",
                         )
                     for ((format, output) in expected) {
                         val input = mapOf("a" to listOf("x", "y"))
@@ -502,12 +501,12 @@ class EncodeSpec :
                 encode(
                     mapOf("a" to listOf("b", "c", "d")),
                     EncodeOptions(listFormat = ListFormat.COMMA),
-                ) shouldBe "a=b%2Cc%2Cd"
+                ) shouldBe "a=b,c,d"
 
                 encode(
                     mapOf("a" to listOf("b", "c", "d")),
                     EncodeOptions(listFormat = ListFormat.COMMA, commaRoundTrip = true),
-                ) shouldBe "a=b%2Cc%2Cd"
+                ) shouldBe "a=b,c,d"
 
                 encode(mapOf("a" to listOf("b", "c", "d"))) shouldBe
                     "a%5B0%5D=b&a%5B1%5D=c&a%5B2%5D=d"
@@ -644,7 +643,7 @@ class EncodeSpec :
                     encode(
                         mapOf("a" to listOf("c,d", "e")),
                         EncodeOptions(listFormat = ListFormat.COMMA),
-                    ) shouldBe "a=c%2Cd%2Ce"
+                    ) shouldBe "a=c%2Cd,e"
 
                     encode(
                         mapOf("a" to listOf("c,d", "e")),
@@ -658,7 +657,7 @@ class EncodeSpec :
                     encode(
                         mapOf("a" to listOf("c,d", "e")),
                         EncodeOptions(listFormat = ListFormat.COMMA, commaRoundTrip = true),
-                    ) shouldBe "a=c%2Cd%2Ce"
+                    ) shouldBe "a=c%2Cd,e"
                 }
             }
 
@@ -757,7 +756,7 @@ class EncodeSpec :
                         encodeValuesOnly = false,
                         listFormat = ListFormat.COMMA,
                     ),
-                ) shouldBe "a=%2C%2C%2Cc%2Cd%25"
+                ) shouldBe "a=%2C,,c%2Cd%25"
 
                 encode(
                     mapOf("a" to listOf(",", "", "c,d%")),
@@ -2063,7 +2062,7 @@ class EncodeSpec :
 
                     val opts = EncodeOptions(listFormat = ListFormat.COMMA)
                     val joined = "${a},${b}"
-                    val expected = "a=${Utils.encode(joined)}"
+                    val expected = "a=${Utils.encode(a.toString())},${Utils.encode(b.toString())}"
 
                     encode(mapOf("a" to listOf(a, b)), opts) shouldBe expected
                 }
@@ -2210,10 +2209,11 @@ class EncodeSpec :
                             encoder = jEnc::apply,
                         ),
                     )
-                out shouldBe "XL=XA,B"
-                calls shouldHaveSize 2 // key then joined value
-                calls[0] shouldBe "l"
-                calls[1] shouldBe "a,b"
+                out shouldBe "XL=XA,XB"
+                calls shouldHaveSize 3 // one call per element, then the key (qs 6.17.2)
+                calls[0] shouldBe "a"
+                calls[1] shouldBe "b"
+                calls[2] shouldBe "l"
             }
 
             it("IterableFilter includes missing key triggers undefined path and skips it") {
@@ -2318,7 +2318,7 @@ class EncodeSpec :
                         mapOf("arr" to arr),
                         EncodeOptions(encode = false, listFormat = ListFormat.INDICES),
                     )
-                out shouldMatch Regex("""^arr=\Q[Ljava.lang.String;\E@.+""")
+                out shouldBe "arr[0]=x&arr[1]=y"
             }
 
             it("array branch with out-of-range index triggers valueUndefined skip") {
@@ -2332,7 +2332,7 @@ class EncodeSpec :
                             filter = IterableFilter(listOf("arr", 0, 5)),
                         ),
                     )
-                out shouldMatch Regex("""^arr=\Q[Ljava.lang.String;\E@.+""")
+                out shouldBe "arr[0]=x"
             }
         }
 
@@ -2369,7 +2369,7 @@ class EncodeSpec :
             out shouldBe Sentinel.CHARSET.toString() + ";a=1;b=2"
         }
 
-        it("adds ISO-8859-1 charset sentinel and omits delimiter when no other pairs") {
+        it("writes no ISO-8859-1 charset sentinel when no other pairs are written") {
             val out =
                 encode(
                     mapOf("a" to null),
@@ -2380,10 +2380,10 @@ class EncodeSpec :
                     ),
                 )
 
-            out shouldBe Sentinel.ISO.toString()
+            out shouldBe ""
         }
 
-        it("omits sentinel delimiter when emitted fragments are text-empty") {
+        it("writes no sentinel when emitted fragments are text-empty") {
             val out =
                 encode(
                     mapOf("" to null),
@@ -2394,7 +2394,31 @@ class EncodeSpec :
                     ),
                 )
 
-            out shouldBe Sentinel.CHARSET.toString()
+            out shouldBe ""
+        }
+
+        it("writes no sentinel and no query prefix when a filter selects nothing") {
+            val input = mapOf("a" to "b")
+            for (charset in listOf(StandardCharsets.UTF_8, StandardCharsets.ISO_8859_1)) {
+                encode(
+                    input,
+                    EncodeOptions(
+                        charsetSentinel = true,
+                        charset = charset,
+                        filter = IterableFilter(emptyList<Any?>()),
+                    ),
+                ) shouldBe ""
+                encode(
+                    input,
+                    EncodeOptions(
+                        charsetSentinel = true,
+                        charset = charset,
+                        addQueryPrefix = true,
+                        filter = IterableFilter(listOf("z")),
+                    ),
+                ) shouldBe ""
+            }
+            encode(input, EncodeOptions(charsetSentinel = true)) shouldBe "utf8=%E2%9C%93&a=b"
         }
 
         it("prepends query prefix when addQueryPrefix is true") {
@@ -2477,7 +2501,7 @@ class EncodeSpec :
             it("preserves empty slots when encoding an entire comma value") {
                 val input = mapOf("a" to listOf("first", Undefined(), "last"))
                 val comma = EncodeOptions(listFormat = ListFormat.COMMA)
-                encode(input, comma) shouldBe "a=first%2C%2Clast"
+                encode(input, comma) shouldBe "a=first,,last"
                 encode(input, comma.copy(encode = false)) shouldBe "a=first,,last"
             }
 
@@ -2534,7 +2558,7 @@ class EncodeSpec :
                 encode(
                     mapOf("a" to listOf("b", "c")),
                     EncodeOptions(listFormat = ListFormat.COMMA),
-                ) shouldBe "a=b%2Cc"
+                ) shouldBe "a=b,c"
             }
 
             it("preserves structural separator dots with encodeDotInKeys at depth >= 3") {
@@ -2606,6 +2630,23 @@ class EncodeSpec :
                 ) shouldBe "a%5Bb%5D[]"
             }
 
+            it("encodes parentheses in ISO-8859-1 mode in every format") {
+                for (format in Format.entries) {
+                    encode(
+                        mapOf("a" to "(x) y"),
+                        EncodeOptions(charset = StandardCharsets.ISO_8859_1, format = format),
+                    ) shouldBe if (format == Format.RFC3986) "a=%28x%29%20y" else "a=%28x%29+y"
+                }
+            }
+
+            it("writes one numeric entity per code point in ISO-8859-1 mode") {
+                val iso = EncodeOptions(charset = StandardCharsets.ISO_8859_1)
+                encode(mapOf("a" to "😀"), iso) shouldBe "a=%26%23128512%3B"
+                encode(mapOf("a" to "\uD83D"), iso) shouldBe "a=%26%2365533%3B"
+                encode(mapOf("a" to "\uDE00"), iso) shouldBe "a=%26%2365533%3B"
+                encode(mapOf("a" to "☺é"), iso) shouldBe "a=%26%239786%3B%E9"
+            }
+
             it("supports Format.WHATWG in UTF-8 and ISO-8859-1") {
                 val sample = "*~()@/_ +é😀"
                 encode(mapOf("a" to sample), EncodeOptions(format = Format.WHATWG)) shouldBe
@@ -2613,7 +2654,7 @@ class EncodeSpec :
                 encode(
                     mapOf("a" to sample),
                     EncodeOptions(format = Format.WHATWG, charset = StandardCharsets.ISO_8859_1),
-                ) shouldBe "a=*%7E%28%29@/_+%2B%E9%26%2355357%3B%26%2356832%3B"
+                ) shouldBe "a=*%7E%28%29@/_+%2B%E9%26%23128512%3B"
                 encode(
                     mapOf("a b" to "c~d*(e)"),
                     EncodeOptions(format = Format.WHATWG),

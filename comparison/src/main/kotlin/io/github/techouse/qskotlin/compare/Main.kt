@@ -11,6 +11,11 @@ fun main(args: Array<String>) {
         return
     }
 
+    if (args.firstOrNull() == "scaling") {
+        runScalingBenchmark(args.drop(1))
+        return
+    }
+
     val json = Json { ignoreUnknownKeys = true }
     val cases = json.parseToJsonElement(resourceText("/comparison/test_cases.json")).jsonArray
 

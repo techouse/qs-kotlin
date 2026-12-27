@@ -5,17 +5,22 @@ package io.github.techouse.qskotlin
 
 import io.github.techouse.qskotlin.enums.ListFormat
 import io.github.techouse.qskotlin.enums.Sentinel
+import io.github.techouse.qskotlin.internal.ArrayView
 import io.github.techouse.qskotlin.internal.Decoder
 import io.github.techouse.qskotlin.internal.Encoder
 import io.github.techouse.qskotlin.internal.JsNumber
-import io.github.techouse.qskotlin.internal.MergeBudget
+import io.github.techouse.qskotlin.internal.SparseList
 import io.github.techouse.qskotlin.internal.Utils
+import io.github.techouse.qskotlin.internal.isPath
 import io.github.techouse.qskotlin.models.DecodeOptions
 import io.github.techouse.qskotlin.models.EncodeOptions
 import io.github.techouse.qskotlin.models.FunctionFilter
 import io.github.techouse.qskotlin.models.IterableFilter
+import io.github.techouse.qskotlin.models.Undefined
 import io.github.techouse.qskotlin.models.ValueEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Collections
+import java.util.IdentityHashMap
 
 private fun hasStructuredSyntax(key: String, allowDots: Boolean): Boolean =
     when {
@@ -59,31 +64,55 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     }
 
     val decodeFromString = input is String
-    // Only these inputs can hold a container twice.
-    val budget =
-        if (!decodeFromString || options.hasCustomDecoder) MergeBudget(!decodeFromString) else null
-    val copyState: Utils.CopyState? =
-        if (!decodeFromString) Utils.CopyState(budget = budget) else null
+
+    // Only input or a custom decoder can put one container in several places.
+    val budget = if (input is Map<*, *> || options.hasCustomDecoder) Utils.MergeBudget() else null
 
     val tempObj: MutableMap<String, Any?>? =
         if (input is String) Decoder.parseQueryStringValues(input, options, budget) else null
+    // Callback values can be borrowed containers, including cyclic graphs and results of
+    // previous decodes. Give their merges the same ownership and cycle tracking as Map input.
+    var holdsContainer = false
+    var holdsUndefined = false
+    if (tempObj != null) {
+        for (value in tempObj.values) {
+            if (value is String) continue
+            if (value is Map<*, *> || value is Iterable<*>) holdsContainer = true
+            else if (value is Undefined) holdsUndefined = true
+        }
+    }
+    val copyState =
+        if (tempObj == null || holdsContainer) Utils.CopyState(budget = budget) else null
+    if (decodeFromString && tempObj != null && options.hasCustomDecoder && copyState != null) {
+        // Detach custom-decoder Maps and Lists together through one CopyState before either
+        // compaction or merging, preserving aliases, cycles, metadata, and untouched Sets.
+        for (entry in tempObj.entries) {
+            val value = entry.value
+            if (value is Map<*, *> || value is List<*>) {
+                val copy = Utils.copyInputValue(value, copyState)
+                if (copy != null && budget?.isBuilt(value) == true) budget.rememberBuilt(copy)
+                entry.setValue(copy)
+            }
+        }
+    }
     val structuredEntries: List<Pair<String, Any?>>? =
         if (input is Map<*, *>) Utils.copyTopLevelInputEntries(input, copyState!!) else null
-
-    // Nothing needs counting while merging if no container can be in two places.
-    val merging = budget?.takeIf { it.mayShare }
-    copyState?.budget = merging
-    if (options.comma) merging?.commaInput = structuredEntries
+    // The items `comma` splits a value of map input into are input too.
+    if (options.comma) budget?.commaInput = structuredEntries
 
     if (decodeFromString && tempObj?.isNotEmpty() == true) {
         val allowDots = options.getAllowDots
         val hasAnyStructuredSyntax = tempObj.keys.any { key -> hasStructuredSyntax(key, allowDots) }
         if (!hasAnyStructuredSyntax) {
-            return Utils.compact(tempObj, options.allowSparseLists)
+            // Compaction removes `Undefined` and rewrites containers; a map with neither is done.
+            return if (copyState == null && !holdsUndefined) tempObj
+            else Utils.compact(tempObj, options.allowSparseLists, copyState)
         }
     }
 
     var obj = mutableMapOf<String, Any?>()
+    // Containers this decode created, which merging may update in place instead of copying again.
+    val owned: MutableSet<Any> = Collections.newSetFromMap(IdentityHashMap())
 
     val hasEntries =
         if (decodeFromString) tempObj?.isNotEmpty() == true
@@ -92,24 +121,82 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
     if (hasEntries) {
         val structuredRoots =
             if (decodeFromString) {
-                fun leadingStructuredRoot(key: String): String {
+                val entries = tempObj!!
+                val scannedContainers: MutableSet<Any> =
+                    Collections.newSetFromMap(IdentityHashMap())
+                // Highest list length an all-empty `[]` chain may spread over slots 0 until n.
+                var maxDenseEmptyListLen = 0
+
+                fun decodeDots(segment: String): String =
+                    if (options.getDecodeDotInKeys && segment.contains("%2E", ignoreCase = true))
+                        segment.replace("%2E", ".", ignoreCase = true)
+                    else segment
+
+                fun MutableSet<String>.addLeadingStructuredRoots(key: String) {
+                    // Depth errors must surface from parseKeys in input order, not from here.
                     val segments =
                         Decoder.splitKeyIntoSegments(
                             originalKey = key,
                             allowDots = options.getAllowDots,
                             maxDepth = options.depth,
-                            strictDepth = options.strictDepth,
+                            strictDepth = false,
                         )
-                    val first = segments.firstOrNull() ?: return key
-                    if (!first.startsWith('[')) return first
+                    val first =
+                        segments.firstOrNull()
+                            ?: run {
+                                add(key)
+                                return
+                            }
+                    if (!first.startsWith('[')) {
+                        add(first)
+                        return
+                    }
+                    if (first != "[]") {
+                        add(decodeDots(Decoder.stripWrappingBrackets(first)).ifEmpty { "0" })
+                        return
+                    }
+                    // Without list parsing, `[]` is the object key "0".
+                    if (!options.parseLists) {
+                        add("0")
+                        return
+                    }
 
-                    val cleanRoot = Decoder.stripWrappingBrackets(first)
-                    // `[]` parses as a top-level list, which merges through index "0".
-                    return cleanRoot.ifEmpty { "0" }
+                    var m = 0
+                    while (m < segments.size && segments[m] == "[]") m++
+                    if (m < segments.size) {
+                        // `[][n]...` merges into root slot n; anything else into slot "0".
+                        val next = segments[m]
+                        val decodedNext = decodeDots(Decoder.stripWrappingBrackets(next))
+                        val isBracketedNumeric =
+                            Utils.parseCanonicalIndex(decodedNext) != null && next != decodedNext
+                        add(if (isBracketedNumeric) decodedNext else "0")
+                        return
+                    }
+
+                    // An all-empty chain spreads its (combined) value over root slots.
+                    val value = entries[key]
+                    when {
+                        options.allowEmptyLists &&
+                            (value == "" || (options.strictNullHandling && value == null)) -> Unit
+                        value is Map<*, *> && Utils.isOverflow(value) ->
+                            if (scannedContainers.add(value)) {
+                                for (k in value.keys) {
+                                    if (k is String && Utils.parseCanonicalIndex(k) != null) add(k)
+                                }
+                            }
+                        value is SparseList ->
+                            if (scannedContainers.add(value)) {
+                                for (index in value.definedIndices()) add(index.toString())
+                            }
+                        value is List<*> ->
+                            maxDenseEmptyListLen = maxOf(maxDenseEmptyListLen, value.size)
+                        // Scalars, plain Maps and other Iterables (never iterated) fill slot "0".
+                        else -> maxDenseEmptyListLen = maxOf(maxDenseEmptyListLen, 1)
+                    }
                 }
 
                 buildSet {
-                    for (key in tempObj!!.keys) {
+                    for (key in entries.keys) {
                         val bracketIndex = key.indexOf('[').takeIf { it >= 0 } ?: Int.MAX_VALUE
                         val hasPercent = key.indexOf('%') >= 0
                         val dotIndex =
@@ -131,10 +218,16 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
                         val splitAt = minOf(bracketIndex, dotIndex, encodedDotIndex)
                         if (splitAt != Int.MAX_VALUE) {
                             if (splitAt == 0) {
-                                add(leadingStructuredRoot(key))
+                                addLeadingStructuredRoots(key)
                             } else {
                                 add(key.substring(0, splitAt))
                             }
+                        }
+                    }
+                    if (maxDenseEmptyListLen > 0) {
+                        for (key in entries.keys) {
+                            val index = Utils.parseCanonicalIndex(key) ?: continue
+                            if (index < maxDenseEmptyListLen) add(key)
                         }
                     }
                 }
@@ -146,36 +239,56 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
             if (decodeFromString) {
                 val hasStructuredKeySyntax = hasStructuredSyntax(key, options.getAllowDots)
 
-                if (!hasStructuredKeySyntax && key !in structuredRoots) {
+                if (!hasStructuredKeySyntax && key !in structuredRoots && key !in obj) {
                     obj[key] = value
                     return
                 }
             }
 
+            // An empty key adds nothing. (Its `null` must not be merged as a value.)
             val parsed =
-                Decoder.parseKeys(key, value, options, decodeFromString, copyState, merging)
+                Decoder.parseKeys(key, value, options, decodeFromString, copyState) ?: return
 
-            if (obj.isEmpty() && parsed is MutableMap<*, *>) {
+            // A leading [index] beyond the limit is an overflow list fragment. Merge it
+            // into the root object so later root collisions combine by key instead of
+            // appending to that fragment as though the entire query were a list.
+            if (obj.isEmpty() && parsed is MutableMap<*, *> && !Utils.isOverflow(parsed)) {
                 @Suppress("UNCHECKED_CAST")
                 obj = parsed as MutableMap<String, Any?>
+                owned.add(obj)
                 return
             }
 
-            // Structured-input active-pair cycle guard (post-v6.17.1 safety exception from
-            // 6b64e77, Decision D6); disabled (null) on query-string decodes.
-            val activePairs = if (!decodeFromString) HashSet<Utils.MergePairKey>() else null
+            val activePairs = if (copyState != null) HashSet<Utils.MergePairKey>() else null
             @Suppress("UNCHECKED_CAST")
             obj =
-                Utils.merge(obj, parsed, options, copyState, activePairs, merging)
+                Utils.merge(obj, parsed, options, copyState, activePairs, owned)
                     as MutableMap<String, Any?>
         }
 
         if (decodeFromString) {
-            for ((key, value) in tempObj!!) {
-                processEntry(key, value)
+            // JavaScript visits array-index property names in ascending order before bracket
+            // and dot keys. Move only the plain names that collide with a structured root
+            // (canonical indices are always plain). Preserve Kotlin order for unrelated keys.
+            val entries = tempObj!!
+            val first =
+                entries.keys
+                    .mapNotNull { key ->
+                        val index = Utils.parseCanonicalIndex(key)
+                        if (index != null && index < 4_294_967_295L && key in structuredRoots) {
+                            index to key
+                        } else {
+                            null
+                        }
+                    }
+                    .sortedBy { it.first }
+                    .mapTo(LinkedHashSet()) { it.second }
+            for (key in first) processEntry(key, entries[key])
+            for ([key, value] in entries) {
+                if (key !in first) processEntry(key, value)
             }
         } else {
-            for ((key, value) in structuredEntries!!) {
+            for ([key, value] in structuredEntries!!) {
                 processEntry(key, value)
             }
         }
@@ -185,7 +298,10 @@ fun decode(input: Any?, options: DecodeOptions? = null): Map<String, Any?> {
 }
 
 /**
- * Encode a [Map] or [Iterable] into a query string.
+ * Encode a [Map], [Iterable] or array into a query string.
+ *
+ * Arrays are written like lists. A [ByteArray] is one value, its bytes decoded as text. A
+ * [java.nio.file.Path] is one value too, written as its `toString()` although it is an [Iterable].
  *
  * @param data [Any?] the data to encode
  * @param options [EncodeOptions] optional encoder settings
@@ -198,13 +314,15 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
 
     if (data == null) return ""
 
+    // An array is read like a List. A Path, although Iterable, is a single value like any other.
+    val root: Any = ArrayView.of(data) ?: data
     var obj: Map<String, Any?> =
-        when (data) {
-            is Map<*, *> -> data.mapKeys { JsNumber.toJsString(it.key) }
-            is Iterable<*> ->
+        when {
+            root is Map<*, *> -> root.mapKeys { JsNumber.toJsString(it.key) }
+            root is Iterable<*> && !isPath(root) ->
                 buildMap {
                     var i = 0
-                    for (v in data) put((i++).toString(), v)
+                    for (v in root) put((i++).toString(), v)
                 }
 
             else -> emptyMap()
@@ -262,8 +380,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     val valueEncoder: ValueEncoder? =
         when {
             !options.encode -> null
-            options.getListFormat == ListFormat.COMMA && options.encodeValuesOnly ->
-                options::encodeCommaElement
+            options.getListFormat == ListFormat.COMMA -> options::encodeCommaElement
             else -> options::getEncoder
         }
 
@@ -292,7 +409,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
                 skipNulls = options.skipNulls,
                 encodeDotInKeys = options.encodeDotInKeys,
                 encoder = valueEncoder,
-                serializeDate = { date -> options.getDateSerializer(date) },
+                serializeDate = options.customDateSerializer,
                 filter = effectiveFilter,
                 sort = options.sort,
                 allowDots = options.getAllowDots,
@@ -302,6 +419,7 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
                 charset = options.charset,
                 addQueryPrefix = options.addQueryPrefix,
                 depth = options.depth,
+                hasCustomEncoder = options.hasCustomEncoder,
             )
 
         when (encoded) {
@@ -315,6 +433,9 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
     }
 
     val payloadHasText = payload.isNotEmpty()
+    // Nothing was serialized, so there is no prefix and no sentinel either (as in Node qs).
+    if (!payloadHasText) return ""
+
     val out: StringBuilder = StringBuilder()
 
     if (options.addQueryPrefix) {
@@ -328,12 +449,10 @@ fun encode(data: Any?, options: EncodeOptions? = null): String {
             // encodeURIComponent('✓')
             StandardCharsets.UTF_8 -> out.append(Sentinel.CHARSET)
         }
-        if (payloadHasText) out.append(options.delimiter.value)
+        out.append(options.delimiter.value)
     }
 
-    if (payloadHasText) {
-        out.append(payload)
-    }
+    out.append(payload)
 
     return out.toString()
 }

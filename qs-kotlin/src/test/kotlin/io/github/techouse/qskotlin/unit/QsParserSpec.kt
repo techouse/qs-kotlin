@@ -151,8 +151,8 @@ class QsParserSpec :
 
                 decode("a=2&[a]=1", options) shouldBe mapOf("a" to listOf("2", "1"))
 
-                decode("[0]=x&0=y", options) shouldBe mapOf("0" to listOf("x", "y"))
-                decode("[]=x&0=y", options) shouldBe mapOf("0" to listOf("x", "y"))
+                decode("[0]=x&0=y", options) shouldBe mapOf("0" to listOf("y", "x"))
+                decode("[]=x&0=y", options) shouldBe mapOf("0" to listOf("y", "x"))
 
                 decode(".a=x&a=y", DecodeOptions(allowDots = true)) shouldBe
                     mapOf("a" to listOf("x", "y"))
@@ -813,7 +813,7 @@ class QsParserSpec :
                     "a%5B0%5D=b&a%5B1%5D=c&a%5B2%5D=d"
                 encode(data, EncodeOptions(listFormat = ListFormat.BRACKETS)) shouldBe
                     "a%5B%5D=b&a%5B%5D=c&a%5B%5D=d"
-                encode(data, EncodeOptions(listFormat = ListFormat.COMMA)) shouldBe "a=b%2Cc%2Cd"
+                encode(data, EncodeOptions(listFormat = ListFormat.COMMA)) shouldBe "a=b,c,d"
                 encode(data) shouldBe "a%5B0%5D=b&a%5B1%5D=c&a%5B2%5D=d"
             }
 
@@ -870,7 +870,7 @@ class QsParserSpec :
             it("should handle array with multiple items containing commas") {
                 val value = mapOf("a" to listOf("c,d", "e"))
 
-                encode(value, EncodeOptions(listFormat = ListFormat.COMMA)) shouldBe "a=c%2Cd%2Ce"
+                encode(value, EncodeOptions(listFormat = ListFormat.COMMA)) shouldBe "a=c%2Cd,e"
                 encode(
                     value,
                     EncodeOptions(listFormat = ListFormat.COMMA, encodeValuesOnly = true),
@@ -938,7 +938,7 @@ class QsParserSpec :
                 encode(
                     value,
                     EncodeOptions(encodeValuesOnly = false, listFormat = ListFormat.COMMA),
-                ) shouldBe "a=%2C%2C%2Cc%2Cd%25"
+                ) shouldBe "a=%2C,,c%2Cd%25"
                 encode(
                     value,
                     EncodeOptions(encodeValuesOnly = false, listFormat = ListFormat.REPEAT),
