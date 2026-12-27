@@ -294,9 +294,9 @@ internal object Utils {
             LinkedHashSet::class.java,
             HashMap::class.java,
             LinkedHashMap::class.java,
-            java.util.TreeMap::class.java,
+            TreeMap::class.java,
             IdentityHashMap::class.java,
-            java.util.concurrent.ConcurrentHashMap::class.java,
+            ConcurrentHashMap::class.java,
             java.util.Arrays.asList(Unit).javaClass,
             Collections.emptyList<Any?>().javaClass,
             Collections.emptySet<Any?>().javaClass,
@@ -2907,15 +2907,12 @@ internal object Utils {
                                     currentTarget is SingleSlotList ||
                                         currentSource is SingleSlotList ||
                                         currentSource is SparseList ->
-                                        SparseList(
-                                                isConflict = currentTarget is ConflictList,
-                                            )
-                                            .apply {
-                                                currentTarget.forEachDefined(::write)
-                                                if (currentTarget.size > size) {
-                                                    extendLength(currentTarget.size)
-                                                }
+                                        SparseList().apply {
+                                            currentTarget.forEachDefined(::write)
+                                            if (currentTarget.size > size) {
+                                                extendLength(currentTarget.size)
                                             }
+                                        }
                                     else -> ArrayList(currentTarget)
                                 }
                             owned?.add(list)
@@ -3978,7 +3975,6 @@ internal object Utils {
                             copyState.widenedReplacements[oldList] = sparse
                             onListPromoted(oldList, sparse)
                         }
-                        targetList = sparse
                         frame.targetList = sparse
                         sparse.write(idx, item)
                         continue
@@ -5141,7 +5137,7 @@ internal object Utils {
     private const val MAX_UNICODE_CODE_POINT = 0x10FFFF
     private const val REPLACEMENT_CHARACTER = '\uFFFD'
 
-    /** A decimal numeric entity at [start] (`&#digits;`): its bounded value and the end index. */
+    /** A decimal numeric entity (`&#digits;`): its bounded value and the end index. */
     private class NumericEntity(val value: Int, val end: Int)
 
     /**

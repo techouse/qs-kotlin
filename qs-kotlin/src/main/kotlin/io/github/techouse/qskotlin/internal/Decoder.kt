@@ -166,16 +166,6 @@ internal object Decoder {
         return decoded
     }
 
-    /**
-     * Parses a query string into a map of key-value pairs, handling various options for decoding.
-     * Percent-encoded brackets (`%5B`, `%5D`) are normalized to literal brackets before splitting.
-     *
-     * @param str The query string to parse.
-     * @param options The decoding options that affect how the string is parsed.
-     * @return A mutable map containing the parsed key-value pairs.
-     * @throws IndexOutOfBoundsException if the parameter limit is exceeded and
-     *   `throwOnLimitExceeded` is true.
-     */
     private class KeyTreeNode {
         var ends: Int = 0
         var passes: Int = 0
@@ -350,6 +340,16 @@ internal object Decoder {
         }
     }
 
+    /**
+     * Parses a query string into a map of key-value pairs, handling various options for decoding.
+     * Percent-encoded brackets (`%5B`, `%5D`) are normalized to literal brackets before splitting.
+     *
+     * @param str The query string to parse.
+     * @param options The decoding options that affect how the string is parsed.
+     * @return A mutable map containing the parsed key-value pairs.
+     * @throws IndexOutOfBoundsException if the parameter limit is exceeded and
+     *   `throwOnLimitExceeded` is true.
+     */
     internal fun parseQueryStringValues(
         str: String,
         options: DecodeOptions = DecodeOptions(),
