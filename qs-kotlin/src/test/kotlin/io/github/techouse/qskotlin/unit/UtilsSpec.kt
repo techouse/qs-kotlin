@@ -1,6 +1,5 @@
 package io.github.techouse.qskotlin.unit
 
-import io.github.techouse.qskotlin.decode
 import io.github.techouse.qskotlin.enums.Format
 import io.github.techouse.qskotlin.fixtures.DummyEnum
 import io.github.techouse.qskotlin.internal.Utils

@@ -21,10 +21,6 @@ internal object Utils {
     internal typealias WeakIdentityTable<V> =
         io.github.techouse.qskotlin.internal.WeakIdentityTable<V>
 
-    internal typealias OverflowMeta = io.github.techouse.qskotlin.internal.OverflowMeta
-
-    internal typealias ConflictMeta = io.github.techouse.qskotlin.internal.ConflictMeta
-
     internal typealias HybridIdentityMap = io.github.techouse.qskotlin.internal.HybridIdentityMap
 
     internal typealias OverflowMap = io.github.techouse.qskotlin.internal.OverflowMap
@@ -37,8 +33,6 @@ internal object Utils {
 
     internal typealias CopyState = io.github.techouse.qskotlin.internal.CopyState
 
-    internal typealias CopyTask = io.github.techouse.qskotlin.internal.CopyTask
-
     internal typealias MergePairKey = io.github.techouse.qskotlin.internal.MergePairKey
 
     internal fun parseCanonicalIndex(key: Any?): Long? =
@@ -47,20 +41,8 @@ internal object Utils {
     internal fun parseGeneratedIndex(key: Any?, maxDigits: Int): Long? =
         io.github.techouse.qskotlin.internal.parseGeneratedIndex(key, maxDigits)
 
-    internal fun isLazyIterable(value: Any?): Boolean =
-        io.github.techouse.qskotlin.internal.isLazyIterable(value)
-
-    internal fun isUnwalked(value: Any?): Boolean =
-        io.github.techouse.qskotlin.internal.isUnwalked(value)
-
     internal fun setMergeCandidates(value: Set<*>): Collection<*> =
         io.github.techouse.qskotlin.internal.setMergeCandidates(value)
-
-    internal fun iterableFacet(value: Any?, state: CopyState?): Iterable<*>? =
-        io.github.techouse.qskotlin.internal.iterableFacet(value, state)
-
-    internal fun resolveReplacement(value: Any?, copyState: CopyState?): Any? =
-        io.github.techouse.qskotlin.internal.resolveReplacement(value, copyState)
 
     internal fun copyTopLevelInputEntries(
         input: Map<*, *>,
@@ -76,12 +58,6 @@ internal object Utils {
 
     internal fun getOverflowMaxIndex(map: Map<*, *>): Long? =
         io.github.techouse.qskotlin.internal.getOverflowMaxIndex(map)
-
-    internal fun isNamedOverflow(map: Map<*, *>): Boolean =
-        io.github.techouse.qskotlin.internal.isNamedOverflow(map)
-
-    internal fun markNamedOverflow(map: MutableMap<Any?, Any?>) =
-        io.github.techouse.qskotlin.internal.markNamedOverflow(map)
 
     internal fun getOverflowGeneratedIndices(map: Map<*, *>): MutableSet<Long>? =
         io.github.techouse.qskotlin.internal.getOverflowGeneratedIndices(map)
@@ -114,15 +90,6 @@ internal object Utils {
     internal fun listToOverflowMap(values: List<Any?>): OverflowMap =
         io.github.techouse.qskotlin.internal.listToOverflowMap(values)
 
-    internal fun ownedCopyOfOverflow(value: Any?): Any? =
-        io.github.techouse.qskotlin.internal.ownedCopyOfOverflow(value)
-
-    internal fun isFalsyPrimitiveForMerge(value: Any?): Boolean =
-        io.github.techouse.qskotlin.internal.isFalsyPrimitiveForMerge(value)
-
-    internal fun listLimitExceeded(limit: Int): IndexOutOfBoundsException =
-        io.github.techouse.qskotlin.internal.listLimitExceeded(limit)
-
     internal fun isOpaqueObject(value: Any?): Boolean =
         io.github.techouse.qskotlin.internal.isOpaqueObject(value)
 
@@ -146,9 +113,6 @@ internal object Utils {
 
     fun combine(a: Any?, b: Any?, limit: Int, throwOnLimitExceeded: Boolean = false): Any =
         io.github.techouse.qskotlin.internal.combine(a, b, limit, throwOnLimitExceeded)
-
-    fun appendInPlace(a: Any?, b: Any?, limit: Int): Boolean =
-        io.github.techouse.qskotlin.internal.appendInPlace(a, b, limit)
 
     fun <T> combine(a: Any?, b: Any?): List<T> = io.github.techouse.qskotlin.internal.combine(a, b)
 
