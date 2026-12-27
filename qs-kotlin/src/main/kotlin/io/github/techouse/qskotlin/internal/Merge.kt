@@ -339,7 +339,7 @@ internal object Merge {
 
                 MergePhase.LIST_ITER -> {
                     val sourceList = frame.sourceList!!
-                    var targetList = frame.targetList!!
+                    val targetList = frame.targetList!!
 
                     if (frame.listIndex >= frame.sourceListLength) {
                         // The scan for the limit, or the copy into a set or map. A sparse
