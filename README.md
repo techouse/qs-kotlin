@@ -1463,7 +1463,7 @@ QS.encode(omit, EncodeOptions.builder().skipNulls(true).build());
 // => "b=c"
 ```
 
-`skipNulls = true` also leaves out empty scalar strings (where Node `qs` keeps them), while empty items inside a `ListFormat.COMMA` list retain their slots (for example, `listOf("", "x")` encodes as `a=,x` and `listOf("")` as `a=`).
+`skipNulls = true` also leaves out empty scalar strings (where Node `qs` keeps them), while inside a `ListFormat.COMMA` list empty strings retain their slots (for example, `listOf("", "x")` encodes as `a=,x` and `listOf("")` as `a=`), and `null` items in multi-item lists also retain empty slots (`listOf(null, "b")` encodes as `a=,b`) unless `commaCompactNulls = true` is also set.
 
 Add query prefix:
 

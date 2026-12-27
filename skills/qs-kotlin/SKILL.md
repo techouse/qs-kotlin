@@ -284,9 +284,11 @@ Use these options with `encode(data, EncodeOptions(...))` in Kotlin or
   `encode = false`.
 - Emit `null` without `=`: `strictNullHandling = true`.
 - Omit `null` values: `skipNulls = true`. This also omits empty scalar strings
-  (where Node `qs` keeps them), while empty items inside a `ListFormat.COMMA`
-  list retain their slots (`listOf("", "x")` encodes as `a=,x` and
-  `listOf("")` as `a=`).
+  (where Node `qs` keeps them), while inside a `ListFormat.COMMA` list empty
+  strings retain their slots (`listOf("", "x")` encodes as `a=,x` and
+  `listOf("")` as `a=`), and `null` items in multi-item lists also retain
+  empty slots (`listOf(null, "b")` encodes as `a=,b`) unless
+  `commaCompactNulls = true` is also set.
 - Emit empty lists as `foo[]`: `allowEmptyLists = true` (encodes and formats the
   key prefix while leaving the trailing `[]` literal).
 - Bound encoding traversal: `EncodeOptions(depth = n)` in Kotlin or
