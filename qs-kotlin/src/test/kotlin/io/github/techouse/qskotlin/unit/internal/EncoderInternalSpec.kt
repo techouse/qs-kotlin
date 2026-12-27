@@ -14,6 +14,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.time.Instant
 import java.time.LocalDateTime
+import java.util.LinkedList
 
 class EncoderInternalSpec :
     DescribeSpec({
@@ -678,6 +679,97 @@ class EncoderInternalSpec :
                     )
 
                 result shouldBe listOf("E(root[a])=E(v)")
+            }
+
+            it("sorted LinkedList snapshot handles all inert element types and ISO-8859-1") {
+                val list =
+                    LinkedList<Any?>(
+                        listOf(
+                            null,
+                            "s",
+                            true,
+                            1.toByte(),
+                            2.toShort(),
+                            3,
+                            4L,
+                            1.5f,
+                            2.5,
+                            'c',
+                            byteArrayOf(65),
+                            Instant.EPOCH,
+                            LocalDateTime.of(2020, 1, 1, 0, 0),
+                            Undefined(),
+                        ),
+                    )
+                val encoded =
+                    io.github.techouse.qskotlin.encode(
+                        mapOf("a" to list),
+                        io.github.techouse.qskotlin.models.EncodeOptions(
+                            sort = { a, b -> a.toString().compareTo(b.toString()) },
+                            charset = StandardCharsets.ISO_8859_1,
+                        ),
+                    )
+                encoded.contains("a%5B0%5D=") shouldBe true
+                encoded.contains("a%5B1%5D=s") shouldBe true
+            }
+
+            it(
+                "sorted LinkedList respects non-default callbacks and charsets without stale snapshot",
+            ) {
+                val small = LinkedList<Any?>(listOf("a", "b"))
+                val sort: (Any?, Any?) -> Int = { a, b -> a.toString().compareTo(b.toString()) }
+                val withFilter =
+                    io.github.techouse.qskotlin.encode(
+                        mapOf("a" to small),
+                        io.github.techouse.qskotlin.models.EncodeOptions(
+                            sort = sort,
+                            filter = FunctionFilter { _, v -> v },
+                        ),
+                    )
+                withFilter shouldBe "a%5B0%5D=a&a%5B1%5D=b"
+
+                val withDate =
+                    io.github.techouse.qskotlin.encode(
+                        mapOf(
+                            "a" to
+                                LinkedList<Any?>(listOf(LocalDateTime.of(2020, 1, 1, 0, 0), "b")),
+                        ),
+                        io.github.techouse.qskotlin.models.EncodeOptions(
+                            sort = sort,
+                            dateSerializer = { "D" },
+                        ),
+                    )
+                withDate shouldBe "a%5B0%5D=D&a%5B1%5D=b"
+
+                val withEncoder =
+                    io.github.techouse.qskotlin.encode(
+                        mapOf("a" to small),
+                        io.github.techouse.qskotlin.models.EncodeOptions(
+                            sort = sort,
+                            encoder = { v, _, _ -> "E($v)" },
+                        ),
+                    )
+                withEncoder shouldBe "E(a[0])=E(a)&E(a[1])=E(b)"
+
+                val withUtf16 =
+                    Encoder.encode(
+                        data = small,
+                        undefined = false,
+                        prefix = "a",
+                        sort = sort,
+                        charset = StandardCharsets.UTF_16,
+                        formatter = { it },
+                    )
+                withUtf16 shouldBe listOf("a[0]=a", "a[1]=b")
+
+                val large =
+                    LinkedList<Any?>((0 until 40).map { if (it == 5) Plain("p") else "v$it" })
+                val withLargeNonInert =
+                    io.github.techouse.qskotlin.encode(
+                        mapOf("a" to large),
+                        io.github.techouse.qskotlin.models.EncodeOptions(sort = sort),
+                    )
+                withLargeNonInert.contains("a%5B5%5D=p") shouldBe true
             }
         }
     })
